@@ -1,0 +1,658 @@
+import type {
+  AIConfig,
+  AIModelSlot,
+  AIProviderType,
+  GeminiKeyItem,
+  GlossaryEntry,
+  HanVietLevel,
+  HanziGroup,
+  PacingMode,
+  PronounMode,
+  TranslationStyle,
+  XingchiConfig,
+} from '../types/xianxia';
+
+export interface KeyAttemptLog {
+  provider?: 'gemini' | 'xingchi';
+  index: number;
+  maskedKey: string;
+  source: 'vault' | 'server_env';
+  status: 'success' | 'quota_exhausted' | 'invalid' | 'error';
+  message?: string;
+}
+
+export const DEFAULT_XINGCHI_MODELS = ['gpt-6.1-sol', 'gpt-6.3-astra'] as const;
+
+const ADMIN_TOKEN_STORAGE_KEY = 'vanmaccac_admin_token_v1';
+
+let adminBearerToken: string | null = null;
+let adminUnauthorizedHandler: (() => void) | null = null;
+
+function readSessionToken(): string | null {
+  try {
+    const val = sessionStorage.getItem(ADMIN_TOKEN_STORAGE_KEY);
+    return val && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getAdminAuthToken(): string | null {
+  if (adminBearerToken && adminBearerToken.trim()) {
+    return adminBearerToken.trim();
+  }
+  const stored = readSessionToken();
+  if (stored) {
+    adminBearerToken = stored;
+  }
+  return stored;
+}
+
+export function setAdminAuthToken(token: string | null): void {
+  const normalized = token && token.trim() ? token.trim() : null;
+  adminBearerToken = normalized;
+  try {
+    if (normalized) {
+      sessionStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, normalized);
+    } else {
+      sessionStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore sessionStorage restrictions
+  }
+}
+
+export function setAdminUnauthorizedHandler(handler: (() => void) | null): void {
+  adminUnauthorizedHandler = handler;
+}
+
+export function buildAdminJsonHeaders(): Record<string, string> {
+  const token = getAdminAuthToken();
+  return {
+    'Content-Type': 'application/json',
+    ...(token
+      ? {
+          Authorization: `Bearer ${token}`,
+          'X-Admin-Token': token,
+        }
+      : {}),
+  };
+}
+
+export interface AICompletionResult {
+  text: string;
+  provider: AIProviderType;
+  model: string;
+  usedKeyIndex?: number;
+  keyAttempts?: KeyAttemptLog[];
+  usedFallback?: boolean;
+  fallbackReason?: string;
+}
+
+export const DEFAULT_XIANXIA_MASTER_RULES = `1. VĂN PHONG & NHỊP ĐIỆU:
+- Lời văn mượt mà, giàu hình ảnh, uyển chuyển thuần Việt nhưng vẫn giữ trọn khí vận của tác phẩm.
+- Tuyệt đối tránh lối dịch word-by-word kiểu convert thô (không dùng "cái kia", "đem", "chi", "tại... phía dưới", "tiến hành...", "một phen").
+
+2. XƯNG HÔ & ĐẠI TỪ NHÂN XƯNG:
+- Xưng hô nhất quán theo thứ bậc, quan hệ nhân vật và bối cảnh truyện (điều chỉnh theo cấu hình xưng hô được cung cấp).
+- Giữ mạch xưng hô liên tục giữa các đoạn hội thoại và độc thoại nội tâm.
+
+3. THUẬT NGỮ TU TIÊN & TÊN RIÊNG:
+- Tên nhân vật, tông môn, địa danh, cảnh giới (Luyện Khí, Trúc Cơ, Kim Đan, Nguyên Anh, Hóa Thần...), công pháp, pháp bảo phải chuyển âm Hán-Việt chuẩn xác và viết hoa đúng quy tắc tên riêng.
+- Tuân thủ nghiêm ngặt Từ điển thuật ngữ được cung cấp bên dưới (nếu có).
+
+4. CHẤT LƯỢNG & ĐỘ SẠCH VĂN BẢN (BẮT BUỘC):
+- Dịch đầy đủ 100% nội dung gốc, không tóm tắt, không cắt xén, không thêm bình luận hay lời mở đầu/kết thúc của AI.
+- Tuyệt đối KHÔNG để sót bất kỳ chữ Hán (漢字) nào trong bản dịch.
+- Tuyệt đối KHÔNG chèn ngoặc đơn chú thích chữ Hán kiểu "Trúc Cơ (筑基)" hay giải thích thừa.
+- Chuyển đổi toàn bộ dấu câu Trung Quốc (。 ， 、 「 」 『 』 《 》 ： ； ！ ？) sang dấu câu chuẩn tiếng Việt (“...”, ., ,, :, ;, !, ?).
+- Giữ nguyên phân đoạn mạch lạc giống bản gốc để người đọc dễ theo dõi.`;
+
+export const TRANSLATION_STYLE_META: Array<{
+  id: Exclude<TranslationStyle, 'literary'>;
+  label: string;
+  shortDesc: string;
+  promptGuide: string;
+}> = [
+  {
+    id: 'chinh_van',
+    label: 'Chính văn (Cổ điển)',
+    shortDesc: 'Trang nhã, hàm súc, chuẩn mực tiên hiệp truyền thống',
+    promptGuide:
+      'Phong cách chủ đạo: CHÍNH VĂN Tiên Hiệp cổ điển — lời văn trang nhã, hàm súc, chín chắn, giữ trọn phong vị cổ phong và chiều sâu tâm lý nhân vật.',
+  },
+  {
+    id: 'hai_huoc',
+    label: 'Hài hước / Dí dỏm',
+    shortDesc: 'Linh hoạt, trào phúng duyên dáng, bắt đúng nhịp tấu hài',
+    promptGuide:
+      'Phong cách chủ đạo: HÀI HƯỚC / KHÔI HÀI — câu chữ lém lỉnh, duyên dáng, truyền tải trọn vẹn nét trào phúng, cà khịa hoặc nghịch lý hài hước của bản gốc bằng tiếng Việt tự nhiên, không cứng nhắc.',
+  },
+  {
+    id: 'sat_khi',
+    label: 'Sát phạt / Nhiệt huyết',
+    shortDesc: 'Nhịp dồn dập, dứt khoát, hào sảng khi chiến đấu',
+    promptGuide:
+      'Phong cách chủ đạo: SẢNG VĂN / SÁT PHẠT NHIỆT HUYẾT — nhịp văn gọn, mạnh mẽ, khí thế hào sảng, tả chiêu thức và đối đầu kịch tính đầy uy lực.',
+  },
+  {
+    id: 'uyen_chuyen',
+    label: 'Trữ tình / Phiêu miểu',
+    shortDesc: 'Mềm mại, giàu chất thơ, tinh tế cảnh sắc & nội tâm',
+    promptGuide:
+      'Phong cách chủ đạo: TRỮ TÌNH / PHIÊU MIỂU — câu văn mềm mại, bay bổng, giàu chất thơ trong miêu tả phong cảnh tiên cảnh, tâm cảnh và tình cảm tinh tế.',
+  },
+  {
+    id: 'hanviet',
+    label: 'Đậm Hán-Việt cổ phong',
+    shortDesc: 'Trang trọng, giữ dày sắc thái Hán-Việt kinh điển',
+    promptGuide:
+      'Phong cách chủ đạo: CỔ PHONG ĐẬM HÁN-VIỆT — sử dụng từ Hán-Việt chọn lọc mang sắc thái trang nghiêm, cổ kính ở các đoạn tự sự, tuyên ngôn, công pháp và danh hiệu.',
+  },
+  {
+    id: 'concise',
+    label: 'Biên tập súc tích',
+    shortDesc: 'Trong sáng, gọn gàng, bám sát cấu trúc nguyên tác',
+    promptGuide:
+      'Phong cách chủ đạo: BIÊN TẬP SÚC TÍCH — câu văn ngắn gọn, trong sáng, bám sát cấu trúc ý của nguyên tác nhưng diễn đạt thuần Việt mượt mà, dễ đọc.',
+  },
+];
+
+function resolveStyleGuide(style: TranslationStyle): string {
+  const normalized = style === 'literary' ? 'chinh_van' : style;
+  return (
+    TRANSLATION_STYLE_META.find((s) => s.id === normalized)?.promptGuide ||
+    TRANSLATION_STYLE_META[0].promptGuide
+  );
+}
+
+function resolvePronounGuide(mode?: PronounMode): string {
+  switch (mode) {
+    case 'kiem_hiep':
+      return 'Xưng hô kiểu GIANG HỒ / KIẾM HIỆP: ưu tiên ta / ngươi, huynh đài / các hạ, tiểu tử / lão phu, tiền bối / vãn bối.';
+    case 'linh_hoat':
+      return 'Xưng hô LINH HOẠT / ĐỜI THƯỜNG HÓA: vẫn giữ ngôi kể cổ trang (hắn / nàng / y / ta / ngươi) nhưng cho phép khẩu ngữ đối đáp tự nhiên, dí dỏm theo tình huống.';
+    case 'do_thi':
+      return 'Xưng hô ĐÔ THỊ / HIỆN ĐẠI: sử dụng đại từ hiện đại tự nhiên (tôi, anh, em, cậu, cô ấy, ông ta) phù hợp bối cảnh thành thị/hiện đại tu chân.';
+    case 'co_trang':
+    default:
+      return 'Xưng hô CỔ TRANG TU TIÊN CHUẨN: ta / ngươi, tại hạ / các hạ, huynh / đệ, tỷ / muội, sư tôn / đồ nhi, tiền bối / vãn bối, bản tọa, lão phu, hắn / nàng / y; tránh dùng tôi/cậu/tớ.';
+  }
+}
+
+function resolveHanVietGuide(level?: HanVietLevel): string {
+  switch (level) {
+    case 'thuan_viet':
+      return 'Mức độ Việt hóa: THUẦN VIỆT TỐI ĐA — ưu tiên dùng từ thuần Việt dễ hiểu cho động từ, tính từ và mô tả thường ngày; chỉ giữ Hán-Việt cho tên riêng, cảnh giới, tông môn, chiêu thức.';
+    case 'dam_han_viet':
+      return 'Mức độ Việt hóa: ĐẬM HÁN-VIỆT — tăng tỷ lệ từ Hán-Việt chọn lọc để tạo cảm giác cổ kính, uy nghiêm, nhưng vẫn phải trôi chảy đúng ngữ pháp tiếng Việt.';
+    case 'can_bang':
+    default:
+      return 'Mức độ Việt hóa: CÂN BẰNG — kết hợp hài hòa từ thuần Việt mượt mà với thuật ngữ Hán-Việt cổ điển.';
+  }
+}
+
+function resolvePacingGuide(pacing?: PacingMode): string {
+  switch (pacing) {
+    case 'cham_rai':
+      return 'Nhịp văn: CHẬM RÃI & SÂU LẮNG — trau chuốt câu ghép uyển chuyển, khắc họa rõ không khí và nhịp thở cảnh sắc.';
+    case 'nhanh_gon':
+      return 'Nhịp văn: NHANH GỌN & DỨT KHOÁT — tách câu hợp lý, động từ mạnh mẽ, giữ nhịp đọc cuốn hút.';
+    case 'mac_dinh':
+    default:
+      return 'Nhịp văn: BÁM THEO NHỊP BẢN GỐC — điều chỉnh linh hoạt giữa đoạn tự sự lắng đọng và đoạn hành động.';
+  }
+}
+
+export function buildXianxiaTranslationPrompt(
+  rawText: string,
+  glossary: GlossaryEntry[],
+  style: TranslationStyle = 'chinh_van',
+  options?: {
+    customRules?: string;
+    previousContext?: string;
+    chapterTitle?: string;
+    pronounMode?: PronounMode;
+    hanVietLevel?: HanVietLevel;
+    pacingMode?: PacingMode;
+    characterVoices?: string;
+    referenceNovelTitle?: string;
+    referenceTranslatedSample?: string;
+    referenceRawSample?: string;
+  }
+): { systemInstruction: string; prompt: string } {
+  const glossaryLines = glossary
+    .filter((g) => g.hanzi.trim() && g.vietnamese.trim())
+    .map((g) => `- ${g.hanzi} => ${g.vietnamese}`)
+    .join('\n');
+
+  const styleGuide = resolveStyleGuide(style);
+  const tuningSection = [
+    resolvePronounGuide(options?.pronounMode),
+    resolveHanVietGuide(options?.hanVietLevel),
+    resolvePacingGuide(options?.pacingMode),
+  ]
+    .map((line) => `- ${line}`)
+    .join('\n');
+
+  const characterSection = options?.characterVoices?.trim()
+    ? `\n\nQUY ƯỚC NHÂN VẬT & XƯNG HÔ RIÊNG CỦA TRUYỆN NÀY:\n${options.characterVoices.trim()}`
+    : '';
+
+  const customSection = options?.customRules?.trim()
+    ? `\n\nYÊU CẦU BỔ SUNG CỦA DỊCH GIẢ:\n${options.customRules.trim()}`
+    : '';
+
+  const glossarySection = glossaryLines
+    ? `\n\nTỪ ĐIỂN TÊN RIÊNG & THUẬT NGỮ BẮT BUỘC TUÂN THỦ:\n${glossaryLines}`
+    : '';
+
+  let referenceStyleSection = '';
+  if (options?.referenceTranslatedSample?.trim()) {
+    const refTitle = options.referenceNovelTitle?.trim() || 'Truyện mẫu';
+    const rawSampleBlock = options.referenceRawSample?.trim()
+      ? `[Đoạn gốc tiếng Trung của mẫu]:\n${options.referenceRawSample.trim()}\n\n`
+      : '';
+    referenceStyleSection = `\n\nVĂN PHONG MẪU THAM CHIẾU (từ truyện "${refTitle}"):
+Hãy mô phỏng CHÍNH XÁC giọng văn, cách lựa chọn từ ngữ, độ dài câu, nhịp ngắt đoạn và khẩu khí diễn đạt của bản dịch mẫu dưới đây.
+CẢNH BÁO QUAN TRỌNG: Chỉ học VĂN PHONG & KỸ THUẬT DIỄN ĐẠT; TUYỆT ĐỐI KHÔNG lấy tên nhân vật, địa danh hay tình tiết từ văn bản mẫu đưa vào bản dịch mới.
+---
+${rawSampleBlock}[Bản dịch mẫu cần học theo văn phong]:
+${options.referenceTranslatedSample.trim()}
+---`;
+  }
+
+  const systemInstruction = `Bạn là bậc thầy dịch giả tiểu thuyết Trung văn sang tiếng Việt.
+${styleGuide}
+
+TINH CHỈNH DIỄN ĐẠT:
+${tuningSection}
+
+QUY TẮC DỊCH THUẬT CHUYÊN NGHIỆP:
+${DEFAULT_XIANXIA_MASTER_RULES}${characterSection}${customSection}${glossarySection}${referenceStyleSection}`;
+
+  const prevCtx = options?.previousContext?.trim()
+    ? `[NGỮ CẢNH LIÊN MẠCH TỪ PHẦN TRƯỚC — Chỉ dùng để giữ thống nhất xưng hô & mạch truyện, KHÔNG dịch lại phần này]:\n${options.previousContext.trim()}\n\n`
+    : '';
+
+  const titleHint = options?.chapterTitle?.trim()
+    ? `[TIÊU ĐỀ CHƯƠNG THAM CHIẾU]: ${options.chapterTitle.trim()}\n\n`
+    : '';
+
+  const prompt = `${prevCtx}${titleHint}[NỘI DUNG CẦN DỊCH SANG TIẾNG VIỆT]:\n${rawText}`;
+  return { systemInstruction, prompt };
+}
+
+/**
+ * Split long raw Chinese chapter into balanced chunks by paragraph boundaries
+ * so local/cloud models maintain quality without truncation.
+ */
+export function splitRawIntoChunks(rawText: string, maxCharsPerChunk = 3200): string[] {
+  const cleaned = rawText.trim();
+  if (!cleaned) return [];
+  if (cleaned.length <= maxCharsPerChunk) return [cleaned];
+
+  const paragraphs = cleaned.split(/\n+/);
+  const chunks: string[] = [];
+  let current: string[] = [];
+  let currentLen = 0;
+
+  for (const para of paragraphs) {
+    const pLen = para.length + 1;
+    if (currentLen + pLen > maxCharsPerChunk && current.length > 0) {
+      chunks.push(current.join('\n\n'));
+      current = [para];
+      currentLen = pLen;
+    } else {
+      current.push(para);
+      currentLen += pLen;
+    }
+  }
+  if (current.length > 0) {
+    chunks.push(current.join('\n\n'));
+  }
+  return chunks;
+}
+
+export function buildHanziPatchPrompt(
+  fullText: string,
+  groups: HanziGroup[],
+  glossary: GlossaryEntry[]
+): { systemInstruction: string; prompt: string } {
+  const glossaryLines = glossary
+    .filter((g) => g.hanzi.trim() && g.vietnamese.trim())
+    .map((g) => `- ${g.hanzi} => ${g.vietnamese}`)
+    .join('\n');
+
+  const hanziItems = groups
+    .filter((g) => g.kind === 'hanzi')
+    .slice(0, 60)
+    .map(
+      (g, i) =>
+        `${i + 1}. "${g.text}" (Ngữ cảnh: "...${g.sampleBefore}[${g.text}]${g.sampleAfter}...")`
+    )
+    .join('\n');
+
+  const systemInstruction = `Bạn là biên tập viên rà soát lỗi sót chữ Hán trong bản dịch truyện Tiên Hiệp tiếng Việt.
+Nhiệm vụ: Với mỗi cụm chữ Hán bị sót được liệt kê kèm ngữ cảnh câu tiếng Việt, hãy trả về đúng phần dịch tiếng Việt tự nhiên nhất (đúng viết hoa nếu là tên riêng/đầu câu, đúng văn phong tu tiên) để thay thế trực tiếp vào vị trí ngoặc vuông [ ] sao cho câu văn trôi chảy hoàn hảo.
+CHỈ trả về JSON hợp lệ dạng mảng:
+[{"hanzi": "cụm chữ gốc", "vietnamese": "từ thay thế tiếng Việt"}]
+Không kèm markdown backticks hay giải thích ngoài JSON.${
+    glossaryLines ? `\n\nTham khảo từ điển hiện có:\n${glossaryLines}` : ''
+  }`;
+
+  const prompt = `Đoạn văn tham chiếu:\n${fullText.slice(0, 3000)}\n\nDanh sách cụm chữ Hán còn sót cần dịch thay thế:\n${hanziItems}`;
+  return { systemInstruction, prompt };
+}
+
+export function buildContextualParagraphRepairPrompt(params: {
+  prevParagraph: string;
+  targetParagraph: string;
+  nextParagraph: string;
+  glossary: GlossaryEntry[];
+}): { systemInstruction: string; prompt: string } {
+  const { prevParagraph, targetParagraph, nextParagraph, glossary } = params;
+  const glossaryLines = glossary
+    .filter((g) => g.hanzi.trim() && g.vietnamese.trim())
+    .map((g) => `- ${g.hanzi} => ${g.vietnamese}`)
+    .join('\n');
+
+  const systemInstruction = `Bạn là tổng biên tập chuyên hiệu đính bản dịch tiểu thuyết Tiên Hiệp tiếng Việt.
+Nhiệm vụ của bạn:
+1. Đọc kỹ [ĐOẠN TRƯỚC] và [ĐOẠN SAU] để nắm chính xác mạch truyện, ngữ cảnh, xưng hô và văn phong.
+2. Dựa trên ngữ cảnh đó, dịch lại và hiệu đính toàn bộ [ĐOẠN CẦN SỬA] sang tiếng Việt Tiên Hiệp tự nhiên, mượt mà, đảm bảo dịch sạch 100% mọi chữ Trung Quốc và chuyển đổi toàn bộ dấu câu Trung Quốc (。、「」『』) còn sót lại.
+3. QUY TẮC NGOẶC CHÚ THÍCH: Nếu trong [ĐOẠN CẦN SỬA] có chữ Hán kèm ngoặc tròn giải thích phía sau (ví dụ: "韩松剑 ( Kiếm Hàn Sương )"), hãy bỏ hoàn toàn phần ngoặc tròn đó, chỉ dịch phần chữ Hán tương ứng sang tiếng Việt sao cho câu văn liền mạch tự nhiên, tuyệt đối không lặp lại hay giữ nguyên ngoặc chú thích.
+4. CHỈ xuất duy nhất nội dung [ĐOẠN CẦN SỬA] sau khi đã dịch hoàn chỉnh. KHÔNG in lại [ĐOẠN TRƯỚC], KHÔNG in lại [ĐOẠN SAU], KHÔNG thêm tiêu đề, nhãn hay giải thích.${
+    glossaryLines
+      ? `\n\nTừ điển thuật ngữ ưu tiên:\n${glossaryLines}`
+      : ''
+  }`;
+
+  const prompt = `[ĐOẠN TRƯỚC]
+${prevParagraph || '(Không có — đây là đoạn đầu chương)'}
+
+[ĐOẠN CẦN SỬA]
+${targetParagraph}
+
+[ĐOẠN SAU]
+${nextParagraph || '(Không có — đây là đoạn cuối chương)'}`;
+
+  return { systemInstruction, prompt };
+}
+
+export function buildGlossarySuggestionPrompt(
+  terms: Array<{ term: string; hanzi?: string; groupLabel: string }>,
+  novelTitle?: string
+): { systemInstruction: string; prompt: string } {
+  const listText = terms
+    .slice(0, 15)
+    .map(
+      (t, i) =>
+        `${i + 1}. term="${t.term}"${t.hanzi ? `, hanzi="${t.hanzi}"` : ''} (Loại gợi ý: ${t.groupLabel})`
+    )
+    .join('\n');
+
+  const systemInstruction = `Bạn là chuyên gia từ điển Hán-Việt và biên tập tiểu thuyết Tiên Hiệp / Huyền Huyễn.
+Nhiệm vụ: Với mỗi mục thuật ngữ / tên riêng / cảnh giới được liệt kê, hãy trả về đúng cặp:
+- "term": giữ nguyên chuỗi "term" đầu vào để đối chiếu
+- "hanzi": chữ Hán giản thể tương ứng chuẩn xác nhất (nếu đầu vào đã có chữ Hán thì giữ nguyên hoặc chuẩn hóa)
+- "vietnamese": tên/thuật ngữ tiếng Việt Hán-Việt chuẩn xác, viết hoa đúng quy tắc tên riêng
+- "category": chọn đúng 1 trong 5 giá trị: "Cảnh Giới", "Nhân Vật", "Tông Môn", "Công Pháp", "Khác"
+
+CHỈ trả về mảng JSON hợp lệ (không kèm markdown backticks hay văn bản thừa):
+[{"term": "...", "hanzi": "...", "vietnamese": "...", "category": "..."}]`;
+
+  const prompt = `${
+    novelTitle ? `Ngữ cảnh tác phẩm: "${novelTitle}"\n\n` : ''
+  }Danh sách cần gợi ý từ điển:\n${listText}`;
+
+  return { systemInstruction, prompt };
+}
+
+function prepareVaultDispatch(
+  items: GeminiKeyItem[],
+  provider: 'gemini' | 'xingchi'
+): {
+  keys: string[];
+  startIndex: number;
+  mapAttempts: (attempts?: KeyAttemptLog[]) => KeyAttemptLog[] | undefined;
+} {
+  const filtered = items
+    .map((item, origIndex) => ({ item, origIndex }))
+    .filter(({ item }) => item.status !== 'invalid' && item.key.trim().length > 0);
+
+  const activeIdx = filtered.findIndex(({ item }) => item.status === 'active');
+  const readyIdx = filtered.findIndex(({ item }) => item.status === 'ready');
+  const startIndex = activeIdx >= 0 ? activeIdx : readyIdx >= 0 ? readyIdx : 0;
+
+  return {
+    keys: filtered.map(({ item }) => item.key.trim()),
+    startIndex,
+    mapAttempts: (attempts?: KeyAttemptLog[]) => {
+      if (!attempts) return undefined;
+      return attempts.map((a) => ({
+        ...a,
+        provider: a.provider || provider,
+        index:
+          a.source === 'vault' && a.index >= 0 && a.index < filtered.length
+            ? filtered[a.index].origIndex
+            : a.index,
+      }));
+    },
+  };
+}
+
+async function callGeminiWithModel(
+  prompt: string,
+  systemInstruction: string,
+  config: AIConfig,
+  modelName: string
+): Promise<AICompletionResult> {
+  const dispatch = prepareVaultDispatch(config.geminiKeys, 'gemini');
+
+  const res = await fetch('/api/ai/gemini', {
+    method: 'POST',
+    headers: buildAdminJsonHeaders(),
+    body: JSON.stringify({
+      prompt,
+      systemInstruction,
+      model: modelName,
+      apiKeys: dispatch.keys,
+      startIndex: dispatch.startIndex,
+    }),
+  });
+
+  const data = (await res.json()) as {
+    text?: string;
+    error?: string;
+    model?: string;
+    usedKeyIndex?: number;
+    keyAttempts?: KeyAttemptLog[];
+  };
+
+  const mappedAttempts = dispatch.mapAttempts(data.keyAttempts);
+
+  if (!res.ok) {
+    if (res.status === 401) {
+      adminUnauthorizedHandler?.();
+    }
+    const err = new Error(data.error || `Gemini lỗi HTTP ${res.status}`) as Error & {
+      keyAttempts?: KeyAttemptLog[];
+    };
+    err.keyAttempts = mappedAttempts;
+    throw err;
+  }
+
+  return {
+    text: data.text ?? '',
+    provider: 'gemini',
+    model: data.model || modelName,
+    usedKeyIndex: data.usedKeyIndex,
+    keyAttempts: mappedAttempts,
+  };
+}
+
+async function callXingchiWithModel(
+  prompt: string,
+  systemInstruction: string,
+  config: AIConfig,
+  modelName: string
+): Promise<AICompletionResult> {
+  const dispatch = prepareVaultDispatch(config.xingchi.apiKeys || [], 'xingchi');
+
+  const res = await fetch('/api/ai/xingchi', {
+    method: 'POST',
+    headers: buildAdminJsonHeaders(),
+    body: JSON.stringify({
+      prompt,
+      systemInstruction,
+      baseUrl: config.xingchi.baseUrl,
+      model: modelName,
+      wireApi: config.xingchi.wireApi,
+      bearerToken: dispatch.keys.length === 0 ? config.xingchi.bearerToken : '',
+      apiKeys: dispatch.keys,
+      startIndex: dispatch.startIndex,
+      httpHeaders: config.xingchi.httpHeaders,
+    }),
+  });
+
+  const data = (await res.json()) as {
+    text?: string;
+    error?: string;
+    model?: string;
+    usedKeyIndex?: number;
+    keyAttempts?: KeyAttemptLog[];
+  };
+
+  const mappedAttempts = dispatch.mapAttempts(data.keyAttempts);
+
+  if (!res.ok) {
+    if (res.status === 401) {
+      adminUnauthorizedHandler?.();
+    }
+    const err = new Error(data.error || `XingchiAPI lỗi HTTP ${res.status}`) as Error & {
+      keyAttempts?: KeyAttemptLog[];
+    };
+    err.keyAttempts = mappedAttempts;
+    throw err;
+  }
+
+  return {
+    text: data.text ?? '',
+    provider: 'xingchi',
+    model: data.model || modelName,
+    usedKeyIndex: data.usedKeyIndex,
+    keyAttempts: mappedAttempts,
+  };
+}
+
+function getSlotDefaultModel(config: AIConfig, provider: AIProviderType): string {
+  if (provider === 'gemini') return config.geminiModel || 'gemini-4-hydrogen';
+  return config.xingchi.model || 'gpt-6.1-sol';
+}
+
+export async function runSlotCompletion(
+  slot: AIModelSlot,
+  prompt: string,
+  systemInstruction: string,
+  config: AIConfig,
+  onKeyAttempts?: (attempts: KeyAttemptLog[]) => void
+): Promise<AICompletionResult> {
+  const modelName = (slot.model || getSlotDefaultModel(config, slot.provider)).trim();
+  try {
+    if (slot.provider === 'gemini') {
+      const res = await callGeminiWithModel(prompt, systemInstruction, config, modelName);
+      if (res.keyAttempts && onKeyAttempts) {
+        onKeyAttempts(res.keyAttempts);
+      }
+      return res;
+    }
+    const res = await callXingchiWithModel(prompt, systemInstruction, config, modelName);
+    if (res.keyAttempts && onKeyAttempts) {
+      onKeyAttempts(res.keyAttempts);
+    }
+    return res;
+  } catch (err) {
+    const attemptErr = err as Error & { keyAttempts?: KeyAttemptLog[] };
+    if (attemptErr.keyAttempts && onKeyAttempts) {
+      onKeyAttempts(attemptErr.keyAttempts);
+    }
+    throw err;
+  }
+}
+
+export async function runAICompletion(
+  prompt: string,
+  systemInstruction: string,
+  config: AIConfig,
+  onKeyAttempts?: (attempts: KeyAttemptLog[]) => void
+): Promise<AICompletionResult> {
+  const primarySlot: AIModelSlot = config.primarySlot?.provider
+    ? {
+        provider: config.primarySlot.provider,
+        model: (config.primarySlot.model || getSlotDefaultModel(config, config.primarySlot.provider)).trim(),
+      }
+    : {
+        provider: config.activeProvider,
+        model: getSlotDefaultModel(config, config.activeProvider).trim(),
+      };
+
+  try {
+    return await runSlotCompletion(primarySlot, prompt, systemInstruction, config, onKeyAttempts);
+  } catch (primaryErr) {
+    const primaryMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+    const secondary = config.secondarySlot;
+    const secondaryModel = secondary?.model?.trim() || '';
+    const isSameSlot =
+      secondary &&
+      secondary.provider === primarySlot.provider &&
+      secondaryModel === primarySlot.model;
+
+    if (!config.autoFallback || !secondary || !secondaryModel || isSameSlot) {
+      throw primaryErr;
+    }
+
+    try {
+      const fallbackRes = await runSlotCompletion(
+        { provider: secondary.provider, model: secondaryModel },
+        prompt,
+        systemInstruction,
+        config,
+        onKeyAttempts
+      );
+      return {
+        ...fallbackRes,
+        usedFallback: true,
+        fallbackReason: `${primarySlot.provider.toUpperCase()} (${primarySlot.model}): ${primaryMsg}`,
+      };
+    } catch (secondaryErr) {
+      const secMsg = secondaryErr instanceof Error ? secondaryErr.message : String(secondaryErr);
+      throw new Error(
+        `Model chính ${primarySlot.provider.toUpperCase()} (${primarySlot.model}) lỗi: ${primaryMsg} — Model phụ ${secondary.provider.toUpperCase()} (${secondaryModel}) cũng lỗi: ${secMsg}`
+      );
+    }
+  }
+}
+
+export async function discoverXingchiModels(config: XingchiConfig): Promise<string[]> {
+  const dispatch = prepareVaultDispatch(config.apiKeys || [], 'xingchi');
+  const res = await fetch('/api/ai/xingchi/models', {
+    method: 'POST',
+    headers: buildAdminJsonHeaders(),
+    body: JSON.stringify({
+      modelCatalogUrl: config.modelCatalogUrl,
+      bearerToken: dispatch.keys.length === 0 ? config.bearerToken : '',
+      apiKeys: dispatch.keys,
+      startIndex: dispatch.startIndex,
+      httpHeaders: config.httpHeaders,
+    }),
+  });
+  const data = (await res.json()) as { models?: string[]; error?: string };
+  if (!res.ok) {
+    if (res.status === 401) {
+      adminUnauthorizedHandler?.();
+    }
+    throw new Error(data.error || 'Không thể tải danh mục model từ XingchiAPI.');
+  }
+  return data.models || [];
+}

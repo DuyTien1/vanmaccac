@@ -1,0 +1,109 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: "Cormorant Garamond", Georgia, serif;
+    --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, monospace;
+    --paper-bg: #fbf9f5;
+    --paper-surface: #f5f1e8;
+    --paper-hairline: #e3ddd1;
+    --ink-primary: #1c1917;
+    --ink-muted: #666058;
+    --jade-accent: #2c5e4f;
+    --cinnabar-accent: #9a3412;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    background-color: #fbf9f5;
+    color: #1c1917;
+    scroll-behavior: smooth;
+  }
+
+  html.dark {
+    --paper-bg: #0d0f0e;
+    --paper-surface: #141715;
+    --paper-hairline: #232725;
+    --ink-primary: #eae6df;
+    --ink-muted: #9d978e;
+    --jade-accent: #5b9a84;
+    --cinnabar-accent: #e07a5f;
+    background-color: #0d0f0e;
+    color: #eae6df;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-sans-ui {
+  font-family: var(--font-sans);
+}
+
+.font-mono-code {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+/* Ethereal mountain-mist ambient wash (subtle Xuan-paper atmospheric depth) */
+.xianxia-mist-canvas {
+  background-image:
+    radial-gradient(ellipse 80% 45% at 15% -5%, rgba(44, 94, 79, 0.045), transparent 70%),
+    radial-gradient(ellipse 65% 40% at 88% 8%, rgba(180, 165, 138, 0.08), transparent 68%);
+}
+
+html.dark .xianxia-mist-canvas {
+  background-image:
+    radial-gradient(ellipse 80% 45% at 15% -5%, rgba(91, 154, 132, 0.07), transparent 70%),
+    radial-gradient(ellipse 65% 40% at 88% 8%, rgba(214, 207, 194, 0.03), transparent 68%);
+}
+
+/* Broadsheet double editorial rule */
+.editorial-rule-top {
+  border-top: 2px solid #1c1917;
+}
+
+html.dark .editorial-rule-top {
+  border-top-color: #eae6df;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Subtle Xuan paper scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(120, 113, 108, 0.25);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(120, 113, 108, 0.45);
+}

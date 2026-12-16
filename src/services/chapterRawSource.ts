@@ -1,0 +1,303 @@
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import {
+  isSupabaseConfigured,
+  normalizeSupabaseUrl,
+  supabase,
+  supabaseUrlOrigin,
+} from '../lib/supabase';
+
+export interface ChapterRawNovelSummary {
+  novelSlug: string;
+  suggestedTitle: string;
+  chapterCount: number;
+  minChapterIndex: number;
+  maxChapterIndex: number;
+  totalWords: number;
+  firstTitleZh: string;
+  sampleSourceUrl: string;
+  lastUpdatedAt: string | null;
+}
+
+export interface ChapterRawItem {
+  id: number;
+  novelSlug: string;
+  chapterIndex: number;
+  titleZh: string;
+  contentZh: string;
+  sourceUrl: string;
+  wordCount: number;
+  updatedAt: string | null;
+}
+
+interface ChapterRawSummaryRow {
+  novel_slug: string;
+  chapter_count: number;
+  min_chapter_index: number;
+  max_chapter_index: number;
+  total_words: number;
+  first_title_zh: string | null;
+  sample_source_url: string | null;
+  last_updated_at: string | null;
+}
+
+interface ChapterRawMetaRow {
+  novel_slug: string | null;
+  chapter_index: number | null;
+  title_zh: string | null;
+  word_count: number | null;
+  source_url: string | null;
+  updated_at: string | null;
+  created_at: string | null;
+}
+
+interface ChapterRawFullRow {
+  id: number;
+  novel_slug: string;
+  chapter_index: number | null;
+  title_zh: string | null;
+  content_zh: string | null;
+  source_url: string | null;
+  word_count: number | null;
+  updated_at: string | null;
+}
+
+/**
+ * Formats a `novel_slug` (e.g. `hun-dun-shen-ding-da-di-chong-sheng-heng-tui-wan-gu-6c174`)
+ * into a clean readable title without trailing hash suffixes.
+ */
+export function formatNovelSlugTitle(slug: string): string {
+  const cleaned = slug.trim().replace(/-[0-9a-f]{4,8}$/i, '');
+  const parts = cleaned.split(/[-_]+/).filter(Boolean);
+  if (parts.length === 0) return slug.trim() || 'Truyện chưa đặt tên';
+  return parts
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
+const env = (import.meta as { env?: Record<string, string | undefined> }).env;
+const rawSourceUrl = normalizeSupabaseUrl(env?.VITE_RAW_SOURCE_SUPABASE_URL?.trim() || '');
+const rawSourceAnonKey = env?.VITE_RAW_SOURCE_SUPABASE_ANON_KEY?.trim() || '';
+
+const dedicatedRawClient: SupabaseClient | null =
+  rawSourceUrl && rawSourceAnonKey
+    ? createClient(rawSourceUrl, rawSourceAnonKey, {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+        },
+      })
+    : null;
+
+export function getRawSourceSupabaseHost(): string {
+  const origin = dedicatedRawClient ? rawSourceUrl : supabaseUrlOrigin;
+  if (!origin) return '';
+  try {
+    return new URL(origin).host;
+  } catch {
+    return origin;
+  }
+}
+
+function getSupabaseOrThrow() {
+  if (dedicatedRawClient) return dedicatedRawClient;
+  if (!isSupabaseConfigured || !supabase) {
+    throw new Error('Chưa kết nối Supabase (thiếu VITE_SUPABASE_URL hoặc VITE_SUPABASE_ANON_KEY).');
+  }
+  return supabase;
+}
+
+function formatChapterRawError(actionLabel: string, err: { code?: string; message: string }): string {
+  const host = getRawSourceSupabaseHost();
+  const hostTag = host ? ` trên project "${host}"` : '';
+  const isMissingTable =
+    err.code === 'PGRST205' ||
+    err.code === '42P01' ||
+    err.message.toLowerCase().includes('schema cache') ||
+    err.message.toLowerCase().includes('does not exist');
+
+  if (isMissingTable) {
+    return `${actionLabel}${hostTag}: ${err.message}. Project Supabase đang kết nối chưa có bảng public.chapter_raw (hoặc chưa tải lại schema cache).`;
+  }
+  return `${actionLabel}${hostTag}: ${err.message}`;
+}
+
+export async function fetchChapterRawNovels(): Promise<{
+  novels: ChapterRawNovelSummary[];
+  usedSummaryView: boolean;
+}> {
+  const client = getSupabaseOrThrow();
+
+  // Prefer the optimized `chapter_raw_novels` SQL view from `shared_schema.sql` if present
+  const viewRes = await client
+    .from('chapter_raw_novels')
+    .select(
+      'novel_slug, chapter_count, min_chapter_index, max_chapter_index, total_words, first_title_zh, sample_source_url, last_updated_at'
+    )
+    .order('last_updated_at', { ascending: false });
+
+  if (!viewRes.error && Array.isArray(viewRes.data)) {
+    const mapped: ChapterRawNovelSummary[] = (viewRes.data as ChapterRawSummaryRow[])
+      .filter((r) => Boolean(r.novel_slug))
+      .map((r) => ({
+        novelSlug: r.novel_slug,
+        suggestedTitle: formatNovelSlugTitle(r.novel_slug),
+        chapterCount: Number(r.chapter_count) || 0,
+        minChapterIndex: Number(r.min_chapter_index) || 1,
+        maxChapterIndex: Number(r.max_chapter_index) || 1,
+        totalWords: Number(r.total_words) || 0,
+        firstTitleZh: r.first_title_zh?.trim() || '',
+        sampleSourceUrl: r.sample_source_url?.trim() || '',
+        lastUpdatedAt: r.last_updated_at || null,
+      }));
+    return { novels: mapped, usedSummaryView: true };
+  }
+
+  // Fallback when `chapter_raw_novels` view has not been created yet:
+  // paginate lightweight metadata columns directly from `public.chapter_raw`
+  const pageSize = 1000;
+  let from = 0;
+
+  interface Acc {
+    chapterCount: number;
+    minIndex: number;
+    maxIndex: number;
+    totalWords: number;
+    firstIndexSeen: number;
+    firstTitleZh: string;
+    sampleSourceUrl: string;
+    lastUpdatedAt: string | null;
+  }
+
+  const grouped = new Map<string, Acc>();
+
+  while (true) {
+    const { data, error } = await client
+      .from('chapter_raw')
+      .select('novel_slug, chapter_index, title_zh, word_count, source_url, updated_at, created_at')
+      .order('id', { ascending: true })
+      .range(from, from + pageSize - 1);
+
+    if (error) {
+      throw new Error(formatChapterRawError('Không thể đọc bảng chapter_raw', error));
+    }
+
+    const rows = (data || []) as ChapterRawMetaRow[];
+    for (const row of rows) {
+      const slug = row.novel_slug?.trim();
+      if (!slug) continue;
+
+      const idx = typeof row.chapter_index === 'number' ? row.chapter_index : 1;
+      const words = Number(row.word_count) || 0;
+      const ts = row.updated_at || row.created_at || null;
+      const titleZh = row.title_zh?.trim() || '';
+      const srcUrl = row.source_url?.trim() || '';
+
+      const existing = grouped.get(slug);
+      if (!existing) {
+        grouped.set(slug, {
+          chapterCount: 1,
+          minIndex: idx,
+          maxIndex: idx,
+          totalWords: words,
+          firstIndexSeen: idx,
+          firstTitleZh: titleZh,
+          sampleSourceUrl: srcUrl,
+          lastUpdatedAt: ts,
+        });
+      } else {
+        existing.chapterCount += 1;
+        if (idx < existing.minIndex) existing.minIndex = idx;
+        if (idx > existing.maxIndex) existing.maxIndex = idx;
+        existing.totalWords += words;
+        if (titleZh && (idx < existing.firstIndexSeen || !existing.firstTitleZh)) {
+          existing.firstIndexSeen = idx;
+          existing.firstTitleZh = titleZh;
+        }
+        if (srcUrl && !existing.sampleSourceUrl) {
+          existing.sampleSourceUrl = srcUrl;
+        }
+        if (ts && (!existing.lastUpdatedAt || ts > existing.lastUpdatedAt)) {
+          existing.lastUpdatedAt = ts;
+        }
+      }
+    }
+
+    if (rows.length < pageSize) break;
+    from += pageSize;
+  }
+
+  const novels: ChapterRawNovelSummary[] = Array.from(grouped.entries())
+    .map(([novelSlug, acc]) => ({
+      novelSlug,
+      suggestedTitle: formatNovelSlugTitle(novelSlug),
+      chapterCount: acc.chapterCount,
+      minChapterIndex: acc.minIndex,
+      maxChapterIndex: acc.maxIndex,
+      totalWords: acc.totalWords,
+      firstTitleZh: acc.firstTitleZh,
+      sampleSourceUrl: acc.sampleSourceUrl,
+      lastUpdatedAt: acc.lastUpdatedAt,
+    }))
+    .sort((a, b) => {
+      if (a.lastUpdatedAt && b.lastUpdatedAt) {
+        return b.lastUpdatedAt.localeCompare(a.lastUpdatedAt);
+      }
+      return b.chapterCount - a.chapterCount;
+    });
+
+  return { novels, usedSummaryView: false };
+}
+
+export async function fetchChapterRawChapters(
+  novelSlug: string,
+  options?: {
+    fromChapter?: number;
+    toChapter?: number;
+  }
+): Promise<ChapterRawItem[]> {
+  const client = getSupabaseOrThrow();
+  const pageSize = 500;
+  let from = 0;
+  const results: ChapterRawItem[] = [];
+
+  while (true) {
+    let query = client
+      .from('chapter_raw')
+      .select('id, novel_slug, chapter_index, title_zh, content_zh, source_url, word_count, updated_at')
+      .eq('novel_slug', novelSlug)
+      .order('chapter_index', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, from + pageSize - 1);
+
+    if (typeof options?.fromChapter === 'number' && Number.isFinite(options.fromChapter)) {
+      query = query.gte('chapter_index', options.fromChapter);
+    }
+    if (typeof options?.toChapter === 'number' && Number.isFinite(options.toChapter)) {
+      query = query.lte('chapter_index', options.toChapter);
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      throw new Error(formatChapterRawError('Không thể tải chương từ chapter_raw', error));
+    }
+
+    const batch = (data || []) as ChapterRawFullRow[];
+    for (const row of batch) {
+      results.push({
+        id: Number(row.id),
+        novelSlug: row.novel_slug,
+        chapterIndex: Number(row.chapter_index) || results.length + 1,
+        titleZh: row.title_zh?.trim() || `第${Number(row.chapter_index) || results.length + 1}章`,
+        contentZh: row.content_zh || '',
+        sourceUrl: row.source_url?.trim() || '',
+        wordCount: Number(row.word_count) || (row.content_zh?.length ?? 0),
+        updatedAt: row.updated_at || null,
+      });
+    }
+
+    if (batch.length < pageSize) break;
+    from += pageSize;
+  }
+
+  return results;
+}

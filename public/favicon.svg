@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <style>
+    .seal-bg { fill: #1A1917; stroke: #2C5E4F; }
+    .inner-rim { stroke: #4D8B76; stroke-opacity: 0.55; }
+    .ivory { fill: #FBF9F5; }
+    .ivory-stroke { stroke: #FBF9F5; }
+    .jade { fill: #4D8B76; }
+    .jade-stroke { stroke: #4D8B76; }
+    .cinnabar { fill: #C0392B; }
+    .carve { stroke: #1A1917; }
+    @media (prefers-color-scheme: dark) {
+      .seal-bg { fill: #131614; stroke: #5B9A84; }
+      .inner-rim { stroke: #5B9A84; stroke-opacity: 0.55; }
+      .jade { fill: #5B9A84; }
+      .jade-stroke { stroke: #5B9A84; }
+      .cinnabar { fill: #D64B3C; }
+      .carve { stroke: #131614; }
+    }
+  </style>
+  <path
+    class="seal-bg"
+    d="M 10 2 H 54 L 62 10 V 54 L 54 62 H 10 L 2 54 V 10 Z"
+    stroke-width="2"
+  />
+  <path
+    class="inner-rim"
+    d="M 12 6.5 H 52 L 57.5 12 V 52 L 52 57.5 H 12 L 6.5 52 V 12 Z"
+    stroke-width="1.2"
+  />
+  <rect class="cinnabar" x="46" y="9" width="8" height="8" rx="1.2" />
+  <path
+    class="carve"
+    d="M 48 11.6 H 52 M 50 11.6 V 14.8 M 48 14.5 H 52"
+    stroke-width="1.15"
+    stroke-linecap="round"
+  />
+  <path
+    class="ivory"
+    d="M 10.5 20.5 C 15.5 24.5, 24.5 22, 32 13.5 C 39.5 22, 48.5 24.5, 53.5 20.5 C 49.5 26.5, 41 27.5, 32 25 C 23 27.5, 14.5 26.5, 10.5 20.5 Z"
+  />
+  <rect class="ivory" x="20.5" y="28.5" width="3.8" height="12.2" rx="0.9" />
+  <rect class="ivory" x="39.7" y="28.5" width="3.8" height="12.2" rx="0.9" />
+  <circle class="jade" cx="32" cy="34.6" r="5" />
+  <path
+    class="ivory-stroke"
+    d="M 19.5 49.2 C 14.5 49.2, 13.5 46.2, 14.5 44 C 15.5 42, 19.5 42, 22 44 C 24.5 46, 39.5 46, 42 44 C 44.5 42, 48.5 42, 49.5 44 C 50.5 46.2, 49.5 49.2, 44.5 49.2"
+    stroke-width="3.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    class="jade-stroke"
+    d="M 23.5 52.6 Q 32 50.6 40.5 52.6"
+    stroke-width="2.1"
+    stroke-linecap="round"
+  />
+</svg>

@@ -1,0 +1,250 @@
+export type AIProviderType = 'gemini' | 'xingchi';
+
+export type TranslationStyle =
+  | 'chinh_van'
+  | 'hai_huoc'
+  | 'sat_khi'
+  | 'uyen_chuyen'
+  | 'hanviet'
+  | 'concise'
+  | 'literary';
+
+export type PronounMode = 'co_trang' | 'kiem_hiep' | 'linh_hoat' | 'do_thi';
+export type HanVietLevel = 'thuan_viet' | 'can_bang' | 'dam_han_viet';
+export type PacingMode = 'mac_dinh' | 'cham_rai' | 'nhanh_gon';
+
+export interface NovelTranslationProfile {
+  novelId: string;
+  style: TranslationStyle;
+  pronounMode: PronounMode;
+  hanVietLevel: HanVietLevel;
+  pacingMode: PacingMode;
+  characterVoices: string;
+  customRules: string;
+  referenceNovelId: string;
+  referenceChapterId: string;
+  referenceMaxChars: number;
+  includeReferenceRawPair: boolean;
+  chunkMaxChars: number;
+  contextChars: number;
+  autoRepairLeftover: boolean;
+}
+
+export interface Chapter {
+  id: string;
+  number: number;
+  title: string;
+  rawText: string;
+  translatedText: string;
+  rawChapterId?: number;
+  sourceUrl?: string;
+  updatedAt: number;
+}
+
+export type NovelSyncStatus = 'local_only' | 'dirty' | 'synced';
+
+export interface NovelMediaItem {
+  id: string;
+  url: string;
+  width?: number;
+  height?: number;
+  caption?: string;
+  isCover?: boolean;
+  createdAt: number;
+}
+
+export interface Novel {
+  id: string;
+  title: string;
+  chineseTitle: string;
+  author: string;
+  realmTag: string;
+  synopsis: string;
+  coverImage?: string;
+  coverWidth?: number;
+  coverHeight?: number;
+  media?: NovelMediaItem[];
+  novelSlug?: string;
+  sourceUrl?: string;
+  isPublished?: boolean;
+  syncStatus?: NovelSyncStatus;
+  lastSyncedAt?: number;
+  chapters: Chapter[];
+  updatedAt: number;
+}
+
+export interface GlossaryEntry {
+  id: string;
+  hanzi: string;
+  vietnamese: string;
+  category: 'Cảnh Giới' | 'Nhân Vật' | 'Tông Môn' | 'Công Pháp' | 'Khác';
+  /** Undefined or empty string means shared across all novels; otherwise scoped to that novelId */
+  novelId?: string;
+}
+
+export interface BatchCheckpoint {
+  novelId: string;
+  novelTitle?: string;
+  pendingChapterIds: string[];
+  completedChapterIds: string[];
+  failedChapterIds: string[];
+  totalCount: number;
+  delayMs?: number;
+  updatedAt: number;
+}
+
+export interface EpubCustomOptions {
+  translatorName?: string;
+  preface?: string;
+  coverDataUrl?: string;
+}
+
+export interface GeminiKeyItem {
+  id: string;
+  key: string;
+  masked: string;
+  status: 'ready' | 'active' | 'quota_exhausted' | 'invalid';
+  usageCount: number;
+  lastError?: string;
+  lastUsedAt?: number;
+}
+
+export type APIKeyItem = GeminiKeyItem;
+
+export interface XingchiConfig {
+  baseUrl: string;
+  modelCatalogUrl: string;
+  model: string;
+  wireApi: 'responses' | 'chat';
+  bearerToken: string;
+  apiKeys: GeminiKeyItem[];
+  httpHeaders: Record<string, string>;
+  discoveredModels: string[];
+}
+
+export interface AIModelSlot {
+  provider: AIProviderType;
+  model: string;
+}
+
+export interface AIConfig {
+  activeProvider: AIProviderType;
+  autoFallback: boolean;
+  primarySlot: AIModelSlot;
+  secondarySlot: AIModelSlot | null;
+  geminiModel: string;
+  geminiKeys: GeminiKeyItem[];
+  xingchi: XingchiConfig;
+}
+
+export type HanziIssueKind = 'hanzi' | 'punctuation' | 'parenthetical_note' | 'signature';
+
+export interface HanziMatch {
+  id: string;
+  text: string;
+  start: number;
+  end: number;
+  line: number;
+  paragraphIndex: number;
+  contextBefore: string;
+  contextAfter: string;
+  kind: HanziIssueKind;
+  glossaryMatch?: string;
+}
+
+export interface RangeAuditIssue extends HanziMatch {
+  novelId: string;
+  chapterId: string;
+  chapterNumber: number;
+  chapterTitle: string;
+  paragraphNumber: number;
+  paragraphText: string;
+  prevParagraph: string;
+  nextParagraph: string;
+}
+
+export interface HanziGroup {
+  key: string;
+  text: string;
+  kind: HanziIssueKind;
+  count: number;
+  matchIds: string[];
+  firstLine: number;
+  sampleBefore: string;
+  sampleAfter: string;
+  glossaryMatch?: string;
+}
+
+export interface ScanStats {
+  totalChars: number;
+  totalOccurrences: number;
+  totalGroups: number;
+  hanziOccurrences: number;
+  parentheticalOccurrences: number;
+  punctOccurrences: number;
+  signatureOccurrences: number;
+  cleanPercentage: number;
+}
+
+export type AppView = 'library' | 'reader' | 'batch' | 'auditor' | 'glossary' | 'settings';
+
+export type ReaderThemeId = 'auto' | 'xuan' | 'sepia' | 'bamboo' | 'stone' | 'inkstone' | 'midnight';
+
+export type ReaderFontId = 'cormorant' | 'lora' | 'merriweather' | 'jakarta' | 'system-serif' | string;
+
+export type ReaderTextAlign = 'left' | 'justify';
+
+export type BilingualLayout = 'side-by-side' | 'interleaved';
+
+export interface ReaderSettings {
+  theme: ReaderThemeId;
+  fontFamily: ReaderFontId;
+  fontSize: number;
+  lineHeight: number;
+  paragraphSpacing: number;
+  letterSpacing: number;
+  maxWidth: number; // 0 means full container width
+  fontWeight: 400 | 500;
+  textAlign: ReaderTextAlign;
+  textIndent: boolean;
+  dropCap: boolean;
+  bilingualLayout: BilingualLayout;
+  highlightHanzi: boolean;
+  showProgressBar: boolean;
+  zenMode: boolean;
+}
+
+export interface CustomFontMeta {
+  id: string;
+  name: string;
+  family: string;
+  format: string;
+  addedAt: number;
+}
+
+export type BookmarkCategory =
+  | 'Thơ / Danh ngôn'
+  | 'Tình tiết đắt giá'
+  | 'Phục bút / Cảnh giới'
+  | 'Ghi chú';
+
+export interface ReadingBookmark {
+  id: string;
+  chapterId: string;
+  paragraphIndex: number;
+  excerpt: string;
+  note?: string;
+  category?: BookmarkCategory;
+  updatedAt?: number;
+  createdAt: number;
+}
+
+export interface NovelReadingProgress {
+  novelId: string;
+  lastChapterId: string;
+  scrollByChapter: Record<string, number>;
+  readChapterIds: string[];
+  bookmarks: ReadingBookmark[];
+  updatedAt: number;
+}
+

@@ -1,0 +1,3352 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowUp,
+  Bookmark,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Edit3,
+  Headphones,
+  Languages,
+  ListOrdered,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  Moon,
+  Pause,
+  Play,
+  Search,
+  SearchCheck,
+  Settings2,
+  SkipBack,
+  SkipForward,
+  Sparkles,
+  Square,
+  StickyNote,
+  Sun,
+  Trash2,
+  Type,
+  Volume2,
+  X,
+} from 'lucide-react';
+import type {
+  AIConfig,
+  BookmarkCategory,
+  CustomFontMeta,
+  GlossaryEntry,
+  Novel,
+  NovelMediaItem,
+  NovelReadingProgress,
+  NovelTranslationProfile,
+  ReaderSettings,
+  ReadingBookmark,
+  TranslationStyle,
+} from '../types/xianxia';
+import { classifyImageOrientation, getClampedAspectRatio } from '../utils/imageProcessor';
+import { scanLeftoverHanzi, stripParentheticalHanziNotes } from '../utils/hanziScanner';
+import { getEffectiveGlossaryForNovel } from '../utils/novelFrequency';
+import {
+  buildContextualParagraphRepairPrompt,
+  buildXianxiaTranslationPrompt,
+  type KeyAttemptLog,
+  runAICompletion,
+  TRANSLATION_STYLE_META,
+} from '../services/aiClient';
+import {
+  getNovelProfile,
+  loadAllNovelProfiles,
+  resolveReferenceStyleSample,
+  saveAllNovelProfiles,
+} from '../utils/translationProfiles';
+import {
+  BUILTIN_READER_FONTS,
+  clampReaderFontSize,
+  DEFAULT_READER_SETTINGS,
+  MAX_READER_FONT_SIZE,
+  MIN_READER_FONT_SIZE,
+  resolveFontFamilyCss,
+  resolveReaderTheme,
+} from '../utils/readerThemes';
+import { loadAllCustomFonts } from '../utils/customFonts';
+import { ReaderSettingsDrawer } from './ReaderSettingsDrawer';
+import { ChapterJumpModal } from './ChapterJumpModal';
+import { BOOKMARK_CATEGORIES, BookmarksNotesModal } from './BookmarksNotesModal';
+import { NovelSearchModal } from './NovelSearchModal';
+import { DiffReviewModal } from './DiffReviewModal';
+import { ImageLightboxModal } from './ImageLightboxModal';
+
+const STORAGE_READER_SETTINGS_KEY = 'vanmaccac_reader_settings_v1';
+const STORAGE_READING_PROGRESS_KEY = 'vanmaccac_reading_progress_v1';
+
+interface ReaderViewProps {
+  isAdmin?: boolean;
+  novels: Novel[];
+  activeNovelId: string;
+  activeChapterId: string;
+  isDark: boolean;
+  onToggleDark: () => void;
+  onSelectChapter: (novelId: string, chapterId: string) => void;
+  onUpdateChapterTranslation: (novelId: string, chapterId: string, translatedText: string) => void;
+  onOpenAuditor: () => void;
+  onExportNovel: (novelId: string, chapterId: string) => void;
+  aiConfig: AIConfig;
+  glossary: GlossaryEntry[];
+  onKeyAttempts: (attempts: KeyAttemptLog[]) => void;
+}
+
+function loadSettings(): ReaderSettings {
+  try {
+    const raw = localStorage.getItem(STORAGE_READER_SETTINGS_KEY);
+    if (!raw) return DEFAULT_READER_SETTINGS;
+    return { ...DEFAULT_READER_SETTINGS, ...(JSON.parse(raw) as Partial<ReaderSettings>) };
+  } catch {
+    return DEFAULT_READER_SETTINGS;
+  }
+}
+
+function loadAllProgress(): Record<string, NovelReadingProgress> {
+  try {
+    const raw = localStorage.getItem(STORAGE_READING_PROGRESS_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as Record<string, NovelReadingProgress>;
+  } catch {
+    return {};
+  }
+}
+
+const HANZI_SEGMENT_RE = /([\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]+)/g;
+
+export const ReaderView: React.FC<ReaderViewProps> = ({
+  isAdmin = false,
+  novels,
+  activeNovelId,
+  activeChapterId,
+  isDark,
+  onToggleDark,
+  onSelectChapter,
+  onUpdateChapterTranslation,
+  onOpenAuditor,
+  onExportNovel,
+  aiConfig,
+  glossary,
+  onKeyAttempts,
+}) => {
+  const novel = novels.find((n) => n.id === activeNovelId) || novels[0];
+  const chapterIndex = novel ? novel.chapters.findIndex((c) => c.id === activeChapterId) : -1;
+  const chapter = chapterIndex >= 0 ? novel.chapters[chapterIndex] : novel?.chapters[0];
+
+  const [viewMode, setViewMode] = useState<'translated' | 'bilingual' | 'raw'>('translated');
+  const [settings, setSettings] = useState<ReaderSettings>(loadSettings);
+  const [customFonts, setCustomFonts] = useState<CustomFontMeta[]>([]);
+  const [progressMap, setProgressMap] = useState<Record<string, NovelReadingProgress>>(
+    loadAllProgress
+  );
+
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isChaptersOpen, setIsChaptersOpen] = useState(false);
+  const [isBookmarksOpen, setIsBookmarksOpen] = useState(false);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [showTranslateBar, setShowTranslateBar] = useState(false);
+  const [showTypographyBar, setShowTypographyBar] = useState(false);
+  const [showTtsBar, setShowTtsBar] = useState(false);
+  const [confirmDiffBeforeOverwrite, setConfirmDiffBeforeOverwrite] = useState(true);
+  const [fontSizeDraft, setFontSizeDraft] = useState<string>(() => String(settings.fontSize));
+  const [coverLightboxIdx, setCoverLightboxIdx] = useState<number | null>(null);
+  const [coverNaturalDims, setCoverNaturalDims] = useState<
+    Record<string, { width: number; height: number }>
+  >({});
+
+  const [novelProfile, setNovelProfile] = useState<NovelTranslationProfile>(() =>
+    getNovelProfile(loadAllNovelProfiles(), activeNovelId)
+  );
+  const [style, setStyle] = useState<TranslationStyle>(() => {
+    const initial = getNovelProfile(loadAllNovelProfiles(), activeNovelId).style;
+    return initial === 'literary' ? 'chinh_van' : initial;
+  });
+  const [translating, setTranslating] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [scrollPercent, setScrollPercent] = useState(0);
+  const [resumePromptPct, setResumePromptPct] = useState<number | null>(null);
+  const [editingParaIdx, setEditingParaIdx] = useState<number | null>(null);
+  const [editingDraft, setEditingDraft] = useState('');
+  const [repairingParaIdx, setRepairingParaIdx] = useState<number | null>(null);
+  const [inspectedHanzi, setInspectedHanzi] = useState<{
+    paraIdx: number;
+    text: string;
+  } | null>(null);
+  const [highlightedMatch, setHighlightedMatch] = useState<{
+    chapterId: string;
+    paraIdx: number;
+    query: string;
+  } | null>(null);
+  const [pendingDiff, setPendingDiff] = useState<
+    | {
+        kind: 'chapter';
+        oldText: string;
+        newText: string;
+        metaLabel: string;
+      }
+    | {
+        kind: 'paragraph';
+        paraIdx: number;
+        oldText: string;
+        newText: string;
+        metaLabel: string;
+      }
+    | null
+  >(null);
+
+  // Web Speech API TTS state
+  const [ttsStatus, setTtsStatus] = useState<'idle' | 'playing' | 'paused'>('idle');
+  const [activeTtsParaIdx, setActiveTtsParaIdx] = useState<number | null>(null);
+  const [ttsVoices, setTtsVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [selectedVoiceURI, setSelectedVoiceURI] = useState<string>('');
+  const [ttsRate, setTtsRate] = useState<number>(1.0);
+  const [ttsAutoNextChapter, setTtsAutoNextChapter] = useState<boolean>(true);
+  const [ttsSleepMode, setTtsSleepMode] = useState<'off' | '15m' | '30m' | 'chapter_end'>('off');
+  const [ttsSleepDeadline, setTtsSleepDeadline] = useState<number | null>(null);
+  const [ttsError, setTtsError] = useState<string | null>(null);
+
+  const [noteComposerParaIdx, setNoteComposerParaIdx] = useState<number | null>(null);
+  const [noteDraftExcerpt, setNoteDraftExcerpt] = useState('');
+  const [noteDraftText, setNoteDraftText] = useState('');
+  const [noteDraftCategory, setNoteDraftCategory] = useState<BookmarkCategory>('Tình tiết đắt giá');
+
+  const zenScrollRef = useRef<HTMLDivElement>(null);
+  const articleRef = useRef<HTMLElement>(null);
+  const ttsSessionRef = useRef(0);
+  const ttsAutoContinueRef = useRef(false);
+  const pendingJumpRef = useRef<{ chapterId: string; paraIdx: number } | null>(null);
+
+  const theme = useMemo(
+    () => resolveReaderTheme(settings.theme, isDark),
+    [settings.theme, isDark]
+  );
+  const fontCss = useMemo(
+    () => resolveFontFamilyCss(settings.fontFamily, customFonts),
+    [settings.fontFamily, customFonts]
+  );
+
+  // Hydrate custom fonts from IndexedDB once
+  useEffect(() => {
+    let active = true;
+    loadAllCustomFonts().then((fonts) => {
+      if (active) setCustomFonts(fonts);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Persist reader settings & keep fontSizeDraft synced
+  useEffect(() => {
+    setFontSizeDraft(String(settings.fontSize));
+    try {
+      localStorage.setItem(STORAGE_READER_SETTINGS_KEY, JSON.stringify(settings));
+    } catch {
+      // ignore
+    }
+  }, [settings]);
+
+  // Persist reading progress
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_READING_PROGRESS_KEY, JSON.stringify(progressMap));
+    } catch {
+      // ignore
+    }
+  }, [progressMap]);
+
+  // Sync per-novel translation profile when switching novel or opening translate bar
+  useEffect(() => {
+    if (!novel?.id) return;
+    const fresh = getNovelProfile(loadAllNovelProfiles(), novel.id);
+    setNovelProfile(fresh);
+    setStyle(fresh.style === 'literary' ? 'chinh_van' : fresh.style);
+  }, [novel?.id, showTranslateBar]);
+
+  const scopedGlossary = useMemo(
+    () => getEffectiveGlossaryForNovel(glossary, novel?.id),
+    [glossary, novel?.id]
+  );
+
+  const activeReferenceSample = useMemo(
+    () => resolveReferenceStyleSample(novels, novelProfile),
+    [novels, novelProfile]
+  );
+
+  const novelProgress: NovelReadingProgress | undefined = novel
+    ? progressMap[novel.id]
+    : undefined;
+
+  const scanStats = useMemo(() => {
+    if (!chapter?.translatedText) return null;
+    return scanLeftoverHanzi(chapter.translatedText, false).stats;
+  }, [chapter?.translatedText]);
+
+  const translatedParagraphs = useMemo(
+    () =>
+      chapter?.translatedText
+        .split(/\n+/)
+        .map((p) => p.trim())
+        .filter(Boolean) || [],
+    [chapter?.translatedText]
+  );
+
+  const rawParagraphs = useMemo(
+    () =>
+      chapter?.rawText
+        .split(/\n+/)
+        .map((p) => p.trim())
+        .filter(Boolean) || [],
+    [chapter?.rawText]
+  );
+
+  const wordStats = useMemo(() => {
+    const source = viewMode === 'raw' ? chapter?.rawText || '' : chapter?.translatedText || '';
+    const words =
+      viewMode === 'raw'
+        ? source.replace(/\s+/g, '').length
+        : source.trim().split(/\s+/).filter(Boolean).length;
+    const minutes = Math.max(1, Math.round(words / (viewMode === 'raw' ? 450 : 230)));
+    return { words, minutes };
+  }, [chapter?.rawText, chapter?.translatedText, viewMode]);
+
+  const prevChapter = novel && chapterIndex > 0 ? novel.chapters[chapterIndex - 1] : null;
+  const nextChapter =
+    novel && chapterIndex >= 0 && chapterIndex < novel.chapters.length - 1
+      ? novel.chapters[chapterIndex + 1]
+      : null;
+
+  const stopTts = useCallback(() => {
+    ttsSessionRef.current += 1;
+    ttsAutoContinueRef.current = false;
+    try {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    } catch {
+      // ignore
+    }
+    setTtsStatus('idle');
+    setActiveTtsParaIdx(null);
+  }, []);
+
+  // Load Web Speech voices & ensure strict cleanup on unmount
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const synth = window.speechSynthesis;
+    const loadVoices = () => {
+      const voices = synth.getVoices() || [];
+      const sorted = [...voices].sort((a, b) => {
+        const aVi = a.lang.toLowerCase().startsWith('vi') ? 0 : 1;
+        const bVi = b.lang.toLowerCase().startsWith('vi') ? 0 : 1;
+        if (aVi !== bVi) return aVi - bVi;
+        return a.name.localeCompare(b.name);
+      });
+      setTtsVoices(sorted);
+      setSelectedVoiceURI((cur) => {
+        if (cur && sorted.some((v) => v.voiceURI === cur)) return cur;
+        const viVoice = sorted.find((v) => v.lang.toLowerCase().startsWith('vi'));
+        return viVoice?.voiceURI || sorted[0]?.voiceURI || '';
+      });
+    };
+    loadVoices();
+    synth.addEventListener?.('voiceschanged', loadVoices);
+    return () => {
+      synth.removeEventListener?.('voiceschanged', loadVoices);
+      ttsSessionRef.current += 1;
+      try {
+        synth.cancel();
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
+
+  const speakParagraphAt = useCallback(
+    (paraIdx: number, paragraphs: string[]) => {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+        setTtsError('Trình duyệt hiện tại không hỗ trợ Web Speech API để đọc truyện.');
+        setTtsStatus('idle');
+        return;
+      }
+
+      if (ttsSleepDeadline && Date.now() >= ttsSleepDeadline) {
+        stopTts();
+        setTtsSleepMode('off');
+        setTtsSleepDeadline(null);
+        setStatusMsg('Đã hết thời gian hẹn giờ tắt nghe truyện.');
+        return;
+      }
+
+      const synth = window.speechSynthesis;
+      ttsSessionRef.current += 1;
+      const sessionId = ttsSessionRef.current;
+      try {
+        synth.cancel();
+      } catch {
+        // ignore
+      }
+
+      if (paraIdx < 0 || paraIdx >= paragraphs.length) {
+        if (ttsSleepMode === 'chapter_end') {
+          setTtsStatus('idle');
+          setActiveTtsParaIdx(null);
+          setTtsSleepMode('off');
+          setTtsSleepDeadline(null);
+          setStatusMsg('Đã đọc xong chương và tự dừng theo hẹn giờ.');
+          return;
+        }
+        if (ttsAutoNextChapter && nextChapter && novel) {
+          ttsAutoContinueRef.current = true;
+          onSelectChapter(novel.id, nextChapter.id);
+          return;
+        }
+        setTtsStatus('idle');
+        setActiveTtsParaIdx(null);
+        return;
+      }
+
+      const text = paragraphs[paraIdx];
+      if (!text.trim()) {
+        speakParagraphAt(paraIdx + 1, paragraphs);
+        return;
+      }
+
+      setTtsError(null);
+      const utterance = new SpeechSynthesisUtterance(text);
+      const chosenVoice =
+        ttsVoices.find((v) => v.voiceURI === selectedVoiceURI) ||
+        ttsVoices.find((v) => v.lang.toLowerCase().startsWith('vi'));
+      if (chosenVoice) {
+        utterance.voice = chosenVoice;
+        utterance.lang = chosenVoice.lang;
+      } else {
+        utterance.lang = 'vi-VN';
+      }
+      utterance.rate = ttsRate;
+
+      utterance.onend = () => {
+        if (ttsSessionRef.current !== sessionId) return;
+        speakParagraphAt(paraIdx + 1, paragraphs);
+      };
+      utterance.onerror = (ev) => {
+        if (ttsSessionRef.current !== sessionId) return;
+        if (ev.error === 'interrupted' || ev.error === 'canceled') return;
+        setTtsStatus('idle');
+        setActiveTtsParaIdx(null);
+        setTtsError('Không thể phát giọng đọc cho đoạn này.');
+      };
+
+      setActiveTtsParaIdx(paraIdx);
+      setTtsStatus('playing');
+      const el = articleRef.current?.querySelector(`[data-para-index="${paraIdx}"]`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      synth.speak(utterance);
+    },
+    [
+      nextChapter,
+      novel,
+      onSelectChapter,
+      selectedVoiceURI,
+      stopTts,
+      ttsAutoNextChapter,
+      ttsRate,
+      ttsSleepDeadline,
+      ttsSleepMode,
+      ttsVoices,
+    ]
+  );
+
+  // Scroll to cross-chapter search target when chapter opens
+  useEffect(() => {
+    if (!chapter || !pendingJumpRef.current) return;
+    if (pendingJumpRef.current.chapterId !== chapter.id) return;
+    const { paraIdx } = pendingJumpRef.current;
+    pendingJumpRef.current = null;
+    const timer = window.setTimeout(() => {
+      const el = articleRef.current?.querySelector(`[data-para-index="${paraIdx}"]`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 100);
+    return () => window.clearTimeout(timer);
+  }, [chapter, viewMode]);
+
+  // Stop TTS or auto-continue to paragraph 0 when chapter changes
+  useEffect(() => {
+    if (!chapter) return;
+    if (ttsAutoContinueRef.current) {
+      ttsAutoContinueRef.current = false;
+      const timer = window.setTimeout(() => {
+        if (translatedParagraphs.length > 0) {
+          speakParagraphAt(0, translatedParagraphs);
+        } else {
+          setTtsStatus('idle');
+          setActiveTtsParaIdx(null);
+        }
+      }, 150);
+      return () => window.clearTimeout(timer);
+    }
+    stopTts();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chapter?.id]);
+
+  // Record read chapter & check saved scroll progress when chapter changes
+  useEffect(() => {
+    if (!novel || !chapter) return;
+    setEditingParaIdx(null);
+    setNoteComposerParaIdx(null);
+    setInspectedHanzi(null);
+    setStatusMsg(null);
+    setErrorMsg(null);
+
+    const savedPct = progressMap[novel.id]?.scrollByChapter?.[chapter.id] || 0;
+    setResumePromptPct(savedPct >= 5 && savedPct <= 92 ? Math.round(savedPct) : null);
+
+    setProgressMap((prev) => {
+      const existing = prev[novel.id] || {
+        novelId: novel.id,
+        lastChapterId: chapter.id,
+        scrollByChapter: {},
+        readChapterIds: [],
+        bookmarks: [],
+        updatedAt: Date.now(),
+      };
+      const alreadyRead = existing.readChapterIds.includes(chapter.id);
+      if (existing.lastChapterId === chapter.id && alreadyRead) return prev;
+      return {
+        ...prev,
+        [novel.id]: {
+          ...existing,
+          lastChapterId: chapter.id,
+          readChapterIds: alreadyRead
+            ? existing.readChapterIds
+            : [...existing.readChapterIds, chapter.id],
+          updatedAt: Date.now(),
+        },
+      };
+    });
+
+    if (settings.zenMode && zenScrollRef.current) {
+      zenScrollRef.current.scrollTo({ top: 0 });
+    } else {
+      window.scrollTo({ top: 0 });
+    }
+    setScrollPercent(0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [novel?.id, chapter?.id]);
+
+  // Track real scroll progress within article
+  useEffect(() => {
+    if (!novel || !chapter) return;
+
+    const computeScroll = () => {
+      let pct = 0;
+      if (settings.zenMode && zenScrollRef.current) {
+        const el = zenScrollRef.current;
+        const max = el.scrollHeight - el.clientHeight;
+        pct = max > 0 ? Math.min(100, Math.max(0, (el.scrollTop / max) * 100)) : 0;
+      } else {
+        const doc = document.documentElement;
+        const max = doc.scrollHeight - window.innerHeight;
+        pct = max > 0 ? Math.min(100, Math.max(0, (window.scrollY / max) * 100)) : 0;
+      }
+      setScrollPercent(pct);
+
+      setProgressMap((prev) => {
+        const cur = prev[novel.id] || {
+          novelId: novel.id,
+          lastChapterId: chapter.id,
+          scrollByChapter: {},
+          readChapterIds: [chapter.id],
+          bookmarks: [],
+          updatedAt: Date.now(),
+        };
+        const prevSaved = cur.scrollByChapter[chapter.id] || 0;
+        if (Math.abs(prevSaved - pct) < 2) return prev;
+        return {
+          ...prev,
+          [novel.id]: {
+            ...cur,
+            scrollByChapter: {
+              ...cur.scrollByChapter,
+              [chapter.id]: Math.round(pct),
+            },
+            updatedAt: Date.now(),
+          },
+        };
+      });
+    };
+
+    const target: Window | HTMLDivElement =
+      settings.zenMode && zenScrollRef.current ? zenScrollRef.current : window;
+    target.addEventListener('scroll', computeScroll, { passive: true });
+    return () => {
+      target.removeEventListener('scroll', computeScroll);
+    };
+  }, [novel, chapter, settings.zenMode]);
+
+  const toggleZenMode = useCallback(() => {
+    setSettings((prev) => {
+      const nextZen = !prev.zenMode;
+      try {
+        if (nextZen && document.documentElement.requestFullscreen) {
+          document.documentElement.requestFullscreen().catch(() => {});
+        } else if (!nextZen && document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
+        }
+      } catch {
+        // Ignore iframe fullscreen restrictions seamlessly
+      }
+      return { ...prev, zenMode: nextZen };
+    });
+  }, []);
+
+  // Keyboard shortcuts for chapter reading ergonomics
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === 'Escape') {
+        if (pendingDiff) setPendingDiff(null);
+        else if (isSearchOpen) setIsSearchOpen(false);
+        else if (isSettingsOpen) setIsSettingsOpen(false);
+        else if (isChaptersOpen) setIsChaptersOpen(false);
+        else if (isBookmarksOpen) setIsBookmarksOpen(false);
+        else if (settings.zenMode) toggleZenMode();
+        return;
+      }
+      if (isSettingsOpen || isChaptersOpen || isBookmarksOpen || isSearchOpen || pendingDiff) return;
+
+      if (e.key === '/' && novel) {
+        e.preventDefault();
+        setIsSearchOpen(true);
+      } else if (e.key === 'ArrowLeft' && prevChapter && novel) {
+        e.preventDefault();
+        onSelectChapter(novel.id, prevChapter.id);
+      } else if (e.key === 'ArrowRight' && nextChapter && novel) {
+        e.preventDefault();
+        onSelectChapter(novel.id, nextChapter.id);
+      } else if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        toggleZenMode();
+      } else if (e.key === 's' || e.key === 'S') {
+        e.preventDefault();
+        setIsSettingsOpen((v) => !v);
+      } else if (e.key === 'j' || e.key === 'J') {
+        e.preventDefault();
+        setIsChaptersOpen((v) => !v);
+      } else if (e.key === 'b' || e.key === 'B') {
+        e.preventDefault();
+        setIsBookmarksOpen((v) => !v);
+      } else if (e.key === 'm' || e.key === 'M') {
+        e.preventDefault();
+        setViewMode((cur) =>
+          cur === 'translated' ? 'bilingual' : cur === 'bilingual' ? 'raw' : 'translated'
+        );
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    isSettingsOpen,
+    isChaptersOpen,
+    isBookmarksOpen,
+    isSearchOpen,
+    pendingDiff,
+    settings.zenMode,
+    prevChapter,
+    nextChapter,
+    novel,
+    onSelectChapter,
+    toggleZenMode,
+  ]);
+
+  if (!novel || !chapter) {
+    return (
+      <div className="mx-auto max-w-2xl px-6 py-20 text-center space-y-4">
+        <p className="font-display text-2xl text-[#1C1917] dark:text-[#EAE6DF]">
+          Chưa có chương truyện nào được chọn.
+        </p>
+      </div>
+    );
+  }
+
+  const chapterBookmarks = (novelProgress?.bookmarks || []).filter(
+    (b) => b.chapterId === chapter.id
+  );
+
+  const scrollToTop = () => {
+    if (settings.zenMode && zenScrollRef.current) {
+      zenScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const scrollToPercent = (pct: number) => {
+    if (settings.zenMode && zenScrollRef.current) {
+      const el = zenScrollRef.current;
+      const max = el.scrollHeight - el.clientHeight;
+      el.scrollTo({ top: (max * pct) / 100, behavior: 'smooth' });
+    } else {
+      const max = document.documentElement.scrollHeight - window.innerHeight;
+      window.scrollTo({ top: (max * pct) / 100, behavior: 'smooth' });
+    }
+    setResumePromptPct(null);
+  };
+
+  const scrollToParagraph = (idx: number) => {
+    const el = articleRef.current?.querySelector(`[data-para-index="${idx}"]`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  };
+
+  const toggleParagraphBookmark = (paraIdx: number, text: string) => {
+    setProgressMap((prev) => {
+      const cur = prev[novel.id] || {
+        novelId: novel.id,
+        lastChapterId: chapter.id,
+        scrollByChapter: {},
+        readChapterIds: [chapter.id],
+        bookmarks: [],
+        updatedAt: Date.now(),
+      };
+      const existing = cur.bookmarks.find(
+        (b) => b.chapterId === chapter.id && b.paragraphIndex === paraIdx
+      );
+      const nextBookmarks: ReadingBookmark[] = existing
+        ? cur.bookmarks.filter((b) => b.id !== existing.id)
+        : [
+            {
+              id: `bm-${Date.now()}-${paraIdx}`,
+              chapterId: chapter.id,
+              paragraphIndex: paraIdx,
+              excerpt: text.slice(0, 220),
+              category: 'Tình tiết đắt giá',
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+            },
+            ...cur.bookmarks,
+          ];
+      return {
+        ...prev,
+        [novel.id]: {
+          ...cur,
+          bookmarks: nextBookmarks,
+          updatedAt: Date.now(),
+        },
+      };
+    });
+  };
+
+  const openNoteComposer = (paraIdx: number, defaultText: string) => {
+    const existing = chapterBookmarks.find((b) => b.paragraphIndex === paraIdx);
+    setNoteComposerParaIdx(paraIdx);
+    setNoteDraftExcerpt(existing?.excerpt || defaultText);
+    setNoteDraftText(existing?.note || '');
+    setNoteDraftCategory(existing?.category || 'Tình tiết đắt giá');
+  };
+
+  const handleSaveBookmarkWithNote = (paraIdx: number, fallbackText: string) => {
+    const excerptToSave = (noteDraftExcerpt.trim() || fallbackText).slice(0, 500);
+    const noteToSave = noteDraftText.trim();
+    const now = Date.now();
+
+    setProgressMap((prev) => {
+      const cur = prev[novel.id] || {
+        novelId: novel.id,
+        lastChapterId: chapter.id,
+        scrollByChapter: {},
+        readChapterIds: [chapter.id],
+        bookmarks: [],
+        updatedAt: now,
+      };
+      const existing = cur.bookmarks.find(
+        (b) => b.chapterId === chapter.id && b.paragraphIndex === paraIdx
+      );
+      const nextBookmarks: ReadingBookmark[] = existing
+        ? cur.bookmarks.map((b) =>
+            b.id === existing.id
+              ? {
+                  ...b,
+                  excerpt: excerptToSave,
+                  note: noteToSave,
+                  category: noteDraftCategory,
+                  updatedAt: now,
+                }
+              : b
+          )
+        : [
+            {
+              id: `bm-${now}-${paraIdx}`,
+              chapterId: chapter.id,
+              paragraphIndex: paraIdx,
+              excerpt: excerptToSave,
+              note: noteToSave,
+              category: noteDraftCategory,
+              createdAt: now,
+              updatedAt: now,
+            },
+            ...cur.bookmarks,
+          ];
+
+      return {
+        ...prev,
+        [novel.id]: {
+          ...cur,
+          bookmarks: nextBookmarks,
+          updatedAt: now,
+        },
+      };
+    });
+    setNoteComposerParaIdx(null);
+  };
+
+  const handleUpdateBookmarkById = (
+    bookmarkId: string,
+    patch: { excerpt: string; note: string; category: BookmarkCategory }
+  ) => {
+    setProgressMap((prev) => {
+      const cur = prev[novel.id];
+      if (!cur) return prev;
+      const now = Date.now();
+      return {
+        ...prev,
+        [novel.id]: {
+          ...cur,
+          bookmarks: cur.bookmarks.map((b) =>
+            b.id === bookmarkId
+              ? {
+                  ...b,
+                  excerpt: patch.excerpt || b.excerpt,
+                  note: patch.note,
+                  category: patch.category,
+                  updatedAt: now,
+                }
+              : b
+          ),
+          updatedAt: now,
+        },
+      };
+    });
+  };
+
+  const handleDeleteBookmark = (bmId: string) => {
+    setProgressMap((prev) => {
+      const cur = prev[novel.id];
+      if (!cur) return prev;
+      return {
+        ...prev,
+        [novel.id]: {
+          ...cur,
+          bookmarks: cur.bookmarks.filter((b) => b.id !== bmId),
+          updatedAt: Date.now(),
+        },
+      };
+    });
+    setNoteComposerParaIdx(null);
+  };
+
+  const handleSaveParagraphEdit = (paraIdx: number) => {
+    if (!isAdmin) return;
+    const nextParas = [...translatedParagraphs];
+    const trimmed = editingDraft.trim();
+    if (!trimmed) {
+      nextParas.splice(paraIdx, 1);
+    } else {
+      nextParas[paraIdx] = trimmed;
+    }
+    onUpdateChapterTranslation(novel.id, chapter.id, nextParas.join('\n\n'));
+    setEditingParaIdx(null);
+    setInspectedHanzi(null);
+  };
+
+  const handleAIRepairParagraph = async (paraIdx: number) => {
+    if (!isAdmin) return;
+    const target = translatedParagraphs[paraIdx];
+    if (!target) return;
+    setRepairingParaIdx(paraIdx);
+    setErrorMsg(null);
+    try {
+      const { systemInstruction, prompt } = buildContextualParagraphRepairPrompt({
+        prevParagraph: translatedParagraphs[paraIdx - 1] || '',
+        targetParagraph: stripParentheticalHanziNotes(target),
+        nextParagraph: translatedParagraphs[paraIdx + 1] || '',
+        glossary: scopedGlossary,
+      });
+      const res = await runAICompletion(prompt, systemInstruction, aiConfig, onKeyAttempts);
+      const cleaned = stripParentheticalHanziNotes(res.text.trim()).trim();
+      if (!cleaned) throw new Error('Model AI trả về đoạn rỗng.');
+      if (confirmDiffBeforeOverwrite && target.trim() && cleaned !== target.trim()) {
+        setPendingDiff({
+          kind: 'paragraph',
+          paraIdx,
+          oldText: target,
+          newText: cleaned,
+          metaLabel: `Đoạn ${paraIdx + 1} · ${res.provider.toUpperCase()} (${res.model})`,
+        });
+      } else {
+        const nextParas = [...translatedParagraphs];
+        nextParas[paraIdx] = cleaned;
+        onUpdateChapterTranslation(novel.id, chapter.id, nextParas.join('\n\n'));
+        setInspectedHanzi(null);
+        setStatusMsg(`Đã hiệu đính đoạn ${paraIdx + 1} bằng ${res.provider.toUpperCase()}.`);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Không thể sửa đoạn bằng AI.');
+    } finally {
+      setRepairingParaIdx(null);
+    }
+  };
+
+  const handleApplyGlossaryInline = (paraIdx: number, hanzi: string, vietnamese: string) => {
+    if (!isAdmin) return;
+    const nextParas = [...translatedParagraphs];
+    nextParas[paraIdx] = nextParas[paraIdx].split(hanzi).join(vietnamese);
+    onUpdateChapterTranslation(novel.id, chapter.id, nextParas.join('\n\n'));
+    setInspectedHanzi(null);
+  };
+
+  const handleStyleChange = (nextStyle: TranslationStyle) => {
+    setStyle(nextStyle);
+    if (!novel?.id) return;
+    const all = loadAllNovelProfiles();
+    const updated: NovelTranslationProfile = {
+      ...getNovelProfile(all, novel.id),
+      style: nextStyle,
+    };
+    all[novel.id] = updated;
+    saveAllNovelProfiles(all);
+    setNovelProfile(updated);
+  };
+
+  const handleTranslateChapter = async () => {
+    if (!isAdmin) return;
+    if (!chapter.rawText.trim()) {
+      setErrorMsg('Chương này chưa có văn bản tiếng Trung gốc (Raw) để dịch.');
+      return;
+    }
+    setTranslating(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const currentProfile: NovelTranslationProfile = {
+        ...getNovelProfile(loadAllNovelProfiles(), novel.id),
+        style,
+      };
+      const refSample = resolveReferenceStyleSample(novels, currentProfile);
+      const { systemInstruction, prompt } = buildXianxiaTranslationPrompt(
+        chapter.rawText,
+        scopedGlossary,
+        style,
+        {
+          chapterTitle: chapter.title,
+          pronounMode: currentProfile.pronounMode,
+          hanVietLevel: currentProfile.hanVietLevel,
+          pacingMode: currentProfile.pacingMode,
+          characterVoices: currentProfile.characterVoices,
+          customRules: currentProfile.customRules,
+          referenceNovelTitle: refSample?.novelTitle,
+          referenceTranslatedSample: refSample?.translatedSample,
+          referenceRawSample: refSample?.rawSample,
+        }
+      );
+      const res = await runAICompletion(prompt, systemInstruction, aiConfig, onKeyAttempts);
+      const nextText = res.text.trim();
+      if (!nextText) {
+        throw new Error('Model AI trả về nội dung rỗng.');
+      }
+      if (
+        confirmDiffBeforeOverwrite &&
+        chapter.translatedText.trim() &&
+        nextText !== chapter.translatedText.trim()
+      ) {
+        setPendingDiff({
+          kind: 'chapter',
+          oldText: chapter.translatedText,
+          newText: nextText,
+          metaLabel: `${chapter.title} · ${res.provider.toUpperCase()} (${res.model})`,
+        });
+      } else {
+        onUpdateChapterTranslation(novel.id, chapter.id, nextText);
+        setViewMode('translated');
+        setStatusMsg(`Đã dịch xong bằng ${res.provider.toUpperCase()} (${res.model}).`);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Lỗi khi dịch chương.');
+    } finally {
+      setTranslating(false);
+    }
+  };
+
+  const renderTranslatedText = (text: string, paraIdx: number) => {
+    if (!isAdmin || !settings.highlightHanzi || !HANZI_SEGMENT_RE.test(text)) {
+      return text;
+    }
+    HANZI_SEGMENT_RE.lastIndex = 0;
+    const parts = text.split(HANZI_SEGMENT_RE);
+    return parts.map((part, i) => {
+      if (!part) return null;
+      if (/^[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]+$/.test(part)) {
+        return (
+          <button
+            key={i}
+            type="button"
+            onClick={() => setInspectedHanzi({ paraIdx, text: part })}
+            style={{
+              backgroundColor: theme.highlightBg,
+              color: theme.highlightText,
+            }}
+            className="px-1 mx-0.5 rounded underline decoration-dotted underline-offset-4 cursor-pointer hover:opacity-85"
+            title="Chữ Hán còn sót — Nhấn để sửa nhanh"
+          >
+            {part}
+          </button>
+        );
+      }
+      return <React.Fragment key={i}>{part}</React.Fragment>;
+    });
+  };
+
+  const chapterOrderLabel = `${chapterIndex >= 0 ? chapterIndex + 1 : 1} / ${novel.chapters.length}`;
+
+  const commitFontSizeDraft = (rawStr: string) => {
+    const parsed = Number(rawStr);
+    if (!rawStr.trim() || !Number.isFinite(parsed)) {
+      setFontSizeDraft(String(settings.fontSize));
+      return;
+    }
+    const clamped = clampReaderFontSize(parsed);
+    setSettings((s) => ({ ...s, fontSize: clamped }));
+    setFontSizeDraft(String(clamped));
+  };
+
+  const handleFontSizeInputChange = (rawStr: string) => {
+    setFontSizeDraft(rawStr);
+    const parsed = Number(rawStr);
+    if (
+      rawStr.trim() &&
+      Number.isFinite(parsed) &&
+      parsed >= MIN_READER_FONT_SIZE &&
+      parsed <= MAX_READER_FONT_SIZE
+    ) {
+      setSettings((s) => ({ ...s, fontSize: Math.round(parsed) }));
+    }
+  };
+
+  const handleToggleTtsPlayPause = () => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      setTtsError('Trình duyệt hiện tại không hỗ trợ Web Speech API.');
+      return;
+    }
+    const synth = window.speechSynthesis;
+    if (ttsStatus === 'playing') {
+      try {
+        synth.pause();
+        setTtsStatus('paused');
+      } catch {
+        stopTts();
+      }
+      return;
+    }
+    if (ttsStatus === 'paused' && synth.paused) {
+      try {
+        synth.resume();
+        setTtsStatus('playing');
+        return;
+      } catch {
+        // Fallback to re-speaking active paragraph
+      }
+    }
+    const startIdx =
+      activeTtsParaIdx !== null && activeTtsParaIdx < translatedParagraphs.length
+        ? activeTtsParaIdx
+        : 0;
+    speakParagraphAt(startIdx, translatedParagraphs);
+  };
+
+  const handleSelectSleepMode = (mode: 'off' | '15m' | '30m' | 'chapter_end') => {
+    setTtsSleepMode(mode);
+    if (mode === '15m') {
+      setTtsSleepDeadline(Date.now() + 15 * 60 * 1000);
+    } else if (mode === '30m') {
+      setTtsSleepDeadline(Date.now() + 30 * 60 * 1000);
+    } else {
+      setTtsSleepDeadline(null);
+    }
+  };
+
+  const ttsDeck = showTtsBar ? (
+    <div
+      style={{
+        backgroundColor: theme.surfaceBg,
+        borderColor: theme.border,
+        color: theme.text,
+      }}
+      className={`${
+        settings.zenMode ? 'mx-auto max-w-[1160px] my-4' : ''
+      } px-4 py-3 rounded-xl border text-xs space-y-2.5`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            style={{ color: theme.accent }}
+            className="inline-flex items-center gap-1.5 font-medium"
+          >
+            <Volume2 className="w-4 h-4" />
+            <span>Nghe truyện (Web Speech)</span>
+          </span>
+          {activeTtsParaIdx !== null && (
+            <>
+              <span aria-hidden="true" style={{ color: theme.muted }}>
+                ·
+              </span>
+              <span style={{ color: theme.muted }} className="tabular-nums">
+                Đang đọc đoạn {activeTtsParaIdx + 1}/{translatedParagraphs.length}
+              </span>
+            </>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            disabled={translatedParagraphs.length === 0 || (activeTtsParaIdx ?? 0) <= 0}
+            onClick={() =>
+              speakParagraphAt(Math.max(0, (activeTtsParaIdx ?? 0) - 1), translatedParagraphs)
+            }
+            style={{ borderColor: theme.border }}
+            className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
+            title="Đọc đoạn trước"
+            aria-label="Đoạn trước"
+          >
+            <SkipBack className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            disabled={translatedParagraphs.length === 0}
+            onClick={handleToggleTtsPlayPause}
+            style={{ backgroundColor: theme.accent, color: theme.accentText }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium disabled:opacity-45 cursor-pointer whitespace-nowrap"
+          >
+            {ttsStatus === 'playing' ? (
+              <>
+                <Pause className="w-3.5 h-3.5" />
+                <span>Tạm dừng</span>
+              </>
+            ) : (
+              <>
+                <Play className="w-3.5 h-3.5" />
+                <span>{ttsStatus === 'paused' ? 'Đọc tiếp' : 'Phát giọng đọc'}</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={
+              translatedParagraphs.length === 0 ||
+              (activeTtsParaIdx !== null && activeTtsParaIdx >= translatedParagraphs.length - 1)
+            }
+            onClick={() =>
+              speakParagraphAt(
+                Math.min(translatedParagraphs.length - 1, (activeTtsParaIdx ?? -1) + 1),
+                translatedParagraphs
+              )
+            }
+            style={{ borderColor: theme.border }}
+            className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
+            title="Đọc đoạn sau"
+            aria-label="Đoạn sau"
+          >
+            <SkipForward className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            disabled={ttsStatus === 'idle'}
+            onClick={stopTts}
+            style={{ borderColor: theme.border }}
+            className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
+            title="Dừng đọc"
+            aria-label="Dừng đọc"
+          >
+            <Square className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              stopTts();
+              setShowTtsBar(false);
+            }}
+            aria-label="Đóng thanh nghe truyện"
+            className="p-1 opacity-65 hover:opacity-100 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3 pt-1 border-t border-black/10 dark:border-white/10">
+        <label className="inline-flex items-center gap-1.5">
+          <span style={{ color: theme.muted }}>Giọng:</span>
+          <select
+            aria-label="Chọn giọng đọc"
+            value={selectedVoiceURI}
+            onChange={(e) => setSelectedVoiceURI(e.target.value)}
+            style={{
+              backgroundColor: theme.pageBg,
+              borderColor: theme.border,
+              color: theme.text,
+            }}
+            className="max-w-[200px] px-2 py-1 rounded border text-xs"
+          >
+            {ttsVoices.length === 0 ? (
+              <option value="">Giọng mặc định hệ thống</option>
+            ) : (
+              ttsVoices.map((v) => (
+                <option key={v.voiceURI} value={v.voiceURI}>
+                  {v.name} ({v.lang})
+                </option>
+              ))
+            )}
+          </select>
+        </label>
+
+        <label className="inline-flex items-center gap-1.5">
+          <span style={{ color: theme.muted }}>Tốc độ:</span>
+          <select
+            aria-label="Chọn tốc độ đọc"
+            value={ttsRate}
+            onChange={(e) => setTtsRate(Number(e.target.value))}
+            style={{
+              backgroundColor: theme.pageBg,
+              borderColor: theme.border,
+              color: theme.text,
+            }}
+            className="px-2 py-1 rounded border text-xs tabular-nums"
+          >
+            {[0.8, 0.9, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0].map((r) => (
+              <option key={r} value={r}>
+                {r}x
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="inline-flex items-center gap-1.5">
+          <span style={{ color: theme.muted }}>Hẹn giờ tắt:</span>
+          <select
+            aria-label="Hẹn giờ tắt nghe truyện"
+            value={ttsSleepMode}
+            onChange={(e) =>
+              handleSelectSleepMode(e.target.value as 'off' | '15m' | '30m' | 'chapter_end')
+            }
+            style={{
+              backgroundColor: theme.pageBg,
+              borderColor: theme.border,
+              color: theme.text,
+            }}
+            className="px-2 py-1 rounded border text-xs"
+          >
+            <option value="off">Tắt</option>
+            <option value="15m">Sau 15 phút</option>
+            <option value="30m">Sau 30 phút</option>
+            <option value="chapter_end">Hết chương này</option>
+          </select>
+        </label>
+
+        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={ttsAutoNextChapter}
+            onChange={(e) => setTtsAutoNextChapter(e.target.checked)}
+            className="rounded accent-[#2C5E4F]"
+          />
+          <span>Tự đọc sang chương sau</span>
+        </label>
+      </div>
+
+      {ttsError && (
+        <div style={{ color: theme.highlightText }} className="text-[11px]">
+          {ttsError}
+        </div>
+      )}
+    </div>
+  ) : null;
+
+  const readingBody = (
+    <div
+      style={
+        settings.zenMode
+          ? { backgroundColor: theme.pageBg, color: theme.text }
+          : { backgroundColor: theme.pageBg, color: theme.text, borderColor: theme.border }
+      }
+      className={
+        settings.zenMode
+          ? 'min-h-full transition-colors duration-200'
+          : 'rounded-md border transition-colors duration-200 px-5 sm:px-10 lg:px-14 py-8 sm:py-12'
+      }
+    >
+      <article
+        ref={articleRef}
+        style={{
+          maxWidth:
+            viewMode === 'bilingual' && settings.bilingualLayout === 'side-by-side'
+              ? settings.maxWidth === 0
+                ? '100%'
+                : `${Math.max(settings.maxWidth, 980)}px`
+              : settings.maxWidth === 0
+              ? '100%'
+              : `${settings.maxWidth}px`,
+        }}
+        className={`mx-auto ${settings.zenMode ? 'px-5 sm:px-10 py-10 sm:py-14' : ''} space-y-8`}
+      >
+        {/* Chapter Header */}
+        <header
+          style={{ borderColor: theme.border }}
+          className="space-y-3 pb-6 border-b"
+        >
+          <div
+            style={{ color: theme.muted }}
+            className="text-xs flex flex-wrap items-center gap-2 tabular-nums"
+          >
+            <span>{novel.title}</span>
+            <span aria-hidden="true">·</span>
+            <span>{novel.author}</span>
+            {wordStats.words > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{wordStats.words.toLocaleString('vi-VN')} chữ</span>
+                <span aria-hidden="true">·</span>
+                <span>~{wordStats.minutes} phút đọc</span>
+              </>
+            )}
+            {isAdmin && scanStats && scanStats.hanziOccurrences > 0 && viewMode !== 'raw' && (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={onOpenAuditor}
+                  style={{ color: theme.highlightText }}
+                  className="hover:underline cursor-pointer"
+                >
+                  Còn {scanStats.hanziOccurrences} Hán tự sót
+                </button>
+              </>
+            )}
+          </div>
+
+          <h1
+            style={{ color: theme.heading }}
+            className="font-display text-3xl sm:text-4xl font-semibold leading-tight text-balance"
+          >
+            {chapter.title}
+          </h1>
+
+          {/* Inline chapter bookmarks index (if any) */}
+          {chapterBookmarks.length > 0 && (
+            <div
+              style={{ color: theme.muted }}
+              className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs pt-1"
+            >
+              <span className="inline-flex items-center gap-1">
+                <Bookmark className="w-3 h-3" style={{ color: theme.accent }} />
+                <span>Dấu trang chương này:</span>
+              </span>
+              {chapterBookmarks.map((bm) => (
+                <button
+                  key={bm.id}
+                  type="button"
+                  onClick={() => scrollToParagraph(bm.paragraphIndex)}
+                  style={{ color: theme.accent }}
+                  className="inline-flex items-center gap-1 hover:underline cursor-pointer tabular-nums"
+                  title={bm.note ? `${bm.category || 'Ghi chú'}: ${bm.note}` : bm.excerpt}
+                >
+                  <span>Đoạn {bm.paragraphIndex + 1}</span>
+                  {bm.note?.trim() && <StickyNote className="w-3 h-3" />}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setIsBookmarksOpen(true)}
+                style={{ color: theme.muted }}
+                className="hover:underline cursor-pointer"
+              >
+                · Mở sổ tay ({novelProgress?.bookmarks.length || 0})
+              </button>
+            </div>
+          )}
+        </header>
+
+        {/* Adaptive Editorial Cover Plate on Opening Chapter */}
+        {chapterIndex <= 0 && novel.coverImage && (() => {
+          const measured = coverNaturalDims[novel.coverImage];
+          const w = novel.coverWidth ?? measured?.width;
+          const h = novel.coverHeight ?? measured?.height;
+          const orientation = classifyImageOrientation(w, h);
+          const ratio = getClampedAspectRatio(
+            w,
+            h,
+            orientation === 'landscape' ? 1.65 : 0.75
+          );
+          const galleryCount = Array.isArray(novel.media) ? novel.media.length : 1;
+
+          return orientation === 'landscape' ? (
+            <div
+              style={{ borderColor: theme.border, backgroundColor: theme.surfaceBg }}
+              className="rounded-md border overflow-hidden cursor-zoom-in group"
+              onClick={() => setCoverLightboxIdx(0)}
+            >
+              <div
+                className="w-full overflow-hidden"
+                style={{ aspectRatio: String(ratio) }}
+              >
+                <img
+                  src={novel.coverImage}
+                  alt={novel.title}
+                  referrerPolicy="no-referrer"
+                  onLoad={(e) => {
+                    const img = e.currentTarget;
+                    if (novel.coverImage && (!w || !h) && img.naturalWidth > 0) {
+                      const key = novel.coverImage;
+                      setCoverNaturalDims((prev) =>
+                        prev[key]
+                          ? prev
+                          : {
+                              ...prev,
+                              [key]: { width: img.naturalWidth, height: img.naturalHeight },
+                            }
+                      );
+                    }
+                  }}
+                  className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.015]"
+                />
+              </div>
+              {novel.synopsis && (
+                <div
+                  style={{ borderColor: theme.border, color: theme.muted }}
+                  className="px-4 py-2.5 border-t text-xs flex items-center justify-between gap-3"
+                >
+                  <span className="line-clamp-1">{novel.synopsis}</span>
+                  <span className="shrink-0 tabular-nums">
+                    {galleryCount > 1 ? `Xem album (${galleryCount} ảnh)` : 'Phóng to'}
+                  </span>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div
+              style={{ borderColor: theme.border, backgroundColor: theme.surfaceBg }}
+              className="p-4 rounded-md border flex flex-col sm:flex-row items-start gap-5"
+            >
+              <button
+                type="button"
+                onClick={() => setCoverLightboxIdx(0)}
+                style={{ aspectRatio: String(ratio), borderColor: theme.border }}
+                className="w-28 sm:w-32 shrink-0 rounded border overflow-hidden cursor-zoom-in group"
+              >
+                <img
+                  src={novel.coverImage}
+                  alt={novel.title}
+                  referrerPolicy="no-referrer"
+                  onLoad={(e) => {
+                    const img = e.currentTarget;
+                    if (novel.coverImage && (!w || !h) && img.naturalWidth > 0) {
+                      const key = novel.coverImage;
+                      setCoverNaturalDims((prev) =>
+                        prev[key]
+                          ? prev
+                          : {
+                              ...prev,
+                              [key]: { width: img.naturalWidth, height: img.naturalHeight },
+                            }
+                      );
+                    }
+                  }}
+                  className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                />
+              </button>
+              <div className="space-y-1.5 min-w-0">
+                <div style={{ color: theme.muted }} className="text-xs">
+                  {novel.author} · {novel.realmTag}
+                </div>
+                <div
+                  style={{ color: theme.heading }}
+                  className="font-display text-lg font-semibold leading-snug"
+                >
+                  {novel.title}
+                </div>
+                {novel.synopsis && (
+                  <p style={{ color: theme.muted }} className="text-xs leading-relaxed line-clamp-3">
+                    {novel.synopsis}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setCoverLightboxIdx(0)}
+                  style={{ color: theme.accent }}
+                  className="text-xs font-medium hover:underline cursor-pointer pt-0.5"
+                >
+                  {galleryCount > 1 ? `Xem album ảnh (${galleryCount})` : 'Xem ảnh bìa kích thước đầy đủ'}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Saved Scroll Position Resume Prompt */}
+        {resumePromptPct !== null && (
+          <div
+            style={{
+              backgroundColor: theme.surfaceBg,
+              borderColor: theme.border,
+            }}
+            className="flex items-center justify-between gap-4 px-4 py-2.5 rounded-xl border text-xs"
+          >
+            <span>
+              Bạn đã đọc dở tới <strong className="tabular-nums">{resumePromptPct}%</strong> chương
+              này.
+            </span>
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => scrollToPercent(resumePromptPct)}
+                style={{ color: theme.accent }}
+                className="font-medium hover:underline cursor-pointer"
+              >
+                Cuộn tới vị trí cũ
+              </button>
+              <button
+                type="button"
+                onClick={() => setResumePromptPct(null)}
+                aria-label="Ẩn thông báo"
+                className="opacity-60 hover:opacity-100 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Translated Reading Mode */}
+        {viewMode === 'translated' && (
+          <>
+            {translatedParagraphs.length === 0 ? (
+              <div
+                style={{ borderColor: theme.border }}
+                className="py-16 text-center space-y-4 border border-dashed rounded-xl px-6"
+              >
+                <p
+                  style={{ color: theme.heading }}
+                  className="font-display text-2xl"
+                >
+                  Chương này chưa có bản dịch tiếng Việt
+                </p>
+                <p
+                  style={{ color: theme.muted }}
+                  className="text-sm max-w-md mx-auto"
+                >
+                  {isAdmin
+                    ? `Bản gốc tiếng Trung đã sẵn sàng (${rawParagraphs.length} đoạn). Nhấn nút bên dưới để dịch ngay hoặc chuyển sang chế độ Bản gốc để xem.`
+                    : `Chương này hiện chưa có bản dịch tiếng Việt (${rawParagraphs.length} đoạn bản gốc). Bạn có thể chuyển sang chế độ Bản gốc để xem.`}
+                </p>
+                {isAdmin && (
+                  <button
+                    onClick={handleTranslateChapter}
+                    disabled={translating}
+                    style={{ backgroundColor: theme.accent, color: theme.accentText }}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    <span>Dịch ngay bằng AI</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div
+                style={{
+                  fontFamily: fontCss,
+                  fontSize: `${settings.fontSize}px`,
+                  lineHeight: settings.lineHeight,
+                  letterSpacing: `${settings.letterSpacing}em`,
+                  fontWeight: settings.fontWeight,
+                  textAlign: settings.textAlign,
+                }}
+                className="reader-prose"
+              >
+                {translatedParagraphs.map((para, idx) => {
+                  const bookmark = chapterBookmarks.find((b) => b.paragraphIndex === idx);
+                  const isBookmarked = Boolean(bookmark);
+                  const isEditing = editingParaIdx === idx;
+                  const isComposingNote = noteComposerParaIdx === idx;
+                  const isRepairing = repairingParaIdx === idx;
+                  const isTtsActive = activeTtsParaIdx === idx;
+                  const isSearchTarget =
+                    highlightedMatch?.chapterId === chapter.id &&
+                    highlightedMatch.paraIdx === idx;
+                  const matchedGlossary =
+                    inspectedHanzi?.paraIdx === idx
+                      ? scopedGlossary.find((g) => g.hanzi === inspectedHanzi.text)
+                      : undefined;
+
+                  return (
+                    <div
+                      key={idx}
+                      data-para-index={idx}
+                      style={{
+                        marginBottom: `${settings.paragraphSpacing}px`,
+                        ...(isTtsActive || isSearchTarget
+                          ? { backgroundColor: theme.surfaceBg }
+                          : {}),
+                      }}
+                      className={`group relative ${
+                        isTtsActive || isSearchTarget ? 'rounded-lg px-3 py-2 -mx-3' : ''
+                      }`}
+                    >
+                      {isAdmin && isEditing ? (
+                        <div
+                          style={{
+                            backgroundColor: theme.surfaceBg,
+                            borderColor: theme.border,
+                          }}
+                          className="p-4 rounded-xl border space-y-3 font-sans-ui text-sm"
+                        >
+                          <div className="flex items-center justify-between text-xs opacity-75">
+                            <span>Chỉnh sửa đoạn {idx + 1}</span>
+                            <span>Ctrl + Enter để lưu</span>
+                          </div>
+                          <textarea
+                            value={editingDraft}
+                            onChange={(e) => setEditingDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                                e.preventDefault();
+                                handleSaveParagraphEdit(idx);
+                              }
+                            }}
+                            rows={Math.min(8, Math.max(3, Math.ceil(editingDraft.length / 80)))}
+                            style={{
+                              backgroundColor: theme.pageBg,
+                              color: theme.text,
+                              borderColor: theme.border,
+                            }}
+                            className="w-full p-3 rounded-lg border text-sm leading-relaxed focus:outline-none"
+                          />
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditingParaIdx(null)}
+                              style={{ borderColor: theme.border }}
+                              className="px-3 py-1.5 text-xs rounded-lg border cursor-pointer"
+                            >
+                              Hủy
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSaveParagraphEdit(idx)}
+                              style={{ backgroundColor: theme.accent, color: theme.accentText }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Lưu đoạn</span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <p
+                            style={{
+                              textIndent:
+                                settings.textIndent && !(settings.dropCap && idx === 0)
+                                  ? '2em'
+                                  : undefined,
+                            }}
+                            className={
+                              settings.dropCap && idx === 0
+                                ? 'first-letter:text-[3.1em] first-letter:font-display first-letter:font-semibold first-letter:mr-2 first-letter:float-left first-letter:leading-[0.88]'
+                                : ''
+                            }
+                          >
+                            {isBookmarked && (
+                              <button
+                                type="button"
+                                onClick={() => openNoteComposer(idx, para)}
+                                title={
+                                  bookmark?.note
+                                    ? `${bookmark.category || 'Ghi chú'}: ${bookmark.note}`
+                                    : 'Đã đánh dấu đoạn — nhấn để thêm ghi chú'
+                                }
+                                className="inline-flex items-center mr-1.5 -mt-0.5 align-middle cursor-pointer"
+                              >
+                                <Bookmark
+                                  className="w-3.5 h-3.5"
+                                  style={{ color: theme.accent, fill: theme.accent }}
+                                />
+                              </button>
+                            )}
+                            {renderTranslatedText(para, idx)}
+                          </p>
+
+                          {/* Subtle hover/focus paragraph actions */}
+                          <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex flex-wrap items-center gap-2 mt-1 font-sans-ui text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => toggleParagraphBookmark(idx, para)}
+                              style={{ color: isBookmarked ? theme.accent : theme.muted }}
+                              className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                            >
+                              <Bookmark className="w-3 h-3" />
+                              <span>{isBookmarked ? 'Bỏ dấu trang' : 'Đánh dấu'}</span>
+                            </button>
+                            <span aria-hidden="true" style={{ color: theme.muted }}>
+                              ·
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => openNoteComposer(idx, para)}
+                              style={{ color: bookmark?.note ? theme.accent : theme.muted }}
+                              className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                            >
+                              <StickyNote className="w-3 h-3" />
+                              <span>{bookmark?.note ? 'Sửa ghi chú' : 'Ghi chú'}</span>
+                            </button>
+                            {isAdmin && (
+                              <>
+                                <span aria-hidden="true" style={{ color: theme.muted }}>
+                                  ·
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingParaIdx(idx);
+                                    setEditingDraft(para);
+                                  }}
+                                  style={{ color: theme.muted }}
+                                  className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                                >
+                                  <Edit3 className="w-3 h-3" />
+                                  <span>Sửa đoạn</span>
+                                </button>
+                                <span aria-hidden="true" style={{ color: theme.muted }}>
+                                  ·
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={isRepairing}
+                                  onClick={() => handleAIRepairParagraph(idx)}
+                                  style={{ color: theme.accent }}
+                                  className="inline-flex items-center gap-1 hover:underline cursor-pointer disabled:opacity-50"
+                                >
+                                  {isRepairing ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                  <Sparkles className="w-3 h-3" />
+                                  )}
+                                  <span>{isRepairing ? 'Đang sửa...' : 'Hiệu đính AI'}</span>
+                                </button>
+                              </>
+                            )}
+                            <span aria-hidden="true" style={{ color: theme.muted }}>
+                              ·
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowTtsBar(true);
+                                speakParagraphAt(idx, translatedParagraphs);
+                              }}
+                              style={{ color: isTtsActive ? theme.accent : theme.muted }}
+                              className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                            >
+                              <Headphones className="w-3 h-3" />
+                              <span>Nghe từ đây</span>
+                            </button>
+                          </div>
+
+                          {/* Saved Personal Note Display Card under paragraph */}
+                          {bookmark && !isComposingNote && bookmark.note?.trim() && (
+                            <div
+                              style={{
+                                backgroundColor: theme.surfaceBg,
+                                borderColor: theme.border,
+                              }}
+                              className="mt-2.5 px-4 py-3 rounded-xl border font-sans-ui text-xs space-y-1.5"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span
+                                  style={{ color: theme.accent }}
+                                  className="inline-flex items-center gap-1.5 font-medium"
+                                >
+                                  <StickyNote className="w-3.5 h-3.5" />
+                                  <span>{bookmark.category || 'Ghi chú cá nhân'}</span>
+                                </span>
+                                <div className="flex items-center gap-2.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => openNoteComposer(idx, para)}
+                                    style={{ color: theme.muted }}
+                                    className="hover:underline cursor-pointer"
+                                  >
+                                    Sửa ghi chú
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setIsBookmarksOpen(true)}
+                                    style={{ color: theme.accent }}
+                                    className="hover:underline cursor-pointer"
+                                  >
+                                    Sổ tay
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteBookmark(bookmark.id)}
+                                    aria-label="Xóa dấu trang và ghi chú"
+                                    style={{ color: theme.muted }}
+                                    className="hover:opacity-100 opacity-75 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </div>
+                              {bookmark.excerpt.trim() !== para.trim() &&
+                                bookmark.excerpt.trim().length > 0 && (
+                                  <p
+                                    style={{ color: theme.muted }}
+                                    className="font-display text-sm italic"
+                                  >
+                                    “{bookmark.excerpt}”
+                                  </p>
+                                )}
+                              <p style={{ color: theme.text }} className="text-[13px] leading-relaxed">
+                                {bookmark.note}
+                              </p>
+                            </div>
+                          )}
+
+                          {/* Inline Bookmark & Personal Note Composer */}
+                          {isComposingNote && (
+                            <div
+                              style={{
+                                backgroundColor: theme.surfaceBg,
+                                borderColor: theme.border,
+                              }}
+                              className="mt-3 p-4 rounded-xl border font-sans-ui text-xs space-y-3"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-medium inline-flex items-center gap-1.5">
+                                  <Bookmark className="w-3.5 h-3.5" style={{ color: theme.accent }} />
+                                  <span>Đánh dấu &amp; ghi chú đoạn {idx + 1}</span>
+                                </span>
+                                <div className="flex flex-wrap items-center gap-1">
+                                  {BOOKMARK_CATEGORIES.map((cat) => (
+                                    <button
+                                      key={cat}
+                                      type="button"
+                                      onClick={() => setNoteDraftCategory(cat)}
+                                      style={
+                                        noteDraftCategory === cat
+                                          ? {
+                                              backgroundColor: theme.accent,
+                                              color: theme.accentText,
+                                            }
+                                          : {
+                                              borderColor: theme.border,
+                                              color: theme.muted,
+                                            }
+                                      }
+                                      className={`px-2 py-1 rounded-md text-[11px] cursor-pointer ${
+                                        noteDraftCategory === cat ? 'font-medium' : 'border'
+                                      }`}
+                                    >
+                                      {cat}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <div className="space-y-1">
+                                <label style={{ color: theme.muted }} className="block">
+                                  Câu thơ hoặc trích đoạn muốn giữ lại (có thể rút gọn)
+                                </label>
+                                <textarea
+                                  value={noteDraftExcerpt}
+                                  onChange={(e) => setNoteDraftExcerpt(e.target.value)}
+                                  rows={2}
+                                  style={{
+                                    backgroundColor: theme.pageBg,
+                                    color: theme.text,
+                                    borderColor: theme.border,
+                                  }}
+                                  className="w-full p-2.5 rounded-lg border text-xs leading-relaxed focus:outline-none"
+                                />
+                              </div>
+
+                              <div className="space-y-1">
+                                <label style={{ color: theme.muted }} className="block">
+                                  Ghi chú cá nhân (Ctrl + Enter để lưu)
+                                </label>
+                                <textarea
+                                  value={noteDraftText}
+                                  onChange={(e) => setNoteDraftText(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                                      e.preventDefault();
+                                      handleSaveBookmarkWithNote(idx, para);
+                                    }
+                                  }}
+                                  rows={3}
+                                  placeholder="Ghi lại cảm nhận, tình tiết phục bút, cảnh giới tu luyện hoặc ý nghĩa câu thơ..."
+                                  style={{
+                                    backgroundColor: theme.pageBg,
+                                    color: theme.text,
+                                    borderColor: theme.border,
+                                  }}
+                                  className="w-full p-2.5 rounded-lg border text-xs leading-relaxed focus:outline-none"
+                                />
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  {bookmark && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteBookmark(bookmark.id)}
+                                      style={{ color: theme.highlightText }}
+                                      className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <span>Xóa dấu trang</span>
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setNoteComposerParaIdx(null)}
+                                    style={{ borderColor: theme.border }}
+                                    className="px-3 py-1.5 rounded-lg border cursor-pointer"
+                                  >
+                                    Hủy
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSaveBookmarkWithNote(idx, para)}
+                                    style={{
+                                      backgroundColor: theme.accent,
+                                      color: theme.accentText,
+                                    }}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium rounded-lg cursor-pointer"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>Lưu dấu &amp; ghi chú</span>
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Inline Quick Fix Bar when clicking highlighted leftover Hanzi (Admin only) */}
+                          {isAdmin && inspectedHanzi?.paraIdx === idx && (
+                            <div
+                              style={{
+                                backgroundColor: theme.surfaceBg,
+                                borderColor: theme.border,
+                              }}
+                              className="mt-2 p-3 rounded-xl border font-sans-ui text-xs flex flex-wrap items-center justify-between gap-3"
+                            >
+                              <div className="space-y-0.5">
+                                <div>
+                                  Phát hiện chữ Hán sót:{' '}
+                                  <strong style={{ color: theme.highlightText }}>
+                                    {inspectedHanzi.text}
+                                  </strong>
+                                </div>
+                                {matchedGlossary && (
+                                  <div style={{ color: theme.muted }}>
+                                    Gợi ý từ điển: <strong>{matchedGlossary.vietnamese}</strong>
+                                  </div>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                {matchedGlossary && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleApplyGlossaryInline(
+                                        idx,
+                                        inspectedHanzi.text,
+                                        matchedGlossary.vietnamese
+                                      )
+                                    }
+                                    style={{
+                                      backgroundColor: theme.accent,
+                                      color: theme.accentText,
+                                    }}
+                                    className="px-2.5 py-1 rounded-md font-medium cursor-pointer"
+                                  >
+                                    Thay bằng “{matchedGlossary.vietnamese}”
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={isRepairing}
+                                  onClick={() => handleAIRepairParagraph(idx)}
+                                  style={{ borderColor: theme.border }}
+                                  className="px-2.5 py-1 rounded-md border cursor-pointer"
+                                >
+                                  Dịch lại đoạn bằng AI
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingParaIdx(idx);
+                                    setEditingDraft(para);
+                                    setInspectedHanzi(null);
+                                  }}
+                                  style={{ borderColor: theme.border }}
+                                  className="px-2.5 py-1 rounded-md border cursor-pointer"
+                                >
+                                  Sửa tay
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setInspectedHanzi(null)}
+                                  aria-label="Đóng"
+                                  className="p-1 opacity-60 hover:opacity-100 cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+
+        {/* Raw Chinese Mode */}
+        {viewMode === 'raw' && (
+          <div
+            style={{
+              fontSize: `${settings.fontSize}px`,
+              lineHeight: Math.max(1.8, settings.lineHeight),
+              textAlign: settings.textAlign,
+            }}
+          >
+            {rawParagraphs.length === 0 ? (
+              <p style={{ color: theme.muted }} className="text-sm">
+                Chưa có văn bản gốc tiếng Trung cho chương này.
+              </p>
+            ) : (
+              rawParagraphs.map((para, idx) => {
+                const bookmark = chapterBookmarks.find((b) => b.paragraphIndex === idx);
+                return (
+                  <div
+                    key={idx}
+                    data-para-index={idx}
+                    style={{ marginBottom: `${settings.paragraphSpacing}px` }}
+                    className="group"
+                  >
+                    <p>
+                      {bookmark && (
+                        <Bookmark
+                          className="inline-block w-3.5 h-3.5 mr-1.5 -mt-0.5 align-middle"
+                          style={{ color: theme.accent, fill: theme.accent }}
+                        />
+                      )}
+                      {para}
+                    </p>
+                    <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-2 mt-1 font-sans-ui text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => toggleParagraphBookmark(idx, para)}
+                        style={{ color: bookmark ? theme.accent : theme.muted }}
+                        className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                      >
+                        <Bookmark className="w-3 h-3" />
+                        <span>{bookmark ? 'Bỏ dấu trang' : 'Đánh dấu'}</span>
+                      </button>
+                      <span aria-hidden="true" style={{ color: theme.muted }}>
+                        ·
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openNoteComposer(idx, para)}
+                        style={{ color: bookmark?.note ? theme.accent : theme.muted }}
+                        className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                      >
+                        <StickyNote className="w-3 h-3" />
+                        <span>{bookmark?.note ? 'Sửa ghi chú' : 'Ghi chú'}</span>
+                      </button>
+                    </div>
+
+                    {bookmark?.note?.trim() && noteComposerParaIdx !== idx && (
+                      <div
+                        style={{
+                          backgroundColor: theme.surfaceBg,
+                          borderColor: theme.border,
+                        }}
+                        className="mt-2.5 px-4 py-3 rounded-xl border font-sans-ui text-xs space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span
+                            style={{ color: theme.accent }}
+                            className="inline-flex items-center gap-1.5 font-medium"
+                          >
+                            <StickyNote className="w-3.5 h-3.5" />
+                            <span>{bookmark.category || 'Ghi chú cá nhân'}</span>
+                          </span>
+                          <div className="flex items-center gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => openNoteComposer(idx, para)}
+                              style={{ color: theme.muted }}
+                              className="hover:underline cursor-pointer"
+                            >
+                              Sửa ghi chú
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteBookmark(bookmark.id)}
+                              aria-label="Xóa dấu trang"
+                              style={{ color: theme.muted }}
+                              className="opacity-75 hover:opacity-100 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                        <p style={{ color: theme.text }} className="text-[13px] leading-relaxed">
+                          {bookmark.note}
+                        </p>
+                      </div>
+                    )}
+
+                    {noteComposerParaIdx === idx && (
+                      <div
+                        style={{
+                          backgroundColor: theme.surfaceBg,
+                          borderColor: theme.border,
+                        }}
+                        className="mt-3 p-4 rounded-xl border font-sans-ui text-xs space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-medium inline-flex items-center gap-1.5">
+                            <Bookmark className="w-3.5 h-3.5" style={{ color: theme.accent }} />
+                            <span>Đánh dấu &amp; ghi chú đoạn {idx + 1}</span>
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {BOOKMARK_CATEGORIES.map((cat) => (
+                              <button
+                                key={cat}
+                                type="button"
+                                onClick={() => setNoteDraftCategory(cat)}
+                                style={
+                                  noteDraftCategory === cat
+                                    ? {
+                                        backgroundColor: theme.accent,
+                                        color: theme.accentText,
+                                      }
+                                    : {
+                                        borderColor: theme.border,
+                                        color: theme.muted,
+                                      }
+                                }
+                                className={`px-2 py-1 rounded-md text-[11px] cursor-pointer ${
+                                  noteDraftCategory === cat ? 'font-medium' : 'border'
+                                }`}
+                              >
+                                {cat}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <textarea
+                          value={noteDraftText}
+                          onChange={(e) => setNoteDraftText(e.target.value)}
+                          onKeyDown={(e) => {
+                            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                              e.preventDefault();
+                              handleSaveBookmarkWithNote(idx, para);
+                            }
+                          }}
+                          rows={3}
+                          placeholder="Ghi chú cá nhân cho đoạn này..."
+                          style={{
+                            backgroundColor: theme.pageBg,
+                            color: theme.text,
+                            borderColor: theme.border,
+                          }}
+                          className="w-full p-2.5 rounded-lg border text-xs leading-relaxed focus:outline-none"
+                        />
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setNoteComposerParaIdx(null)}
+                            style={{ borderColor: theme.border }}
+                            className="px-3 py-1.5 rounded-lg border cursor-pointer"
+                          >
+                            Hủy
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSaveBookmarkWithNote(idx, para)}
+                            style={{
+                              backgroundColor: theme.accent,
+                              color: theme.accentText,
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium rounded-lg cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Lưu dấu &amp; ghi chú</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {/* Bilingual Mode (Side-by-Side OR Interleaved) */}
+        {viewMode === 'bilingual' && (
+          <div className="space-y-4">
+            {Array.from({
+              length: Math.max(rawParagraphs.length, translatedParagraphs.length),
+            }).map((_, idx) => {
+              const transText = translatedParagraphs[idx] || '';
+              const rawText = rawParagraphs[idx] || '';
+              const bookmark = chapterBookmarks.find((b) => b.paragraphIndex === idx);
+              const snippetSource = transText || rawText;
+
+              return (
+                <div
+                  key={idx}
+                  data-para-index={idx}
+                  style={{ borderColor: theme.border }}
+                  className="group py-4 border-b space-y-2.5"
+                >
+                  {settings.bilingualLayout === 'side-by-side' ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                      <p
+                        style={{
+                          color: theme.muted,
+                          fontSize: `${Math.max(14, settings.fontSize - 2)}px`,
+                          lineHeight: settings.lineHeight,
+                        }}
+                      >
+                        {rawText || '—'}
+                      </p>
+                      <p
+                        style={{
+                          fontFamily: fontCss,
+                          fontSize: `${settings.fontSize}px`,
+                          lineHeight: settings.lineHeight,
+                          letterSpacing: `${settings.letterSpacing}em`,
+                          fontWeight: settings.fontWeight,
+                          color: theme.heading,
+                        }}
+                      >
+                        {bookmark && (
+                          <Bookmark
+                            className="inline-block w-3.5 h-3.5 mr-1.5 -mt-0.5 align-middle"
+                            style={{ color: theme.accent, fill: theme.accent }}
+                          />
+                        )}
+                        {transText ? (
+                          renderTranslatedText(transText, idx)
+                        ) : (
+                          <span className="text-xs italic opacity-60">(Chưa dịch đoạn này)</span>
+                        )}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <p
+                        style={{
+                          color: theme.muted,
+                          fontSize: `${Math.max(13, settings.fontSize - 3)}px`,
+                          lineHeight: 1.7,
+                        }}
+                      >
+                        {rawText || '—'}
+                      </p>
+                      <p
+                        style={{
+                          fontFamily: fontCss,
+                          fontSize: `${settings.fontSize}px`,
+                          lineHeight: settings.lineHeight,
+                          letterSpacing: `${settings.letterSpacing}em`,
+                          fontWeight: settings.fontWeight,
+                          color: theme.heading,
+                        }}
+                      >
+                        {bookmark && (
+                          <Bookmark
+                            className="inline-block w-3.5 h-3.5 mr-1.5 -mt-0.5 align-middle"
+                            style={{ color: theme.accent, fill: theme.accent }}
+                          />
+                        )}
+                        {transText ? (
+                          renderTranslatedText(transText, idx)
+                        ) : (
+                          <span className="text-xs italic opacity-60">(Chưa dịch đoạn này)</span>
+                        )}
+                      </p>
+                    </div>
+                  )}
+
+                  {snippetSource && (
+                    <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-2 font-sans-ui text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => toggleParagraphBookmark(idx, snippetSource)}
+                        style={{ color: bookmark ? theme.accent : theme.muted }}
+                        className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                      >
+                        <Bookmark className="w-3 h-3" />
+                        <span>{bookmark ? 'Bỏ dấu trang' : 'Đánh dấu'}</span>
+                      </button>
+                      <span aria-hidden="true" style={{ color: theme.muted }}>
+                        ·
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openNoteComposer(idx, snippetSource)}
+                        style={{ color: bookmark?.note ? theme.accent : theme.muted }}
+                        className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                      >
+                        <StickyNote className="w-3 h-3" />
+                        <span>{bookmark?.note ? 'Sửa ghi chú' : 'Ghi chú'}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {bookmark?.note?.trim() && noteComposerParaIdx !== idx && (
+                    <div
+                      style={{
+                        backgroundColor: theme.surfaceBg,
+                        borderColor: theme.border,
+                      }}
+                      className="px-3.5 py-2.5 rounded-xl border font-sans-ui text-xs space-y-1"
+                    >
+                      <span style={{ color: theme.accent }} className="font-medium block">
+                        {bookmark.category || 'Ghi chú cá nhân'}
+                      </span>
+                      <p style={{ color: theme.text }} className="text-[13px]">
+                        {bookmark.note}
+                      </p>
+                    </div>
+                  )}
+
+                  {noteComposerParaIdx === idx && (
+                    <div
+                      style={{
+                        backgroundColor: theme.surfaceBg,
+                        borderColor: theme.border,
+                      }}
+                      className="p-3.5 rounded-xl border font-sans-ui text-xs space-y-2.5"
+                    >
+                      <textarea
+                        value={noteDraftText}
+                        onChange={(e) => setNoteDraftText(e.target.value)}
+                        rows={2}
+                        placeholder="Ghi chú cá nhân cho đoạn song ngữ này..."
+                        style={{
+                          backgroundColor: theme.pageBg,
+                          color: theme.text,
+                          borderColor: theme.border,
+                        }}
+                        className="w-full p-2.5 rounded-lg border text-xs focus:outline-none"
+                      />
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setNoteComposerParaIdx(null)}
+                          style={{ borderColor: theme.border }}
+                          className="px-2.5 py-1 rounded-md border cursor-pointer"
+                        >
+                          Hủy
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSaveBookmarkWithNote(idx, snippetSource)}
+                          style={{ backgroundColor: theme.accent, color: theme.accentText }}
+                          className="px-2.5 py-1 rounded-md font-medium cursor-pointer"
+                        >
+                          Lưu ghi chú
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Chapter Footer Navigation */}
+        <footer
+          style={{ borderColor: theme.border }}
+          className="pt-8 border-t flex flex-wrap items-center justify-between gap-3 font-sans-ui"
+        >
+          <button
+            disabled={!prevChapter}
+            onClick={() => prevChapter && onSelectChapter(novel.id, prevChapter.id)}
+            style={{ borderColor: theme.border, color: theme.heading }}
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border disabled:opacity-35 hover:opacity-80 transition-opacity cursor-pointer"
+          >
+            <ChevronLeft className="w-4 h-4" />
+            <span>Chương trước</span>
+          </button>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsChaptersOpen(true)}
+              style={{ borderColor: theme.border, color: theme.heading }}
+              className="px-3.5 py-2 text-xs font-medium rounded-lg border tabular-nums hover:opacity-80 cursor-pointer"
+              title="Mở mục lục nhảy chương (Phím J)"
+            >
+              {chapterOrderLabel}
+            </button>
+            <button
+              type="button"
+              onClick={scrollToTop}
+              style={{ borderColor: theme.border, color: theme.muted }}
+              className="p-2 rounded-lg border hover:opacity-80 cursor-pointer"
+              title="Cuộn lên đầu chương"
+              aria-label="Lên đầu trang"
+            >
+              <ArrowUp className="w-4 h-4" />
+            </button>
+          </div>
+
+          <button
+            disabled={!nextChapter}
+            onClick={() => nextChapter && onSelectChapter(novel.id, nextChapter.id)}
+            style={{ borderColor: theme.border, color: theme.heading }}
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border disabled:opacity-35 hover:opacity-80 transition-opacity cursor-pointer"
+          >
+            <span>Chương sau</span>
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </footer>
+      </article>
+    </div>
+  );
+
+  return (
+    <>
+      {/* Reading Progress Bar */}
+      {settings.showProgressBar && (
+        <div
+          className={`fixed left-0 right-0 h-[2px] pointer-events-none ${
+            settings.zenMode ? 'top-0 z-[60]' : 'top-16 z-30'
+          }`}
+        >
+          <div
+            style={{ width: `${scrollPercent}%`, backgroundColor: theme.accent }}
+            className="h-full transition-[width] duration-100"
+          />
+        </div>
+      )}
+
+      {settings.zenMode ? (
+        /* Distraction-Free Fullscreen Zen Reading Mode */
+        <div
+          ref={zenScrollRef}
+          style={{ backgroundColor: theme.pageBg, color: theme.text }}
+          className="fixed inset-0 z-50 overflow-y-auto"
+        >
+          <div
+            style={{
+              backgroundColor: theme.pageBg,
+              borderColor: theme.border,
+              color: theme.heading,
+            }}
+            className="sticky top-0 z-20 border-b backdrop-blur-sm/95"
+          >
+            <div className="mx-auto max-w-[1200px] px-5 h-13 flex items-center justify-between gap-4 text-xs">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setIsChaptersOpen(true)}
+                  style={{ borderColor: theme.border }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-medium tabular-nums cursor-pointer shrink-0"
+                  title="Nhảy chương (J)"
+                >
+                  <ListOrdered className="w-3.5 h-3.5" />
+                  <span>{chapterOrderLabel}</span>
+                </button>
+                <span className="truncate font-medium opacity-85">{chapter.title}</span>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <span style={{ color: theme.muted }} className="hidden sm:inline tabular-nums">
+                  {Math.round(scrollPercent)}%
+                </span>
+
+                <div
+                  style={{ backgroundColor: theme.surfaceBg }}
+                  className="hidden sm:inline-flex items-center p-0.5 rounded-lg"
+                >
+                  {(
+                    [
+                      { id: 'translated', label: 'Dịch' },
+                      { id: 'bilingual', label: 'Song ngữ' },
+                      { id: 'raw', label: 'Gốc' },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setViewMode(tab.id)}
+                      style={
+                        viewMode === tab.id
+                          ? { backgroundColor: theme.pageBg, color: theme.heading }
+                          : { color: theme.muted }
+                      }
+                      className="px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer"
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                <select
+                  aria-label="Chọn phông chữ đọc"
+                  value={settings.fontFamily}
+                  onChange={(e) =>
+                    setSettings((s) => ({ ...s, fontFamily: e.target.value }))
+                  }
+                  style={{
+                    backgroundColor: theme.surfaceBg,
+                    borderColor: theme.border,
+                    color: theme.heading,
+                  }}
+                  className="hidden md:inline-block px-2 py-1 rounded-lg border text-xs max-w-[165px] cursor-pointer focus:outline-none"
+                  title="Đổi phông chữ đọc truyện"
+                >
+                  {BUILTIN_READER_FONTS.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.label}
+                    </option>
+                  ))}
+                  {customFonts.map((cf) => (
+                    <option key={cf.id} value={cf.id}>
+                      {cf.name}
+                    </option>
+                  ))}
+                </select>
+
+                <div
+                  style={{ borderColor: theme.border }}
+                  className="inline-flex items-center rounded-lg border px-1 py-0.5 gap-0.5"
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSettings((s) => ({
+                        ...s,
+                        fontSize: clampReaderFontSize(s.fontSize - 1),
+                      }))
+                    }
+                    className="px-1.5 py-0.5 rounded hover:opacity-75 cursor-pointer"
+                    title="Giảm cỡ chữ"
+                  >
+                    A-
+                  </button>
+                  <input
+                    type="number"
+                    min={MIN_READER_FONT_SIZE}
+                    max={MAX_READER_FONT_SIZE}
+                    value={fontSizeDraft}
+                    onChange={(e) => handleFontSizeInputChange(e.target.value)}
+                    onBlur={(e) => commitFontSizeDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        commitFontSizeDraft(fontSizeDraft);
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    aria-label="Nhập cỡ chữ tùy ý"
+                    title={`Nhập cỡ chữ (${MIN_READER_FONT_SIZE}–${MAX_READER_FONT_SIZE}px)`}
+                    className="w-8 text-center font-mono-code text-xs tabular-nums bg-transparent focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSettings((s) => ({
+                        ...s,
+                        fontSize: clampReaderFontSize(s.fontSize + 1),
+                      }))
+                    }
+                    className="px-1.5 py-0.5 rounded hover:opacity-75 cursor-pointer"
+                    title="Tăng cỡ chữ"
+                  >
+                    A+
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setIsSearchOpen(true)}
+                  style={{ borderColor: theme.border }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer"
+                  title="Tìm kiếm xuyên chương (/)"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">Tìm</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowTtsBar((v) => !v)}
+                  style={
+                    showTtsBar || ttsStatus !== 'idle'
+                      ? { backgroundColor: theme.accent, color: theme.accentText }
+                      : { borderColor: theme.border }
+                  }
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg cursor-pointer ${
+                    showTtsBar || ttsStatus !== 'idle' ? 'font-medium' : 'border'
+                  }`}
+                  title="Nghe truyện bằng giọng đọc"
+                >
+                  <Headphones className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">Nghe</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsBookmarksOpen(true)}
+                  style={{ borderColor: theme.border }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer tabular-nums"
+                  title="Sổ tay dấu trang & ghi chú (B)"
+                >
+                  <Bookmark className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">
+                    Sổ tay
+                    {(novelProgress?.bookmarks.length || 0) > 0
+                      ? ` (${novelProgress?.bookmarks.length})`
+                      : ''}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsSettingsOpen(true)}
+                  style={{ borderColor: theme.border }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer"
+                  title="Cài đặt đọc truyện (S)"
+                >
+                  <Settings2 className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">Cài đặt</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={toggleZenMode}
+                  style={{ backgroundColor: theme.accent, color: theme.accentText }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium cursor-pointer"
+                  title="Thoát toàn màn hình (Esc / F)"
+                >
+                  <Minimize2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Thoát</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {ttsDeck}
+          {readingBody}
+        </div>
+      ) : (
+        /* Standard Integrated Reader View */
+        <div className="mx-auto max-w-[1200px] px-6 py-8 space-y-6">
+          {/* Reader Workspace Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-[#E5DFD3] dark:border-[#242826]">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <select
+                aria-label="Chọn truyện"
+                value={novel.id}
+                onChange={(e) => {
+                  const target = novels.find((n) => n.id === e.target.value);
+                  if (target && target.chapters[0]) {
+                    onSelectChapter(target.id, target.chapters[0].id);
+                  }
+                }}
+                className="px-3 py-1.5 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] focus:outline-none focus:ring-2 focus:ring-[#2C5E4F]"
+              >
+                {novels.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.title}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Chọn chương"
+                value={chapter.id}
+                onChange={(e) => onSelectChapter(novel.id, e.target.value)}
+                className="px-3 py-1.5 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] max-w-[240px] focus:outline-none focus:ring-2 focus:ring-[#2C5E4F]"
+              >
+                {novel.chapters.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.title}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                onClick={() => setIsChaptersOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] tabular-nums whitespace-nowrap shrink-0 cursor-pointer"
+                title="Mục lục & nhảy chương (Phím J)"
+              >
+                <ListOrdered className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#4D8B76]" />
+                <span>{chapterOrderLabel}</span>
+              </button>
+            </div>
+
+            {/* Reading Mode & Ergonomic Controls */}
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="inline-flex items-center p-1 rounded-lg bg-[#EFEAE0] dark:bg-[#181C1A]">
+                {(
+                  [
+                    { id: 'translated', label: 'Bản dịch' },
+                    { id: 'bilingual', label: 'Song ngữ' },
+                    { id: 'raw', label: 'Bản gốc' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setViewMode(tab.id)}
+                    className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      viewMode === tab.id
+                        ? 'bg-[#FBF9F5] dark:bg-[#252A27] text-[#1C1917] dark:text-[#EAE6DF] shadow-xs'
+                        : 'text-[#6B655E] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="inline-flex items-center gap-1 border border-[#D6CFC2] dark:border-[#2B302E] rounded-lg px-2 py-1 bg-[#FBF9F5] dark:bg-[#141715]">
+                <Type className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#5B9A84] shrink-0" />
+                <select
+                  aria-label="Phông chữ đọc truyện"
+                  value={settings.fontFamily}
+                  onChange={(e) =>
+                    setSettings((s) => ({ ...s, fontFamily: e.target.value }))
+                  }
+                  className="bg-transparent text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF] max-w-[155px] focus:outline-none cursor-pointer"
+                  title="Chọn phông chữ đọc truyện"
+                >
+                  {BUILTIN_READER_FONTS.map((f) => (
+                    <option
+                      key={f.id}
+                      value={f.id}
+                      className="bg-[#FAF7F2] dark:bg-[#171A18]"
+                    >
+                      {f.label}
+                    </option>
+                  ))}
+                  {customFonts.map((cf) => (
+                    <option
+                      key={cf.id}
+                      value={cf.id}
+                      className="bg-[#FAF7F2] dark:bg-[#171A18]"
+                    >
+                      {cf.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="inline-flex items-center gap-1 border border-[#D6CFC2] dark:border-[#2B302E] rounded-lg px-2 py-1 bg-[#FBF9F5] dark:bg-[#141715]">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSettings((s) => ({
+                      ...s,
+                      fontSize: clampReaderFontSize(s.fontSize - 1),
+                    }))
+                  }
+                  className="px-1.5 text-xs font-medium text-[#57524C] dark:text-[#A8A29B] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
+                  title="Giảm cỡ chữ"
+                >
+                  A-
+                </button>
+                <div className="inline-flex items-center">
+                  <input
+                    type="number"
+                    min={MIN_READER_FONT_SIZE}
+                    max={MAX_READER_FONT_SIZE}
+                    value={fontSizeDraft}
+                    onChange={(e) => handleFontSizeInputChange(e.target.value)}
+                    onBlur={(e) => commitFontSizeDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        commitFontSizeDraft(fontSizeDraft);
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    aria-label="Cỡ chữ tùy ý (px)"
+                    title={`Nhập cỡ chữ tùy ý (${MIN_READER_FONT_SIZE}–${MAX_READER_FONT_SIZE}px)`}
+                    className="w-9 text-center text-xs font-mono-code text-[#1C1917] dark:text-[#EAE6DF] bg-transparent tabular-nums focus:outline-none"
+                  />
+                  <span className="text-[11px] text-[#6B655E] dark:text-[#9D978E] pr-0.5">
+                    px
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSettings((s) => ({
+                      ...s,
+                      fontSize: clampReaderFontSize(s.fontSize + 1),
+                    }))
+                  }
+                  className="px-1.5 text-xs font-medium text-[#57524C] dark:text-[#A8A29B] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
+                  title="Tăng cỡ chữ"
+                >
+                  A+
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowTypographyBar((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  showTypographyBar
+                    ? 'bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E]'
+                    : 'border border-[#2C5E4F]/35 dark:border-[#4D8B76]/40 text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/8 dark:hover:bg-[#4D8B76]/12'
+                }`}
+                title="Mở bảng tùy chỉnh phông chữ & cỡ chữ nhanh ngay trên trang đọc"
+              >
+                <Type className="w-3.5 h-3.5" />
+                <span>Chữ &amp; Cỡ</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsSettingsOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title="Cài đặt nâng cao giao diện đọc (Phím S)"
+              >
+                <Settings2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Cài đặt</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleZenMode}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title="Đọc toàn màn hình tập trung (Phím F)"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Toàn màn hình</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleDark}
+                aria-label="Chuyển chế độ Tuyên Chỉ / Đêm Mặc Thạch"
+                className="p-2 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors cursor-pointer"
+                title={isDark ? 'Chuyển sang giấy Tuyên Chỉ sáng' : 'Chuyển sang Mặc Thạch tối'}
+              >
+                {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsSearchOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title="Tìm kiếm từ khóa xuyên suốt toàn bộ chương (Phím /)"
+              >
+                <Search className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#5B9A84]" />
+                <span>Tìm trong truyện</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowTtsBar((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  showTtsBar || ttsStatus !== 'idle'
+                    ? 'bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E]'
+                    : 'border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19]'
+                }`}
+                title="Nghe truyện bằng giọng đọc trình duyệt (Web Speech API)"
+              >
+                <Headphones className="w-3.5 h-3.5" />
+                <span>{ttsStatus === 'playing' ? 'Đang phát' : 'Nghe truyện'}</span>
+              </button>
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={onOpenAuditor}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#9A3412]/30 dark:border-[#E07A5F]/40 text-[#9A3412] dark:text-[#E07A5F] hover:bg-[#9A3412]/5 dark:hover:bg-[#E07A5F]/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <SearchCheck className="w-3.5 h-3.5" />
+                  <span className="tabular-nums">
+                    {scanStats && scanStats.totalOccurrences > 0
+                      ? `Rà soát (${scanStats.totalOccurrences} sót)`
+                      : 'Rà soát Hán tự'}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setIsBookmarksOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
+                title="Mở Sổ tay dấu trang & ghi chú cá nhân (Phím B)"
+              >
+                <Bookmark className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#4D8B76]" />
+                <span>
+                  Dấu trang
+                  {(novelProgress?.bookmarks.length || 0) > 0
+                    ? ` (${novelProgress?.bookmarks.length})`
+                    : ''}
+                </span>
+              </button>
+
+              {isAdmin && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onExportNovel(novel.id, chapter.id)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Xuất file</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowTranslateBar((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      showTranslateBar
+                        ? 'bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E]'
+                        : 'border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19]'
+                    }`}
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Dịch AI</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Inline Quick Font & Arbitrary Font Size Customizer Bar */}
+          {showTypographyBar && (
+            <div className="p-4 sm:p-5 rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/80 dark:bg-[#141715] space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs text-[#6B655E] dark:text-[#9D978E]">
+                  Xem trước trực tiếp trên trang truyện · Chọn phông chữ &amp; cỡ chữ tùy ý
+                </div>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setIsSettingsOpen(true)}
+                    className="text-xs text-[#2C5E4F] dark:text-[#6EE7B7] hover:underline cursor-pointer"
+                  >
+                    Mở cài đặt nâng cao (Màu giấy, lề, Drop Cap...) →
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowTypographyBar(false)}
+                    aria-label="Đóng thanh tùy chỉnh chữ"
+                    className="text-[#6B655E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                {/* Font family visual cards */}
+                <div className="lg:col-span-7 space-y-2">
+                  <div className="text-xs font-medium text-[#57524C] dark:text-[#A8A29B]">
+                    Phông chữ đọc truyện
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {BUILTIN_READER_FONTS.map((f) => {
+                      const active = settings.fontFamily === f.id;
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setSettings((s) => ({ ...s, fontFamily: f.id }))}
+                          style={{ fontFamily: f.cssFamily }}
+                          className={`px-3 py-1.5 rounded-lg border text-sm transition-colors cursor-pointer whitespace-nowrap ${
+                            active
+                              ? 'border-[#2C5E4F] dark:border-[#5B9A84] bg-[#2C5E4F]/10 dark:bg-[#5B9A84]/15 text-[#1C1917] dark:text-[#EAE6DF] font-semibold'
+                              : 'border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#57524C] dark:text-[#A8A29B] hover:border-[#2C5E4F]/50'
+                          }`}
+                          title={f.note}
+                        >
+                          {f.label}
+                        </button>
+                      );
+                    })}
+                    {customFonts.map((cf) => {
+                      const active = settings.fontFamily === cf.id;
+                      return (
+                        <button
+                          key={cf.id}
+                          type="button"
+                          onClick={() => setSettings((s) => ({ ...s, fontFamily: cf.id }))}
+                          style={{ fontFamily: `"${cf.family}", serif` }}
+                          className={`px-3 py-1.5 rounded-lg border text-sm transition-colors cursor-pointer whitespace-nowrap ${
+                            active
+                              ? 'border-[#2C5E4F] dark:border-[#5B9A84] bg-[#2C5E4F]/10 dark:bg-[#5B9A84]/15 text-[#1C1917] dark:text-[#EAE6DF] font-semibold'
+                              : 'border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#57524C] dark:text-[#A8A29B]'
+                          }`}
+                        >
+                          {cf.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Arbitrary font size slider + direct input + quick sizes */}
+                <div className="lg:col-span-5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-[#57524C] dark:text-[#A8A29B]">
+                      Cỡ chữ tùy ý ({MIN_READER_FONT_SIZE}–{MAX_READER_FONT_SIZE}px)
+                    </span>
+                    <div className="inline-flex items-center gap-1 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] px-2 py-0.5">
+                      <input
+                        type="number"
+                        min={MIN_READER_FONT_SIZE}
+                        max={MAX_READER_FONT_SIZE}
+                        value={fontSizeDraft}
+                        onChange={(e) => handleFontSizeInputChange(e.target.value)}
+                        onBlur={(e) => commitFontSizeDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            commitFontSizeDraft(fontSizeDraft);
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        aria-label="Nhập số cỡ chữ tùy ý"
+                        className="w-10 text-center font-mono-code text-xs text-[#1C1917] dark:text-[#EAE6DF] bg-transparent tabular-nums focus:outline-none"
+                      />
+                      <span className="text-[11px] text-[#6B655E] dark:text-[#9D978E]">px</span>
+                    </div>
+                  </div>
+
+                  <input
+                    type="range"
+                    min={MIN_READER_FONT_SIZE}
+                    max={MAX_READER_FONT_SIZE}
+                    step={1}
+                    value={settings.fontSize}
+                    onChange={(e) =>
+                      setSettings((s) => ({ ...s, fontSize: Number(e.target.value) }))
+                    }
+                    aria-label="Thanh trượt cỡ chữ"
+                    className="w-full accent-[#2C5E4F] dark:accent-[#4D8B76] cursor-pointer"
+                  />
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[15, 17, 19, 22, 26, 30, 36].map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => setSettings((s) => ({ ...s, fontSize: sz }))}
+                        className={`px-2 py-0.5 text-[11px] font-mono-code rounded border tabular-nums cursor-pointer transition-colors ${
+                          settings.fontSize === sz
+                            ? 'border-[#2C5E4F] dark:border-[#5B9A84] bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E]'
+                            : 'border-[#D6CFC2] dark:border-[#2B302E] text-[#6B655E] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF]'
+                        }`}
+                      >
+                        {sz}px
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Collapsible Translation Bar (Admin only) */}
+          {isAdmin && (showTranslateBar || !chapter.translatedText.trim()) && (
+            <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/70 dark:bg-[#141715]">
+              <div className="flex flex-wrap items-center gap-3 text-xs text-[#57524C] dark:text-[#A8A29B]">
+                <Languages className="w-4 h-4 text-[#2C5E4F] dark:text-[#4D8B76]" />
+                <span>
+                  Nguồn dịch:{' '}
+                  <strong className="font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                    {aiConfig.primarySlot.provider === 'gemini'
+                      ? `Gemini (${aiConfig.primarySlot.model})`
+                      : `XingchiAPI (${aiConfig.primarySlot.model})`}
+                    {aiConfig.autoFallback && aiConfig.secondarySlot?.model
+                      ? ` · Phụ: ${
+                          aiConfig.secondarySlot.provider === 'gemini' ? 'Gemini' : 'XingchiAPI'
+                        } (${aiConfig.secondarySlot.model})`
+                      : ''}
+                  </strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <select
+                  aria-label="Văn phong dịch"
+                  value={style === 'literary' ? 'chinh_van' : style}
+                  onChange={(e) => handleStyleChange(e.target.value as TranslationStyle)}
+                  className="bg-transparent border-b border-[#D6CFC2] dark:border-[#2B302E] py-0.5 text-xs text-[#1C1917] dark:text-[#EAE6DF] focus:outline-none cursor-pointer"
+                >
+                  {TRANSLATION_STYLE_META.map((item) => (
+                    <option key={item.id} value={item.id} className="bg-[#FAF7F2] dark:bg-[#171A18]">
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+                {activeReferenceSample && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-[#2C5E4F] dark:text-[#6EE7B7]">
+                      Mẫu: {activeReferenceSample.novelTitle}
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-1.5 text-xs text-[#57524C] dark:text-[#A8A29B] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={confirmDiffBeforeOverwrite}
+                    onChange={(e) => setConfirmDiffBeforeOverwrite(e.target.checked)}
+                    className="rounded accent-[#2C5E4F]"
+                  />
+                  <span>Xem Diff trước khi ghi đè</span>
+                </label>
+
+                <button
+                  type="button"
+                  onClick={handleTranslateChapter}
+                  disabled={translating || !chapter.rawText.trim()}
+                  className="inline-flex items-center gap-2 px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] disabled:opacity-50 dark:bg-[#4D8B76] dark:text-[#0D0F0E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {translating ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Đang chuyển ngữ...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>
+                        {chapter.translatedText.trim()
+                          ? 'Dịch lại chương bằng AI'
+                          : 'Dịch chương này bằng AI'}
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {ttsDeck}
+
+          {statusMsg && (
+            <div className="px-4 py-2.5 text-xs rounded-lg border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-[#2C5E4F] dark:text-[#6EE7B7] flex items-center justify-between gap-2">
+              <span>{statusMsg}</span>
+              <button
+                type="button"
+                onClick={() => setStatusMsg(null)}
+                aria-label="Đóng thông báo"
+                className="cursor-pointer opacity-70 hover:opacity-100"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {errorMsg && (
+            <div className="px-4 py-2.5 text-xs rounded-lg border border-[#9A3412]/30 bg-[#9A3412]/5 text-[#9A3412] dark:text-[#FCA5A5] flex items-center justify-between gap-2">
+              <span>{errorMsg}</span>
+              <button
+                type="button"
+                onClick={() => setErrorMsg(null)}
+                aria-label="Đóng thông báo lỗi"
+                className="cursor-pointer opacity-70 hover:opacity-100"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Reading Paper Canvas */}
+          {readingBody}
+        </div>
+      )}
+
+      {/* Reader Settings Drawer */}
+      <ReaderSettingsDrawer
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        settings={settings}
+        onChange={setSettings}
+        customFonts={customFonts}
+        onCustomFontsChange={setCustomFonts}
+      />
+
+      {/* Chapter Jump & Bookmarks Modal */}
+      <ChapterJumpModal
+        isOpen={isChaptersOpen}
+        onClose={() => setIsChaptersOpen(false)}
+        novel={novel}
+        activeChapterId={chapter.id}
+        readChapterIds={novelProgress?.readChapterIds || []}
+        bookmarks={novelProgress?.bookmarks || []}
+        onSelectChapter={(cId) => onSelectChapter(novel.id, cId)}
+        onJumpToBookmark={(bm) => {
+          if (bm.chapterId !== chapter.id) {
+            onSelectChapter(novel.id, bm.chapterId);
+          }
+          setTimeout(() => scrollToParagraph(bm.paragraphIndex), 80);
+        }}
+        onDeleteBookmark={handleDeleteBookmark}
+      />
+
+      {/* Dedicated Bookmarks & Personal Notes Notebook Modal */}
+      <BookmarksNotesModal
+        isOpen={isBookmarksOpen}
+        onClose={() => setIsBookmarksOpen(false)}
+        novel={novel}
+        activeChapterId={chapter.id}
+        bookmarks={novelProgress?.bookmarks || []}
+        onJumpToBookmark={(bm) => {
+          if (bm.chapterId !== chapter.id) {
+            onSelectChapter(novel.id, bm.chapterId);
+          }
+          setTimeout(() => scrollToParagraph(bm.paragraphIndex), 80);
+        }}
+        onUpdateBookmark={handleUpdateBookmarkById}
+        onDeleteBookmark={handleDeleteBookmark}
+      />
+
+      {/* Cross-Chapter Full-Text Search Modal */}
+      <NovelSearchModal
+        isOpen={isSearchOpen}
+        onClose={() => setIsSearchOpen(false)}
+        novel={novel}
+        activeChapterId={chapter.id}
+        onJumpToMatch={(targetChapterId, paraIdx, query, targetField) => {
+          if (targetField === 'raw' && viewMode === 'translated') {
+            setViewMode('bilingual');
+          } else if (targetField === 'translated' && viewMode === 'raw') {
+            setViewMode('translated');
+          }
+          setHighlightedMatch({ chapterId: targetChapterId, paraIdx, query });
+          pendingJumpRef.current = { chapterId: targetChapterId, paraIdx };
+          if (targetChapterId !== chapter.id) {
+            onSelectChapter(novel.id, targetChapterId);
+          } else {
+            window.setTimeout(() => scrollToParagraph(paraIdx), 80);
+          }
+        }}
+      />
+
+      {/* Diff Review Modal before overwriting chapter/paragraph (Admin only) */}
+      <DiffReviewModal
+        isOpen={isAdmin && Boolean(pendingDiff)}
+        title={
+          pendingDiff?.kind === 'paragraph'
+            ? `Kiểm tra thay đổi hiệu đính đoạn ${pendingDiff.paraIdx + 1}`
+            : 'Kiểm tra thay đổi trước khi ghi đè bản dịch chương'
+        }
+        subtitle={pendingDiff?.metaLabel}
+        oldText={pendingDiff?.oldText || ''}
+        newText={pendingDiff?.newText || ''}
+        confirmLabel={
+          pendingDiff?.kind === 'paragraph' ? 'Áp dụng đoạn mới' : 'Áp dụng bản dịch mới'
+        }
+        onAccept={(finalText) => {
+          if (!pendingDiff) return;
+          if (pendingDiff.kind === 'paragraph') {
+            const nextParas = [...translatedParagraphs];
+            nextParas[pendingDiff.paraIdx] = finalText;
+            onUpdateChapterTranslation(novel.id, chapter.id, nextParas.join('\n\n'));
+            setInspectedHanzi(null);
+            setStatusMsg(`Đã áp dụng bản hiệu đính mới cho đoạn ${pendingDiff.paraIdx + 1}.`);
+          } else {
+            onUpdateChapterTranslation(novel.id, chapter.id, finalText);
+            setViewMode('translated');
+            setStatusMsg(`Đã cập nhật bản dịch mới cho ${chapter.title}.`);
+          }
+          setPendingDiff(null);
+        }}
+        onReject={() => {
+          setPendingDiff(null);
+          setStatusMsg('Đã giữ nguyên bản dịch hiện tại.');
+        }}
+      />
+
+      <ImageLightboxModal
+        isOpen={coverLightboxIdx !== null}
+        title={novel.title}
+        items={(() => {
+          const gallery: NovelMediaItem[] = Array.isArray(novel.media) ? [...novel.media] : [];
+          if (novel.coverImage && !gallery.some((m) => m.url === novel.coverImage)) {
+            const measured = coverNaturalDims[novel.coverImage];
+            gallery.unshift({
+              id: `cover-${novel.id}`,
+              url: novel.coverImage,
+              ...(novel.coverWidth || measured?.width
+                ? { width: novel.coverWidth ?? measured?.width }
+                : {}),
+              ...(novel.coverHeight || measured?.height
+                ? { height: novel.coverHeight ?? measured?.height }
+                : {}),
+              isCover: true,
+              createdAt: novel.updatedAt || Date.now(),
+            });
+          }
+          return gallery;
+        })()}
+        initialIndex={coverLightboxIdx ?? 0}
+        onClose={() => setCoverLightboxIdx(null)}
+        onSelectIndex={(idx) => setCoverLightboxIdx(idx)}
+      />
+    </>
+  );
+};

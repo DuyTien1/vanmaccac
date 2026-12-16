@@ -1,0 +1,6 @@
+{
+  "name": "Vân Mặc Các — Tiên Hiệp Đọc, Dịch & Rà Soát Hán Tự",
+  "description": "Không gian đọc truyện tiên hiệp tối giản, dịch thuật AI đa nguồn (Ollama, Gemini xoay vòng đa key, XingchiAPI) và rà soát chỉnh sửa Hán tự còn sót.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,2301 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowUpDown,
+  BookCopy,
+  BookOpen,
+  CheckCircle2,
+  Clock,
+  CloudUpload,
+  Download,
+  Eye,
+  Hash,
+  Loader2,
+  PauseCircle,
+  Play,
+  RotateCcw,
+  Search,
+  SearchCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react';
+import type {
+  AIConfig,
+  AIProviderType,
+  BatchCheckpoint,
+  GlossaryEntry,
+  HanVietLevel,
+  Novel,
+  NovelTranslationProfile,
+  PacingMode,
+  PronounMode,
+  TranslationStyle,
+} from '../types/xianxia';
+import {
+  buildContextualParagraphRepairPrompt,
+  buildXianxiaTranslationPrompt,
+  DEFAULT_XIANXIA_MASTER_RULES,
+  type KeyAttemptLog,
+  runAICompletion,
+  splitRawIntoChunks,
+  TRANSLATION_STYLE_META,
+} from '../services/aiClient';
+import {
+  normalizeCjkPunctuation,
+  replaceParagraphAtLine,
+  scanLeftoverHanzi,
+  splitMultiChapterRawText,
+  stripParentheticalHanziNotes,
+} from '../utils/hanziScanner';
+import { getEffectiveGlossaryForNovel } from '../utils/novelFrequency';
+import { cleanRawNovelText } from '../utils/chapterImporter';
+import { STORAGE_BATCH_CHECKPOINT_KEY } from '../utils/workspaceBackup';
+import {
+  createDefaultNovelProfile,
+  getNovelProfile,
+  loadAllNovelProfiles,
+  resolveReferenceStyleSample,
+  saveAllNovelProfiles,
+} from '../utils/translationProfiles';
+import {
+  CHAPTER_FILTER_OPTIONS,
+  CHAPTER_SORT_OPTIONS,
+  type ChapterFilterStatus,
+  type ChapterSortMode,
+  filterChaptersForQueue,
+  findChronologicalPredecessorContext,
+  matchChaptersByRange,
+  resolveEffectiveChapterNumber,
+  sortChaptersForQueue,
+} from '../utils/chapterQueue';
+
+interface BatchTranslateViewProps {
+  novels: Novel[];
+  activeNovelId: string;
+  aiConfig: AIConfig;
+  glossary: GlossaryEntry[];
+  onChangeAIConfig: (updater: (prev: AIConfig) => AIConfig) => void;
+  onUpdateChapterTranslation: (novelId: string, chapterId: string, translatedText: string) => void;
+  onAppendBulkChapters: (
+    novelId: string,
+    chapters: Array<{ number: number; title: string; rawText: string }>
+  ) => void;
+  onOpenChapter: (novelId: string, chapterId: string, target: 'reader' | 'auditor') => void;
+  onOpenGlossary: () => void;
+  onExportNovel: (novelId: string) => void;
+  onSyncNovel?: (novelId: string) => void;
+  onKeyAttempts: (attempts: KeyAttemptLog[]) => void;
+}
+
+type StudioTab = 'reference' | 'characters' | 'pipeline';
+
+export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
+  novels,
+  activeNovelId,
+  aiConfig,
+  glossary,
+  onChangeAIConfig,
+  onUpdateChapterTranslation,
+  onAppendBulkChapters,
+  onOpenChapter,
+  onOpenGlossary,
+  onExportNovel,
+  onSyncNovel,
+  onKeyAttempts,
+}) => {
+  const [selectedNovelId, setSelectedNovelId] = useState<string>(
+    activeNovelId || novels[0]?.id || ''
+  );
+  const novel = novels.find((n) => n.id === selectedNovelId) || novels[0];
+
+  const [profiles, setProfiles] = useState<Record<string, NovelTranslationProfile>>(
+    loadAllNovelProfiles
+  );
+
+  const currentProfile: NovelTranslationProfile = useMemo(() => {
+    if (!novel) return createDefaultNovelProfile('');
+    return getNovelProfile(profiles, novel.id);
+  }, [profiles, novel]);
+
+  const updateCurrentProfile = (patch: Partial<NovelTranslationProfile>) => {
+    if (!novel) return;
+    setProfiles((prev) => {
+      const base = getNovelProfile(prev, novel.id);
+      const next = {
+        ...prev,
+        [novel.id]: {
+          ...base,
+          ...patch,
+          novelId: novel.id,
+        },
+      };
+      saveAllNovelProfiles(next);
+      return next;
+    });
+  };
+
+  const resetCurrentProfile = () => {
+    if (!novel) return;
+    setProfiles((prev) => {
+      const next = {
+        ...prev,
+        [novel.id]: createDefaultNovelProfile(novel.id),
+      };
+      saveAllNovelProfiles(next);
+      return next;
+    });
+    setNotice(`Đã khôi phục cấu hình văn phong mặc định cho "${novel.title}".`);
+  };
+
+  const [selectedChapterIds, setSelectedChapterIds] = useState<Set<string>>(() => {
+    const initial = new Set<string>();
+    if (novel) {
+      for (const c of novel.chapters) {
+        if (c.rawText.trim() && !c.translatedText.trim()) {
+          initial.add(c.id);
+        }
+      }
+    }
+    return initial;
+  });
+
+  const [activeStudioTab, setActiveStudioTab] = useState<StudioTab>('reference');
+  const [showPromptPreview, setShowPromptPreview] = useState(false);
+  const [useContinuity, setUseContinuity] = useState(true);
+  const [autoPostClean, setAutoPostClean] = useState(true);
+  const [chunkLongChapters, setChunkLongChapters] = useState(true);
+  const [preCleanRaw, setPreCleanRaw] = useState(true);
+  const [delayBetweenChaptersMs, setDelayBetweenChaptersMs] = useState<number>(800);
+  const [checkpoint, setCheckpoint] = useState<BatchCheckpoint | null>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_BATCH_CHECKPOINT_KEY);
+      if (!raw) return null;
+      return JSON.parse(raw) as BatchCheckpoint;
+    } catch {
+      return null;
+    }
+  });
+
+  const saveCheckpoint = (nextCp: BatchCheckpoint | null) => {
+    setCheckpoint(nextCp);
+    try {
+      if (nextCp) {
+        localStorage.setItem(STORAGE_BATCH_CHECKPOINT_KEY, JSON.stringify(nextCp));
+      } else {
+        localStorage.removeItem(STORAGE_BATCH_CHECKPOINT_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  // Queue sorting, filtering, search, and quick range selection
+  const [sortMode, setSortMode] = useState<ChapterSortMode>('number_asc');
+  const [filterStatus, setFilterStatus] = useState<ChapterFilterStatus>('all');
+  const [queueSearch, setQueueSearch] = useState('');
+  const [rangeInput, setRangeInput] = useState('');
+  const [rangeOnlyUntranslated, setRangeOnlyUntranslated] = useState(false);
+  const lastClickedChapterIdRef = useRef<string | null>(null);
+  const shiftHeldRef = useRef(false);
+
+  // Bulk raw chapter import panel
+  const [showBulkImporter, setShowBulkImporter] = useState(false);
+  const [bulkRawText, setBulkRawText] = useState('');
+
+  // Preview pane mode
+  const [previewMode, setPreviewMode] = useState<'translated' | 'compare'>('translated');
+
+  // Batch runtime state
+  type BatchPhase = 'translating' | 'cleaning' | 'completed' | 'paused' | 'error';
+  type ChapterBatchStepStatus = 'pending' | 'running' | 'cleaning' | 'done' | 'error' | 'cancelled';
+
+  const [batchProgress, setBatchProgress] = useState<{
+    phase: BatchPhase;
+    done: number;
+    failed: number;
+    total: number;
+    currentChapterIndex: number;
+    currentChapterId: string;
+    currentChapterTitle: string;
+    currentChunk: number;
+    totalChunks: number;
+    statusDetail?: string;
+    providerLabel: string;
+    startedAt: number;
+    finishedAt?: number;
+    steps: Array<{
+      id: string;
+      title: string;
+      status: ChapterBatchStepStatus;
+      error?: string;
+      durationMs?: number;
+    }>;
+  } | null>(null);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [chapterErrors, setChapterErrors] = useState<Record<string, string>>({});
+  const [lastPreview, setLastPreview] = useState<{
+    title: string;
+    rawText: string;
+    translatedText: string;
+    leftoverCount: number;
+  } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const cancelRef = useRef(false);
+
+  const isBatchRunning =
+    batchProgress?.phase === 'translating' || batchProgress?.phase === 'cleaning';
+
+  useEffect(() => {
+    if (!batchProgress) {
+      setElapsedMs(0);
+      return;
+    }
+    if (batchProgress.finishedAt) {
+      setElapsedMs(Math.max(0, batchProgress.finishedAt - batchProgress.startedAt));
+      return;
+    }
+    setElapsedMs(Math.max(0, Date.now() - batchProgress.startedAt));
+    const timer = window.setInterval(() => {
+      setElapsedMs(Math.max(0, Date.now() - batchProgress.startedAt));
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [batchProgress?.startedAt, batchProgress?.finishedAt]);
+
+  const chapterMetrics = useMemo(() => {
+    if (!novel) return new Map<string, { leftoverCount: number; hasTrans: boolean }>();
+    const map = new Map<string, { leftoverCount: number; hasTrans: boolean }>();
+    for (const ch of novel.chapters) {
+      const hasTrans = ch.translatedText.trim().length > 0;
+      const leftoverCount = hasTrans
+        ? scanLeftoverHanzi(ch.translatedText, false).stats.hanziOccurrences
+        : 0;
+      map.set(ch.id, { leftoverCount, hasTrans });
+    }
+    return map;
+  }, [novel]);
+
+  const otherNovels = useMemo(() => {
+    if (!novel) return [];
+    return novels.filter((n) => n.id !== novel.id);
+  }, [novels, novel]);
+
+  const selectedRefNovel = useMemo(() => {
+    return otherNovels.find((n) => n.id === currentProfile.referenceNovelId) || null;
+  }, [otherNovels, currentProfile.referenceNovelId]);
+
+  const refTranslatedChapters = useMemo(() => {
+    if (!selectedRefNovel) return [];
+    return selectedRefNovel.chapters.filter((c) => c.translatedText.trim().length > 0);
+  }, [selectedRefNovel]);
+
+  const resolvedReferenceSample = useMemo(() => {
+    return resolveReferenceStyleSample(novels, currentProfile);
+  }, [novels, currentProfile]);
+
+  const sortedChapters = useMemo(() => {
+    if (!novel) return [];
+    return sortChaptersForQueue(novel.chapters, sortMode, chapterMetrics);
+  }, [novel, sortMode, chapterMetrics]);
+
+  const displayedChapters = useMemo(() => {
+    return filterChaptersForQueue(
+      sortedChapters,
+      filterStatus,
+      queueSearch,
+      selectedChapterIds,
+      chapterMetrics
+    );
+  }, [sortedChapters, filterStatus, queueSearch, selectedChapterIds, chapterMetrics]);
+
+  const rangePreview = useMemo(() => {
+    if (!novel || !rangeInput.trim()) return null;
+    return matchChaptersByRange(novel.chapters, rangeInput, {
+      onlyWithRaw: true,
+      onlyUntranslated: rangeOnlyUntranslated,
+    });
+  }, [novel, rangeInput, rangeOnlyUntranslated]);
+
+  const scopedGlossary = useMemo(
+    () => getEffectiveGlossaryForNovel(glossary, novel?.id),
+    [glossary, novel?.id]
+  );
+
+  const livePromptPreview = useMemo(() => {
+    return buildXianxiaTranslationPrompt('林尘立于断崖之前...', scopedGlossary, currentProfile.style, {
+      customRules: currentProfile.customRules,
+      characterVoices: currentProfile.characterVoices,
+      pronounMode: currentProfile.pronounMode,
+      hanVietLevel: currentProfile.hanVietLevel,
+      pacingMode: currentProfile.pacingMode,
+      referenceNovelTitle: resolvedReferenceSample?.novelTitle,
+      referenceTranslatedSample: resolvedReferenceSample?.translatedSample,
+      referenceRawSample: resolvedReferenceSample?.rawSample,
+    });
+  }, [scopedGlossary, currentProfile, resolvedReferenceSample]);
+
+  if (!novel) {
+    return (
+      <div className="mx-auto max-w-2xl px-6 py-20 text-center">
+        <p className="font-display text-2xl text-[#1C1917] dark:text-[#EAE6DF]">
+          Chưa có truyện nào trong Tàng Kinh Các.
+        </p>
+      </div>
+    );
+  }
+
+  const selectUntranslated = () => {
+    const next = new Set<string>();
+    for (const ch of displayedChapters) {
+      if (ch.rawText.trim() && !ch.translatedText.trim()) next.add(ch.id);
+    }
+    setSelectedChapterIds(next);
+  };
+
+  const selectWithLeftover = () => {
+    const next = new Set<string>();
+    for (const ch of displayedChapters) {
+      const m = chapterMetrics.get(ch.id);
+      if (ch.rawText.trim() && m && m.leftoverCount > 0) next.add(ch.id);
+    }
+    setSelectedChapterIds(next);
+  };
+
+  const selectAllWithRaw = () => {
+    const next = new Set<string>();
+    for (const ch of displayedChapters) {
+      if (ch.rawText.trim()) next.add(ch.id);
+    }
+    setSelectedChapterIds(next);
+  };
+
+  const invertVisibleSelection = () => {
+    setSelectedChapterIds((prev) => {
+      const next = new Set(prev);
+      for (const ch of displayedChapters) {
+        if (!ch.rawText.trim()) continue;
+        if (next.has(ch.id)) next.delete(ch.id);
+        else next.add(ch.id);
+      }
+      return next;
+    });
+  };
+
+  const applyRangeSelection = (mode: 'replace' | 'add' | 'remove') => {
+    setErrorMsg(null);
+    const res = matchChaptersByRange(novel.chapters, rangeInput, {
+      onlyWithRaw: true,
+      onlyUntranslated: rangeOnlyUntranslated,
+    });
+    if (!res.valid) {
+      setErrorMsg(res.error || 'Khoảng chương chưa hợp lệ.');
+      return;
+    }
+    if (res.matchedIds.length === 0) {
+      setNotice('Không có chương nào có bản Raw phù hợp với khoảng vừa nhập.');
+      return;
+    }
+
+    setSelectedChapterIds((prev) => {
+      const next = mode === 'replace' ? new Set<string>() : new Set(prev);
+      if (mode === 'remove') {
+        for (const id of res.matchedIds) next.delete(id);
+      } else {
+        for (const id of res.matchedIds) next.add(id);
+      }
+      return next;
+    });
+
+    const actionText =
+      mode === 'replace'
+        ? `Đã chọn ${res.matchedIds.length} chương`
+        : mode === 'add'
+        ? `Đã chọn thêm ${res.matchedIds.length} chương`
+        : `Đã bỏ chọn ${res.matchedIds.length} chương`;
+    setNotice(`${actionText} theo khoảng "${rangeInput.trim()}".`);
+  };
+
+  const handleToggleSortDirection = () => {
+    setSortMode((prev) => {
+      switch (prev) {
+        case 'number_asc':
+          return 'number_desc';
+        case 'number_desc':
+          return 'number_asc';
+        case 'title_asc':
+          return 'title_desc';
+        case 'title_desc':
+          return 'title_asc';
+        case 'raw_desc':
+          return 'raw_asc';
+        case 'raw_asc':
+          return 'raw_desc';
+        default:
+          return 'number_desc';
+      }
+    });
+  };
+
+  const handleToggleChapterClick = (id: string, shiftKey: boolean) => {
+    if (shiftKey && lastClickedChapterIdRef.current) {
+      const anchorIdx = displayedChapters.findIndex((c) => c.id === lastClickedChapterIdRef.current);
+      const currentIdx = displayedChapters.findIndex((c) => c.id === id);
+      if (anchorIdx >= 0 && currentIdx >= 0) {
+        const [lo, hi] = anchorIdx <= currentIdx ? [anchorIdx, currentIdx] : [currentIdx, anchorIdx];
+        setSelectedChapterIds((prev) => {
+          const next = new Set(prev);
+          const shouldSelect = !prev.has(id);
+          for (let i = lo; i <= hi; i++) {
+            const target = displayedChapters[i];
+            if (!target.rawText.trim()) continue;
+            if (shouldSelect) next.add(target.id);
+            else next.delete(target.id);
+          }
+          return next;
+        });
+        lastClickedChapterIdRef.current = id;
+        return;
+      }
+    }
+
+    lastClickedChapterIdRef.current = id;
+    setSelectedChapterIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleBulkFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+
+    const pieces: string[] = [];
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      const text = await f.text();
+      const hasHeader =
+        /^(第[0-9一二三四五六七八九十百千万零两]+[章回节卷]|Chương\s+\d+|Chapter\s+\d+)/im.test(
+          text
+        );
+      if (!hasHeader) {
+        const cleanName = f.name.replace(/\.[^.]+$/, '');
+        pieces.push(`Chương ${novel.chapters.length + i + 1}: ${cleanName}\n${text}`);
+      } else {
+        pieces.push(text);
+      }
+    }
+    setBulkRawText((prev) => (prev ? `${prev}\n\n${pieces.join('\n\n')}` : pieces.join('\n\n')));
+  };
+
+  const parsedBulkChapters = useMemo(() => {
+    if (!bulkRawText.trim()) return [];
+    const maxNum = novel.chapters.reduce((m, c) => Math.max(m, c.number), 0);
+    return splitMultiChapterRawText(bulkRawText, maxNum + 1);
+  }, [bulkRawText, novel.chapters]);
+
+  const handleConfirmBulkImport = () => {
+    if (parsedBulkChapters.length === 0) return;
+    onAppendBulkChapters(novel.id, parsedBulkChapters);
+    setBulkRawText('');
+    setShowBulkImporter(false);
+    setNotice(`Đã nhập thêm ${parsedBulkChapters.length} chương Raw vào "${novel.title}".`);
+  };
+
+  const repairLeftoverParagraphs = async (translatedText: string): Promise<string> => {
+    const scan = scanLeftoverHanzi(translatedText, false, scopedGlossary);
+    if (scan.stats.hanziOccurrences === 0) return translatedText;
+
+    const affectedLines = Array.from(
+      new Set(scan.matches.filter((m) => m.kind !== 'punctuation').map((m) => m.paragraphIndex))
+    ).slice(0, 12);
+
+    let working = translatedText;
+    for (const pIdx of affectedLines) {
+      if (cancelRef.current) break;
+      const lines = working.split('\n');
+      const target = lines[pIdx] ?? '';
+      if (!target.trim()) continue;
+      if (scanLeftoverHanzi(target, false).stats.hanziOccurrences === 0) continue;
+
+      const findNearest = (dir: -1 | 1): string => {
+        let j = pIdx + dir;
+        while (j >= 0 && j < lines.length) {
+          if (lines[j].trim()) return lines[j].trim();
+          j += dir;
+        }
+        return '';
+      };
+
+      const preparedTarget = stripParentheticalHanziNotes(target);
+      const { systemInstruction, prompt } = buildContextualParagraphRepairPrompt({
+        prevParagraph: findNearest(-1),
+        targetParagraph: preparedTarget,
+        nextParagraph: findNearest(1),
+        glossary: scopedGlossary,
+      });
+
+      const res = await runAICompletion(prompt, systemInstruction, aiConfig, onKeyAttempts);
+      let cleanedPara = res.text
+        .trim()
+        .replace(/^\[ĐOẠN CẦN SỬA\]\s*/i, '')
+        .replace(/^```[\w]*\n?/i, '')
+        .replace(/\n?```$/i, '')
+        .trim();
+      cleanedPara = normalizeCjkPunctuation(stripParentheticalHanziNotes(cleanedPara));
+      if (cleanedPara) {
+        working = replaceParagraphAtLine(working, pIdx, cleanedPara);
+      }
+    }
+
+    return working;
+  };
+
+  const handleStartBatchTranslation = async (overrideChapterIds?: string[]) => {
+    const targetIdSet = overrideChapterIds ? new Set(overrideChapterIds) : selectedChapterIds;
+    const queue = sortedChapters.filter(
+      (c) => targetIdSet.has(c.id) && c.rawText.trim().length > 0
+    );
+    if (queue.length === 0) {
+      setErrorMsg('Hãy tick chọn ít nhất một chương có bản gốc tiếng Trung (Raw) để dịch.');
+      return;
+    }
+
+    cancelRef.current = false;
+    setErrorMsg(null);
+    setNotice(null);
+    setChapterErrors({});
+
+    const startedAt = Date.now();
+    let successCount = 0;
+    let failedCount = 0;
+    let stoppedByError = false;
+    const contextLen = currentProfile.contextChars || 800;
+    const latestTranslatedMap = new Map<string, string>(
+      novel.chapters.map((c) => [c.id, c.translatedText])
+    );
+
+    const activeRefSample = resolveReferenceStyleSample(novels, currentProfile);
+
+    let cpPending = queue.map((c) => c.id);
+    const cpCompleted: string[] = [];
+    const cpFailed: string[] = [];
+    saveCheckpoint({
+      novelId: novel.id,
+      novelTitle: novel.title,
+      pendingChapterIds: cpPending,
+      completedChapterIds: cpCompleted,
+      failedChapterIds: cpFailed,
+      totalCount: queue.length,
+      delayMs: delayBetweenChaptersMs,
+      updatedAt: startedAt,
+    });
+
+    const initialSteps = queue.map((ch) => ({
+      id: ch.id,
+      title: ch.title,
+      status: 'pending' as const,
+    }));
+
+    setBatchProgress({
+      phase: 'translating',
+      done: 0,
+      failed: 0,
+      total: queue.length,
+      currentChapterIndex: 0,
+      currentChapterId: queue[0].id,
+      currentChapterTitle: queue[0].title,
+      currentChunk: 1,
+      totalChunks: 1,
+      providerLabel: `${aiConfig.primarySlot.provider.toUpperCase()} (${aiConfig.primarySlot.model})`,
+      startedAt,
+      steps: initialSteps,
+    });
+
+    for (let i = 0; i < queue.length; i++) {
+      if (cancelRef.current) {
+        break;
+      }
+
+      const ch = queue[i];
+      const chStartedAt = Date.now();
+      try {
+        const preparedRaw = preCleanRaw
+          ? cleanRawNovelText(ch.rawText, {
+              stripAds: true,
+              removeDuplicateTitle: ch.title,
+              fixSpacing: true,
+            }).cleanedText || ch.rawText
+          : ch.rawText;
+        const chunkSize = currentProfile.chunkMaxChars || 3200;
+        const chunks = chunkLongChapters
+          ? splitRawIntoChunks(preparedRaw, chunkSize)
+          : [preparedRaw.trim()];
+        const translatedParts: string[] = [];
+        let localTail = useContinuity
+          ? findChronologicalPredecessorContext(
+              novel.chapters,
+              ch.id,
+              latestTranslatedMap,
+              contextLen
+            )
+          : '';
+
+        for (let partIdx = 0; partIdx < chunks.length; partIdx++) {
+          if (cancelRef.current) break;
+
+          setBatchProgress((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  phase: 'translating',
+                  done: successCount,
+                  failed: failedCount,
+                  currentChapterIndex: i,
+                  currentChapterId: ch.id,
+                  currentChapterTitle: ch.title,
+                  currentChunk: partIdx + 1,
+                  totalChunks: chunks.length,
+                  statusDetail: undefined,
+                  steps: prev.steps.map((s) =>
+                    s.id === ch.id ? { ...s, status: 'running' } : s
+                  ),
+                }
+              : prev
+          );
+
+          const { systemInstruction, prompt } = buildXianxiaTranslationPrompt(
+            chunks[partIdx],
+            scopedGlossary,
+            currentProfile.style,
+            {
+              customRules: currentProfile.customRules,
+              characterVoices: currentProfile.characterVoices,
+              pronounMode: currentProfile.pronounMode,
+              hanVietLevel: currentProfile.hanVietLevel,
+              pacingMode: currentProfile.pacingMode,
+              previousContext: useContinuity ? localTail : undefined,
+              chapterTitle: partIdx === 0 ? ch.title : undefined,
+              referenceNovelTitle: activeRefSample?.novelTitle,
+              referenceTranslatedSample: activeRefSample?.translatedSample,
+              referenceRawSample: activeRefSample?.rawSample,
+            }
+          );
+
+          const res = await runAICompletion(prompt, systemInstruction, aiConfig, onKeyAttempts);
+          let output = res.text.trim();
+
+          const usedLabel = `${res.provider.toUpperCase()} (${res.model}${
+            res.usedFallback ? ' · dự phòng' : ''
+          })`;
+
+          if (autoPostClean) {
+            setBatchProgress((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    phase: 'cleaning',
+                    providerLabel: usedLabel,
+                    statusDetail: 'Chuẩn hóa dấu câu & ngoặc chú thích',
+                    steps: prev.steps.map((s) =>
+                      s.id === ch.id ? { ...s, status: 'cleaning' } : s
+                    ),
+                  }
+                : prev
+            );
+            output = stripParentheticalHanziNotes(output);
+            output = normalizeCjkPunctuation(output);
+          } else {
+            setBatchProgress((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    providerLabel: usedLabel,
+                  }
+                : prev
+            );
+          }
+
+          if (!output) {
+            throw new Error('Model AI trả về nội dung rỗng.');
+          }
+
+          translatedParts.push(output);
+          localTail = output.slice(-contextLen);
+        }
+
+        if (cancelRef.current) {
+          break;
+        }
+
+        let fullTranslated = translatedParts.join('\n\n');
+
+        if (currentProfile.autoRepairLeftover) {
+          const initialLeftover = scanLeftoverHanzi(fullTranslated, false).stats.hanziOccurrences;
+          if (initialLeftover > 0) {
+            setBatchProgress((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    phase: 'cleaning',
+                    statusDetail: `Tự động vá ${initialLeftover} Hán tự còn sót`,
+                    steps: prev.steps.map((s) =>
+                      s.id === ch.id ? { ...s, status: 'cleaning' } : s
+                    ),
+                  }
+                : prev
+            );
+            fullTranslated = await repairLeftoverParagraphs(fullTranslated);
+          }
+        }
+
+        const finalLeftover = scanLeftoverHanzi(fullTranslated, false).stats.hanziOccurrences;
+        onUpdateChapterTranslation(novel.id, ch.id, fullTranslated);
+        latestTranslatedMap.set(ch.id, fullTranslated);
+        setLastPreview({
+          title: ch.title,
+          rawText: ch.rawText,
+          translatedText: fullTranslated,
+          leftoverCount: finalLeftover,
+        });
+        successCount++;
+        cpPending = cpPending.filter((id) => id !== ch.id);
+        cpCompleted.push(ch.id);
+        saveCheckpoint({
+          novelId: novel.id,
+          novelTitle: novel.title,
+          pendingChapterIds: cpPending,
+          completedChapterIds: cpCompleted,
+          failedChapterIds: cpFailed,
+          totalCount: queue.length,
+          delayMs: delayBetweenChaptersMs,
+          updatedAt: Date.now(),
+        });
+
+        const chDuration = Date.now() - chStartedAt;
+        setBatchProgress((prev) =>
+          prev
+            ? {
+                ...prev,
+                done: successCount,
+                steps: prev.steps.map((s) =>
+                  s.id === ch.id ? { ...s, status: 'done', durationMs: chDuration } : s
+                ),
+              }
+            : prev
+        );
+
+        if (i < queue.length - 1 && delayBetweenChaptersMs > 0 && !cancelRef.current) {
+          let waited = 0;
+          while (waited < delayBetweenChaptersMs && !cancelRef.current) {
+            const stepMs = Math.min(120, delayBetweenChaptersMs - waited);
+            await new Promise((resolve) => window.setTimeout(resolve, stepMs));
+            waited += stepMs;
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Lỗi không xác định';
+        failedCount++;
+        stoppedByError = true;
+        cpPending = cpPending.filter((id) => id !== ch.id);
+        if (!cpFailed.includes(ch.id)) cpFailed.push(ch.id);
+        saveCheckpoint({
+          novelId: novel.id,
+          novelTitle: novel.title,
+          pendingChapterIds: cpPending,
+          completedChapterIds: cpCompleted,
+          failedChapterIds: cpFailed,
+          totalCount: queue.length,
+          delayMs: delayBetweenChaptersMs,
+          updatedAt: Date.now(),
+        });
+        setChapterErrors((prev) => ({ ...prev, [ch.id]: msg }));
+        setErrorMsg(`Chương "${ch.title}" gặp lỗi: ${msg}`);
+        setBatchProgress((prev) =>
+          prev
+            ? {
+                ...prev,
+                phase: 'error',
+                done: successCount,
+                failed: failedCount,
+                finishedAt: Date.now(),
+                steps: prev.steps.map((s) =>
+                  s.id === ch.id
+                    ? { ...s, status: 'error', error: msg }
+                    : s.status === 'pending'
+                    ? { ...s, status: 'cancelled' }
+                    : s
+                ),
+              }
+            : prev
+        );
+        break;
+      }
+    }
+
+    if (cancelRef.current && !stoppedByError) {
+      setBatchProgress((prev) =>
+        prev
+          ? {
+              ...prev,
+              phase: 'paused',
+              done: successCount,
+              failed: failedCount,
+              finishedAt: Date.now(),
+              steps: prev.steps.map((s) =>
+                s.status === 'pending' || s.status === 'running' || s.status === 'cleaning'
+                  ? { ...s, status: 'cancelled' }
+                  : s
+              ),
+            }
+          : prev
+      );
+      setNotice(`Đã tạm dừng. Đã dịch hoàn tất ${successCount}/${queue.length} chương.`);
+      return;
+    }
+
+    if (!stoppedByError) {
+      saveCheckpoint(null);
+      setBatchProgress((prev) =>
+        prev
+          ? {
+              ...prev,
+              phase: 'completed',
+              done: successCount,
+              failed: failedCount,
+              finishedAt: Date.now(),
+            }
+          : prev
+      );
+      setNotice(`Hoàn tất dịch hàng loạt ${successCount}/${queue.length} chương.`);
+    }
+  };
+
+  const activeStyleMeta =
+    TRANSLATION_STYLE_META.find(
+      (s) => s.id === (currentProfile.style === 'literary' ? 'chinh_van' : currentProfile.style)
+    ) || TRANSLATION_STYLE_META[0];
+
+  const activeModelName = `Chính: ${aiConfig.primarySlot.provider.toUpperCase()} (${aiConfig.primarySlot.model})${
+    aiConfig.autoFallback && aiConfig.secondarySlot?.model
+      ? ` · Phụ: ${aiConfig.secondarySlot.provider.toUpperCase()} (${aiConfig.secondarySlot.model})`
+      : ''
+  }`;
+
+  return (
+    <div className="mx-auto max-w-[1360px] px-6 py-8 space-y-6">
+      {/* Broadsheet Section Masthead */}
+      <div className="editorial-rule-top pt-4 flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-[#E3DDD1] dark:border-[#232725]">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[#666058] dark:text-[#9D978E]">
+            <span className="font-medium text-[#2C5E4F] dark:text-[#5B9A84]">Xưởng Chuyển Ngữ</span>
+            <span aria-hidden="true">·</span>
+            <span>Hồ sơ riêng: {novel.title}</span>
+            <span aria-hidden="true">·</span>
+            <span>{activeStyleMeta.label}</span>
+            <span aria-hidden="true">·</span>
+            <span
+              className={`font-medium ${
+                novel.syncStatus === 'local_only'
+                  ? 'text-[#9A3412] dark:text-[#E07A5F]'
+                  : novel.syncStatus === 'dirty'
+                  ? 'text-[#B45309] dark:text-[#FBBF24]'
+                  : 'text-[#2C5E4F] dark:text-[#5B9A84]'
+              }`}
+            >
+              {novel.syncStatus === 'local_only'
+                ? 'Chỉ ở máy'
+                : novel.syncStatus === 'dirty'
+                ? 'Chưa đồng bộ thay đổi'
+                : 'Đã đồng bộ'}
+            </span>
+            {resolvedReferenceSample && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-[#2C5E4F] dark:text-[#6EE7B7]">
+                  Mẫu: {resolvedReferenceSample.novelTitle}
+                </span>
+              </>
+            )}
+          </div>
+          <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+            Dịch Truyện Hàng Loạt Theo Ngữ Cảnh
+          </h1>
+          <p className="text-sm text-[#666058] dark:text-[#9D978E] max-w-3xl">
+            Tùy chỉnh văn phong, xưng hô, nhịp văn và chọn văn phong mẫu từ một bộ truyện khác lưu riêng cho từng tác phẩm.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <select
+            aria-label="Chọn bộ truyện"
+            disabled={isBatchRunning}
+            value={novel.id}
+            onChange={(e) => {
+              const nextId = e.target.value;
+              setSelectedNovelId(nextId);
+              lastClickedChapterIdRef.current = null;
+              setRangeInput('');
+              setQueueSearch('');
+              const target = novels.find((n) => n.id === nextId);
+              const nextSet = new Set<string>();
+              if (target) {
+                for (const c of target.chapters) {
+                  if (c.rawText.trim() && !c.translatedText.trim()) nextSet.add(c.id);
+                }
+              }
+              setSelectedChapterIds(nextSet);
+            }}
+            className="px-3 py-2 text-sm rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF]"
+          >
+            {novels.map((n) => (
+              <option key={n.id} value={n.id}>
+                {n.title} ({n.chapters.length} chương)
+              </option>
+            ))}
+          </select>
+
+          {onSyncNovel && (
+            <button
+              type="button"
+              disabled={isBatchRunning}
+              onClick={() => onSyncNovel(novel.id)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-[#2C5E4F]/50 dark:border-[#5B9A84]/50 text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/10 disabled:opacity-45 cursor-pointer whitespace-nowrap"
+            >
+              <CloudUpload className="w-3.5 h-3.5" />
+              <span>Đồng bộ truyện</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => onExportNovel(novel.id)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Xuất EPUB / MD / TXT</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenGlossary}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] cursor-pointer"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            <span className="tabular-nums">Từ điển ({glossary.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowBulkImporter((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>Nhập nhiều chương Raw</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Bulk Multi-Chapter Raw Importer */}
+      {showBulkImporter && (
+        <div className="p-5 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#F5F1E8] dark:bg-[#141715] space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                Tách &amp; Nhập Nhanh Nhiều Chương Tiếng Trung (Raw)
+              </h2>
+              <p className="text-xs text-[#666058] dark:text-[#9D978E]">
+                Dán văn bản chứa nhiều chương (có dòng tiêu đề dạng `第...章` hoặc `Chương ...`) hoặc chọn nhiều file `.txt` cùng lúc.
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#2C5E4F] dark:text-[#5B9A84] cursor-pointer">
+              <Upload className="w-3.5 h-3.5" />
+              <span>Chọn nhiều file .txt</span>
+              <input
+                type="file"
+                accept=".txt,.md"
+                multiple
+                className="hidden"
+                onChange={handleBulkFileUpload}
+              />
+            </label>
+          </div>
+
+          <textarea
+            rows={7}
+            value={bulkRawText}
+            onChange={(e) => setBulkRawText(e.target.value)}
+            placeholder={`第4章 初入青云\n林尘踏入山门...\n\n第5章 外门考核\n演武场上人声鼎沸...`}
+            className="w-full px-3 py-2 text-xs leading-relaxed rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="text-xs text-[#666058] dark:text-[#9D978E] tabular-nums">
+              Nhận diện tự động: <strong>{parsedBulkChapters.length}</strong> chương
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowBulkImporter(false)}
+                className="px-3 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] cursor-pointer"
+              >
+                Đóng
+              </button>
+              <button
+                type="button"
+                disabled={parsedBulkChapters.length === 0}
+                onClick={handleConfirmBulkImport}
+                className="px-4 py-1.5 text-xs font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] disabled:opacity-40 dark:bg-[#5B9A84] dark:text-[#0D0F0E] cursor-pointer"
+              >
+                Thêm {parsedBulkChapters.length} chương vào truyện
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Deep Per-Novel Translation Studio Deck */}
+      <section className="rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/60 dark:bg-[#141715] overflow-hidden">
+        {/* Top Bar: AI Source + Reset Profile */}
+        <div className="px-5 py-3.5 border-b border-[#E3DDD1] dark:border-[#232725] flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-xs font-medium text-[#57524C] dark:text-[#A8A29B]">
+              Nguồn AI:
+            </span>
+            <div className="inline-flex items-center p-1 rounded-md bg-[#EAE4D7] dark:bg-[#1C201E]">
+              {(
+                [
+                  { id: 'gemini', label: 'Gemini Đa Key' },
+                  { id: 'xingchi', label: 'XingchiAPI' },
+                ] as const
+              ).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  disabled={isBatchRunning}
+                  onClick={() =>
+                    onChangeAIConfig((prev) => {
+                      const nextProvider = p.id as AIProviderType;
+                      const nextModel =
+                        nextProvider === 'gemini'
+                          ? prev.geminiModel || 'gemini-4-hydrogen'
+                          : prev.xingchi.model || 'gpt-6.1-sol';
+                      return {
+                        ...prev,
+                        activeProvider: nextProvider,
+                        primarySlot: { provider: nextProvider, model: nextModel },
+                      };
+                    })
+                  }
+                  className={`px-3 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+                    aiConfig.primarySlot.provider === p.id
+                      ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF]'
+                      : 'text-[#666058] dark:text-[#9D978E]'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <span className="text-xs font-mono-code text-[#2C5E4F] dark:text-[#6EE7B7]">
+              {activeModelName}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            disabled={isBatchRunning}
+            onClick={resetCurrentProfile}
+            className="inline-flex items-center gap-1.5 text-xs text-[#666058] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Mặc định cho truyện này</span>
+          </button>
+        </div>
+
+        {/* Literary Style Grid + Fine-Tuning Controls */}
+        <div className="p-5 space-y-5">
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                1. Chọn văn phong chủ đạo (lưu riêng cho &ldquo;{novel.title}&rdquo;)
+              </span>
+              <span className="text-xs text-[#666058] dark:text-[#9D978E]">
+                {activeStyleMeta.shortDesc}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+              {TRANSLATION_STYLE_META.map((item) => {
+                const active =
+                  (currentProfile.style === 'literary' ? 'chinh_van' : currentProfile.style) ===
+                  item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={isBatchRunning}
+                    onClick={() => updateCurrentProfile({ style: item.id })}
+                    className={`text-left px-3 py-2.5 rounded-md border transition-colors cursor-pointer ${
+                      active
+                        ? 'border-[#2C5E4F] dark:border-[#5B9A84] bg-[#2C5E4F]/8 dark:bg-[#5B9A84]/15 text-[#1C1917] dark:text-[#EAE6DF]'
+                        : 'border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/80 dark:bg-[#0D0F0E]/60 text-[#57524C] dark:text-[#A8A29B] hover:border-[#C5BDB0] dark:hover:border-[#343A37]'
+                    }`}
+                  >
+                    <div
+                      className={`text-xs font-semibold truncate ${
+                        active ? 'text-[#2C5E4F] dark:text-[#6EE7B7]' : ''
+                      }`}
+                    >
+                      {item.label}
+                    </div>
+                    <div className="text-[11px] text-[#78716C] dark:text-[#8C867E] line-clamp-1 mt-0.5">
+                      {item.shortDesc}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3-Column Fine-Tuning Selectors */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
+            <div className="space-y-1">
+              <label className="block text-[11px] font-medium text-[#666058] dark:text-[#9D978E]">
+                Tông xưng hô
+              </label>
+              <select
+                disabled={isBatchRunning}
+                value={currentProfile.pronounMode}
+                onChange={(e) =>
+                  updateCurrentProfile({ pronounMode: e.target.value as PronounMode })
+                }
+                className="w-full px-3 py-2 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+              >
+                <option value="co_trang">Cổ trang tu tiên (ta / ngươi, tại hạ / các hạ)</option>
+                <option value="kiem_hiep">Giang hồ / Kiếm hiệp (huynh đài / tiểu tử)</option>
+                <option value="linh_hoat">Linh hoạt / Khẩu ngữ tự nhiên (hợp truyện hài)</option>
+                <option value="do_thi">Đô thị / Hiện đại (tôi / anh / em / cậu)</option>
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-[11px] font-medium text-[#666058] dark:text-[#9D978E]">
+                Mức độ Việt hóa &amp; Hán-Việt
+              </label>
+              <select
+                disabled={isBatchRunning}
+                value={currentProfile.hanVietLevel}
+                onChange={(e) =>
+                  updateCurrentProfile({ hanVietLevel: e.target.value as HanVietLevel })
+                }
+                className="w-full px-3 py-2 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+              >
+                <option value="thuan_viet">Thuần Việt tối đa (chỉ giữ Hán-Việt tên riêng)</option>
+                <option value="can_bang">Cân bằng hài hòa (mượt mà chuẩn cổ điển)</option>
+                <option value="dam_han_viet">Đậm sắc thái Hán-Việt (trang trọng, cổ kính)</option>
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-[11px] font-medium text-[#666058] dark:text-[#9D978E]">
+                Nhịp văn &amp; độ dài câu
+              </label>
+              <select
+                disabled={isBatchRunning}
+                value={currentProfile.pacingMode}
+                onChange={(e) =>
+                  updateCurrentProfile({ pacingMode: e.target.value as PacingMode })
+                }
+                className="w-full px-3 py-2 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+              >
+                <option value="mac_dinh">Theo nhịp nguyên tác</option>
+                <option value="cham_rai">Chậm rãi, trau chuốt tả cảnh &amp; nội tâm</option>
+                <option value="nhanh_gon">Nhanh gọn, tách câu dứt khoát giàu kịch tính</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Deep Configuration Tabs: Reference Novel Style / Character Voices / Pipeline & Prompt */}
+          <div className="pt-3 border-t border-[#E3DDD1] dark:border-[#232725] space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="inline-flex items-center p-1 rounded-md bg-[#EAE4D7] dark:bg-[#1C201E]">
+                <button
+                  type="button"
+                  onClick={() => setActiveStudioTab('reference')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
+                    activeStudioTab === 'reference'
+                      ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF]'
+                      : 'text-[#666058] dark:text-[#9D978E]'
+                  }`}
+                >
+                  <BookCopy className="w-3.5 h-3.5" />
+                  <span>
+                    Văn phong mẫu từ truyện khác
+                    {resolvedReferenceSample ? ` (${resolvedReferenceSample.novelTitle})` : ''}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveStudioTab('characters')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
+                    activeStudioTab === 'characters'
+                      ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF]'
+                      : 'text-[#666058] dark:text-[#9D978E]'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>Nhân vật &amp; Chỉ thị riêng</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveStudioTab('pipeline')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
+                    activeStudioTab === 'pipeline'
+                      ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF]'
+                      : 'text-[#666058] dark:text-[#9D978E]'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Quy trình dịch &amp; Prompt</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowPromptPreview((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-xs text-[#2C5E4F] dark:text-[#5B9A84] hover:underline cursor-pointer"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>{showPromptPreview ? 'Ẩn Prompt thực tế' : 'Xem Prompt AI sẽ nhận'}</span>
+              </button>
+            </div>
+
+            {/* Tab 1: Reference Novel Style Cloning */}
+            {activeStudioTab === 'reference' && (
+              <div className="p-4 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/90 dark:bg-[#0D0F0E]/70 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                      Học văn phong mẫu từ một bộ truyện khác trong Tàng Kinh Các
+                    </div>
+                    <p className="text-[11px] text-[#666058] dark:text-[#9D978E]">
+                      AI sẽ tham khảo giọng văn, nhịp ngắt câu và cách hành văn từ chương mẫu đã dịch của truyện đó khi dịch cho <strong>{novel.title}</strong> (tuyệt đối không lấy tên nhân vật hay cốt truyện mẫu).
+                    </p>
+                  </div>
+                </div>
+
+                {otherNovels.length === 0 ? (
+                  <p className="text-xs text-[#78716C] dark:text-[#8C867E]">
+                    Hiện chỉ có 1 bộ truyện trong thư viện. Hãy nhập thêm một bộ truyện có sẵn bản dịch để dùng làm văn phong mẫu.
+                  </p>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-[#666058] dark:text-[#9D978E]">
+                          Chọn truyện làm mẫu
+                        </label>
+                        <select
+                          disabled={isBatchRunning}
+                          value={currentProfile.referenceNovelId}
+                          onChange={(e) => {
+                            const nextRefId = e.target.value;
+                            const targetRef = otherNovels.find((n) => n.id === nextRefId);
+                            const firstTranslated = targetRef?.chapters.find(
+                              (c) => c.translatedText.trim().length > 0
+                            );
+                            updateCurrentProfile({
+                              referenceNovelId: nextRefId,
+                              referenceChapterId: firstTranslated?.id || '',
+                            });
+                          }}
+                          className="w-full px-3 py-2 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF]"
+                        >
+                          <option value="">-- Không dùng truyện mẫu --</option>
+                          {otherNovels.map((n) => {
+                            const transCount = n.chapters.filter((c) =>
+                              c.translatedText.trim()
+                            ).length;
+                            return (
+                              <option key={n.id} value={n.id}>
+                                {n.title} (
+                                {transCount > 0
+                                  ? `${transCount} chương có bản dịch`
+                                  : 'chưa có bản dịch'}
+                                )
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-[#666058] dark:text-[#9D978E]">
+                          Chọn chương trích mẫu
+                        </label>
+                        <select
+                          disabled={isBatchRunning || refTranslatedChapters.length === 0}
+                          value={
+                            refTranslatedChapters.some(
+                              (c) => c.id === currentProfile.referenceChapterId
+                            )
+                              ? currentProfile.referenceChapterId
+                              : refTranslatedChapters[0]?.id || ''
+                          }
+                          onChange={(e) =>
+                            updateCurrentProfile({ referenceChapterId: e.target.value })
+                          }
+                          className="w-full px-3 py-2 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] disabled:opacity-50"
+                        >
+                          {refTranslatedChapters.length === 0 ? (
+                            <option value="">Chưa có chương đã dịch</option>
+                          ) : (
+                            refTranslatedChapters.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.title}
+                              </option>
+                            ))
+                          )}
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-[#666058] dark:text-[#9D978E]">
+                          Độ dài đoạn trích mẫu
+                        </label>
+                        <select
+                          disabled={isBatchRunning || !currentProfile.referenceNovelId}
+                          value={currentProfile.referenceMaxChars}
+                          onChange={(e) =>
+                            updateCurrentProfile({ referenceMaxChars: Number(e.target.value) })
+                          }
+                          className="w-full px-3 py-2 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] disabled:opacity-50"
+                        >
+                          <option value={800}>Ngắn (~800 ký tự — nhẹ token)</option>
+                          <option value={1600}>Vừa (~1.600 ký tự — khuyên dùng)</option>
+                          <option value={2600}>Sâu (~2.600 ký tự — bám sát giọng văn)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {selectedRefNovel && refTranslatedChapters.length === 0 && (
+                      <div className="px-3 py-2 rounded-md border border-[#9A3412]/30 bg-[#9A3412]/5 text-xs text-[#9A3412] dark:text-[#E07A5F]">
+                        Truyện &ldquo;{selectedRefNovel.title}&rdquo; chưa có chương nào có bản dịch tiếng Việt nên chưa thể trích văn phong mẫu.
+                      </div>
+                    )}
+
+                    {resolvedReferenceSample && (
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="inline-flex items-center gap-2 text-xs text-[#57524C] dark:text-[#A8A29B] cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              disabled={isBatchRunning}
+                              checked={currentProfile.includeReferenceRawPair}
+                              onChange={(e) =>
+                                updateCurrentProfile({
+                                  includeReferenceRawPair: e.target.checked,
+                                })
+                              }
+                              className="rounded accent-[#2C5E4F]"
+                            />
+                            <span>
+                              Kèm cả đoạn gốc tiếng Trung của chương mẫu (giúp AI học chính xác cách chuyển ngữ)
+                            </span>
+                          </label>
+
+                          <span className="text-[11px] text-[#2C5E4F] dark:text-[#6EE7B7] tabular-nums">
+                            Đã nạp ~{resolvedReferenceSample.translatedSample.length} ký tự mẫu từ{' '}
+                            {resolvedReferenceSample.chapterTitle}
+                          </span>
+                        </div>
+
+                        <div className="p-3 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/60 dark:bg-[#141715] max-h-36 overflow-y-auto text-xs leading-relaxed text-[#57524C] dark:text-[#A8A29B] whitespace-pre-wrap">
+                          {resolvedReferenceSample.translatedSample}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* Tab 2: Character Voices & Per-Novel Directives */}
+            {activeStudioTab === 'characters' && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                    Bảng xưng hô &amp; giọng điệu nhân vật (riêng cho {novel.title})
+                  </label>
+                  <textarea
+                    rows={6}
+                    disabled={isBatchRunning}
+                    value={currentProfile.characterVoices}
+                    onChange={(e) => updateCurrentProfile({ characterVoices: e.target.value })}
+                    placeholder={`Ví dụ:\n- Lâm Trần: tính trầm ổn, gặp trưởng bối xưng "đệ tử/vãn bối", đối địch xưng "ta/ngươi".\n- Tiểu sư muội: hoạt bát hay trêu chọc, gọi Lâm Trần là "sư huynh".\n- Hệ thống (nếu có): giọng lạnh lùng, dứt khoát.`}
+                    className="w-full p-3 text-xs leading-relaxed rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                    Chỉ thị dịch thuật bổ sung (riêng cho {novel.title})
+                  </label>
+                  <textarea
+                    rows={6}
+                    disabled={isBatchRunning}
+                    value={currentProfile.customRules}
+                    onChange={(e) => updateCurrentProfile({ customRules: e.target.value })}
+                    placeholder={`Ví dụ:\n- Giữ nguyên âm Hán-Việt cho tên chiêu thức và pháp bảo.\n- Các câu thơ / kệ ngữ trích dẫn xuống dòng và viết hoa đầu câu trang trọng.\n- Tránh lặp từ "nhất thời", "tức thì".`}
+                    className="w-full p-3 text-xs leading-relaxed rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Tab 3: Pipeline & Technical Controls */}
+            {activeStudioTab === 'pipeline' && (
+              <div className="p-4 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/90 dark:bg-[#0D0F0E]/70 space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-[#57524C] dark:text-[#A8A29B]">
+                  <div className="space-y-3">
+                    <label className="flex items-start gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        disabled={isBatchRunning}
+                        checked={useContinuity}
+                        onChange={(e) => setUseContinuity(e.target.checked)}
+                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                      />
+                      <span>Truyền ngữ cảnh cuối chương trước để giữ nhất quán xưng hô &amp; mạch truyện</span>
+                    </label>
+
+                    <label className="flex items-start gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        disabled={isBatchRunning}
+                        checked={autoPostClean}
+                        onChange={(e) => setAutoPostClean(e.target.checked)}
+                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                      />
+                      <span>Tự động chuẩn hóa dấu câu &amp; xóa ngoặc tròn giải thích Hán tự sau khi dịch</span>
+                    </label>
+
+                    <label className="flex items-start gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        disabled={isBatchRunning}
+                        checked={chunkLongChapters}
+                        onChange={(e) => setChunkLongChapters(e.target.checked)}
+                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                      />
+                      <span>Tự động chia nhỏ chương dài theo ranh giới đoạn văn</span>
+                    </label>
+
+                    <label className="flex items-start gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        disabled={isBatchRunning}
+                        checked={preCleanRaw}
+                        onChange={(e) => setPreCleanRaw(e.target.checked)}
+                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                      />
+                      <span>Làm sạch rác Raw, dòng quảng cáo &amp; lặp tiêu đề trước khi gửi AI</span>
+                    </label>
+
+                    <label className="flex items-start gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        disabled={isBatchRunning}
+                        checked={currentProfile.autoRepairLeftover}
+                        onChange={(e) =>
+                          updateCurrentProfile({ autoRepairLeftover: e.target.checked })
+                        }
+                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                      />
+                      <span>
+                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                          Tự động chạy 1 lượt vá Hán tự sót
+                        </strong>{' '}
+                        ngay sau khi dịch xong nếu chương vẫn còn chữ Hán
+                      </span>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 content-start">
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-medium text-[#666058] dark:text-[#9D978E]">
+                        Độ dài chia đoạn (Chunk)
+                      </label>
+                      <select
+                        disabled={isBatchRunning || !chunkLongChapters}
+                        value={currentProfile.chunkMaxChars}
+                        onChange={(e) =>
+                          updateCurrentProfile({ chunkMaxChars: Number(e.target.value) })
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] disabled:opacity-50"
+                      >
+                        <option value={2200}>2.200 ký tự (gọn, tránh timeout)</option>
+                        <option value={3200}>3.200 ký tự (cân bằng)</option>
+                        <option value={4800}>4.800 ký tự (mạch liền hơn)</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-medium text-[#666058] dark:text-[#9D978E]">
+                        Ngữ cảnh nối chương
+                      </label>
+                      <select
+                        disabled={isBatchRunning || !useContinuity}
+                        value={currentProfile.contextChars}
+                        onChange={(e) =>
+                          updateCurrentProfile({ contextChars: Number(e.target.value) })
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] disabled:opacity-50"
+                      >
+                        <option value={500}>~500 ký tự cuối</option>
+                        <option value={800}>~800 ký tự cuối</option>
+                        <option value={1500}>~1.500 ký tự cuối</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-1 sm:col-span-2">
+                      <label className="block text-[11px] font-medium text-[#666058] dark:text-[#9D978E]">
+                        Nghỉ giữa các chương (tránh Rate Limit)
+                      </label>
+                      <select
+                        disabled={isBatchRunning}
+                        value={delayBetweenChaptersMs}
+                        onChange={(e) => setDelayBetweenChaptersMs(Number(e.target.value))}
+                        className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] disabled:opacity-50"
+                      >
+                        <option value={0}>0 ms — Chạy liên tiếp tối đa</option>
+                        <option value={500}>500 ms — Nhẹ nhàng</option>
+                        <option value={1200}>1,2 giây — Khuyên dùng cho Free API</option>
+                        <option value={2500}>2,5 giây — An toàn RPM thấp</option>
+                        <option value={5000}>5,0 giây — Chống nghẽn chặt</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-[#E3DDD1] dark:border-[#232725]">
+                  <div className="text-[11px] font-medium text-[#666058] dark:text-[#9D978E] mb-1">
+                    Quy tắc nền mặc định:
+                  </div>
+                  <pre className="p-2.5 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/60 dark:bg-[#141715] text-[11px] leading-relaxed text-[#57524C] dark:text-[#9D978E] whitespace-pre-wrap font-sans-ui max-h-36 overflow-y-auto">
+                    {DEFAULT_XIANXIA_MASTER_RULES}
+                  </pre>
+                </div>
+              </div>
+            )}
+
+            {/* Collapsible Live System Instruction Preview */}
+            {showPromptPreview && (
+              <div className="p-4 rounded-md border border-[#2C5E4F]/30 bg-[#FBF9F5] dark:bg-[#0D0F0E] space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-[#2C5E4F] dark:text-[#6EE7B7]">
+                    System Instruction thực tế sẽ gửi AI khi dịch &ldquo;{novel.title}&rdquo;
+                  </span>
+                  <span className="text-[11px] text-[#666058] dark:text-[#9D978E] tabular-nums">
+                    {livePromptPreview.systemInstruction.length.toLocaleString('vi-VN')} ký tự
+                  </span>
+                </div>
+                <pre className="text-[11px] leading-relaxed text-[#57524C] dark:text-[#A8A29B] whitespace-pre-wrap font-sans-ui max-h-60 overflow-y-auto">
+                  {livePromptPreview.systemInstruction}
+                </pre>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Complete Xuan-Paper & Celadon Jade Batch Progress Bar */}
+      {batchProgress &&
+        (() => {
+          const formatDuration = (ms: number) => {
+            const totalSec = Math.max(0, Math.floor(ms / 1000));
+            const mins = Math.floor(totalSec / 60);
+            const secs = totalSec % 60;
+            return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+          };
+
+          const activeSubProgress =
+            batchProgress.phase === 'cleaning'
+              ? 0.92
+              : batchProgress.phase === 'translating'
+              ? Math.max(
+                  0.08,
+                  (batchProgress.currentChunk - 0.35) / Math.max(1, batchProgress.totalChunks)
+                )
+              : 0;
+
+          const pct =
+            batchProgress.phase === 'completed'
+              ? 100
+              : Math.min(
+                  99,
+                  Math.round(
+                    ((batchProgress.done + batchProgress.failed + activeSubProgress) /
+                      Math.max(1, batchProgress.total)) *
+                      100
+                  )
+                );
+
+          const avgMsPerChapter = batchProgress.done > 0 ? elapsedMs / batchProgress.done : 0;
+          const remainingChapters = Math.max(
+            0,
+            batchProgress.total - batchProgress.done - batchProgress.failed
+          );
+          const etaMs =
+            isBatchRunning && batchProgress.done > 0
+              ? Math.round(avgMsPerChapter * remainingChapters)
+              : null;
+
+          const isError = batchProgress.phase === 'error';
+          const isPaused = batchProgress.phase === 'paused';
+          const isDone = batchProgress.phase === 'completed';
+
+          return (
+            <section
+              aria-live="polite"
+              className="p-5 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8] dark:bg-[#141715] space-y-4"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="space-y-1 min-w-0 flex-1">
+                  <div className="flex items-center gap-2.5">
+                    {isBatchRunning ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#2C5E4F] dark:text-[#6EE7B7] shrink-0" />
+                    ) : isDone ? (
+                      <CheckCircle2 className="w-4 h-4 text-[#2C5E4F] dark:text-[#6EE7B7] shrink-0" />
+                    ) : isError ? (
+                      <AlertTriangle className="w-4 h-4 text-[#9A3412] dark:text-[#FCA5A5] shrink-0" />
+                    ) : (
+                      <PauseCircle className="w-4 h-4 text-[#78716C] dark:text-[#A8A29B] shrink-0" />
+                    )}
+
+                    <h2 className="font-display text-xl font-semibold text-[#1C1917] dark:text-[#EAE6DF] truncate">
+                      {batchProgress.phase === 'translating' &&
+                        `Đang chuyển ngữ chương ${batchProgress.currentChapterIndex + 1}/${batchProgress.total}: ${batchProgress.currentChapterTitle}`}
+                      {batchProgress.phase === 'cleaning' &&
+                        `${batchProgress.statusDetail || 'Đang làm sạch'}: ${batchProgress.currentChapterTitle}`}
+                      {isDone &&
+                        `Hoàn tất dịch hàng loạt ${batchProgress.done}/${batchProgress.total} chương`}
+                      {isPaused &&
+                        `Đã tạm dừng · Hoàn thành ${batchProgress.done}/${batchProgress.total} chương`}
+                      {isError && `Dừng do lỗi tại "${batchProgress.currentChapterTitle}"`}
+                    </h2>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-[#666058] dark:text-[#9D978E] tabular-nums pl-6">
+                    <span>
+                      Tiến độ:{' '}
+                      <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                        {batchProgress.done}/{batchProgress.total} chương
+                      </strong>
+                    </span>
+                    {isBatchRunning && batchProgress.totalChunks > 1 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          Phân đoạn {batchProgress.currentChunk}/{batchProgress.totalChunks}
+                        </span>
+                      </>
+                    )}
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      AI: <span className="font-mono-code">{batchProgress.providerLabel}</span>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="w-3 h-3" />
+                      <span>Đã chạy {formatDuration(elapsedMs)}</span>
+                    </span>
+                    {etaMs !== null && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>Ước tính còn ~{formatDuration(etaMs)}</span>
+                      </>
+                    )}
+                    {batchProgress.failed > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-[#9A3412] dark:text-[#FCA5A5] font-medium">
+                          {batchProgress.failed} lỗi
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-3 shrink-0">
+                  <span
+                    className={`font-display text-3xl font-semibold tabular-nums leading-none ${
+                      isError
+                        ? 'text-[#9A3412] dark:text-[#FCA5A5]'
+                        : isPaused
+                        ? 'text-[#57524C] dark:text-[#A8A29B]'
+                        : 'text-[#2C5E4F] dark:text-[#6EE7B7]'
+                    }`}
+                  >
+                    {pct}%
+                  </span>
+
+                  {isBatchRunning ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        cancelRef.current = true;
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md bg-[#9A3412] text-[#FBF9F5] hover:bg-[#7C2D12] transition-colors cursor-pointer"
+                    >
+                      <Square className="w-3 h-3 fill-current" />
+                      <span>Dừng dịch</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setBatchProgress(null)}
+                      aria-label="Đóng bảng tiến trình"
+                      className="p-1.5 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#666058] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div
+                  role="progressbar"
+                  aria-valuenow={pct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  className="w-full h-2.5 rounded-full bg-[#E3DDD1] dark:bg-[#232725] overflow-hidden"
+                >
+                  <div
+                    style={{ width: `${pct}%` }}
+                    className={`h-full rounded-full transition-[width] duration-300 ease-out ${
+                      isError
+                        ? 'bg-[#9A3412] dark:bg-[#E07A5F]'
+                        : isPaused
+                        ? 'bg-[#78716C] dark:bg-[#9D978E]'
+                        : 'bg-[#2C5E4F] dark:bg-[#5B9A84]'
+                    }`}
+                  />
+                </div>
+
+                {batchProgress.steps.length > 1 && batchProgress.steps.length <= 48 && (
+                  <div className="flex items-center gap-1 pt-0.5">
+                    {batchProgress.steps.map((step, sIdx) => {
+                      const colorClass =
+                        step.status === 'done'
+                          ? 'bg-[#2C5E4F] dark:bg-[#5B9A84]'
+                          : step.status === 'running' || step.status === 'cleaning'
+                          ? 'bg-[#2C5E4F]/55 dark:bg-[#6EE7B7]/70'
+                          : step.status === 'error'
+                          ? 'bg-[#9A3412] dark:bg-[#E07A5F]'
+                          : 'bg-[#DDD6C8] dark:bg-[#2B302E]';
+                      const statusLabel =
+                        step.status === 'done'
+                          ? 'Đã xong'
+                          : step.status === 'running'
+                          ? 'Đang dịch'
+                          : step.status === 'cleaning'
+                          ? 'Đang làm sạch'
+                          : step.status === 'error'
+                          ? `Lỗi: ${step.error || ''}`
+                          : step.status === 'cancelled'
+                          ? 'Đã hủy'
+                          : 'Chờ dịch';
+                      return (
+                        <div
+                          key={step.id}
+                          title={`${sIdx + 1}. ${step.title} — ${statusLabel}`}
+                          className={`flex-1 h-1.5 rounded-xs transition-colors ${colorClass}`}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </section>
+          );
+        })()}
+
+      {notice && !batchProgress && (
+        <div className="px-4 py-2.5 text-xs rounded-md border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-[#2C5E4F] dark:text-[#6EE7B7]">
+          {notice}
+        </div>
+      )}
+      {errorMsg && (
+        <div className="px-4 py-2.5 text-xs rounded-md border border-[#9A3412]/30 bg-[#9A3412]/5 text-[#9A3412] dark:text-[#FCA5A5]">
+          {errorMsg}
+        </div>
+      )}
+
+      {!isBatchRunning &&
+        checkpoint &&
+        checkpoint.novelId === novel.id &&
+        (checkpoint.pendingChapterIds.length > 0 || checkpoint.failedChapterIds.length > 0) && (
+          <div className="p-4 rounded-md border border-[#2C5E4F]/35 dark:border-[#5B9A84]/40 bg-[#F5F1E8] dark:bg-[#141715] flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="space-y-0.5">
+              <div className="font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                Phát hiện phiên dịch hàng loạt chưa hoàn tất cho &ldquo;{novel.title}&rdquo;
+              </div>
+              <div className="text-[#666058] dark:text-[#9D978E] tabular-nums">
+                Đã xong {checkpoint.completedChapterIds.length}/{checkpoint.totalCount} chương ·{' '}
+                {checkpoint.pendingChapterIds.length} chương chờ dịch ·{' '}
+                {checkpoint.failedChapterIds.length} chương lỗi
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {checkpoint.pendingChapterIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleStartBatchTranslation(checkpoint.pendingChapterIds)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#5B9A84] dark:text-[#0D0F0E] font-medium whitespace-nowrap cursor-pointer"
+                >
+                  <Play className="w-3 h-3 fill-current" />
+                  <span>Dịch tiếp {checkpoint.pendingChapterIds.length} chương còn lại</span>
+                </button>
+              )}
+              {checkpoint.failedChapterIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleStartBatchTranslation(checkpoint.failedChapterIds)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[#9A3412] text-[#FBF9F5] dark:bg-[#E07A5F] dark:text-[#0D0F0E] font-medium whitespace-nowrap cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Thử lại {checkpoint.failedChapterIds.length} chương lỗi</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => saveCheckpoint(null)}
+                className="px-3 py-1.5 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#666058] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
+              >
+                Xóa tiến trình
+              </button>
+            </div>
+          </div>
+        )}
+
+      {/* Chapter Queue Table & Live Output Preview */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <section className="lg:col-span-7 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#111412] overflow-hidden">
+          {/* Header Row 1: Quick Selection & Batch Translate CTA */}
+          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8] dark:bg-[#161A18]">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <button
+                type="button"
+                disabled={isBatchRunning}
+                onClick={selectUntranslated}
+                className="px-2.5 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer"
+              >
+                Chưa dịch
+              </button>
+              <button
+                type="button"
+                disabled={isBatchRunning}
+                onClick={selectWithLeftover}
+                className="px-2.5 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#9A3412] dark:text-[#E07A5F] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer"
+              >
+                Còn Hán tự sót
+              </button>
+              <button
+                type="button"
+                disabled={isBatchRunning}
+                onClick={selectAllWithRaw}
+                className="px-2.5 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer"
+              >
+                Chọn tất cả
+              </button>
+              <button
+                type="button"
+                disabled={isBatchRunning}
+                onClick={invertVisibleSelection}
+                className="px-2.5 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer"
+              >
+                Đảo chọn
+              </button>
+              <button
+                type="button"
+                disabled={isBatchRunning || selectedChapterIds.size === 0}
+                onClick={() => setSelectedChapterIds(new Set())}
+                className="px-2.5 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#666058] dark:text-[#9D978E] disabled:opacity-45 cursor-pointer"
+              >
+                Bỏ chọn
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={isBatchRunning || selectedChapterIds.size === 0}
+              onClick={() => void handleStartBatchTranslation()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] disabled:opacity-45 dark:bg-[#5B9A84] dark:text-[#0D0F0E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span className="tabular-nums">
+                Dịch Hàng Loạt ({selectedChapterIds.size} chương)
+              </span>
+            </button>
+          </div>
+
+          {/* Header Row 2: Sorting, Status Filtering & Search */}
+          <div className="px-5 py-3 border-b border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#121513] space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+              <div className="sm:col-span-5 flex items-center gap-1.5">
+                <select
+                  aria-label="Sắp xếp danh sách chương"
+                  disabled={isBatchRunning}
+                  value={sortMode}
+                  onChange={(e) => setSortMode(e.target.value as ChapterSortMode)}
+                  className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#F5F1E8]/60 dark:bg-[#171B19] text-[#1C1917] dark:text-[#EAE6DF]"
+                >
+                  {CHAPTER_SORT_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      Sắp xếp: {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={isBatchRunning}
+                  onClick={handleToggleSortDirection}
+                  title="Đảo chiều sắp xếp"
+                  aria-label="Đảo chiều sắp xếp"
+                  className="p-1.5 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#F5F1E8]/60 dark:bg-[#171B19] text-[#57524C] dark:text-[#A8A29B] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] disabled:opacity-45 cursor-pointer shrink-0"
+                >
+                  <ArrowUpDown className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="sm:col-span-3">
+                <select
+                  aria-label="Lọc trạng thái chương"
+                  value={filterStatus}
+                  onChange={(e) => setFilterStatus(e.target.value as ChapterFilterStatus)}
+                  className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#F5F1E8]/60 dark:bg-[#171B19] text-[#1C1917] dark:text-[#EAE6DF]"
+                >
+                  {CHAPTER_FILTER_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      Lọc: {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-4 relative">
+                <Search className="w-3.5 h-3.5 text-[#78716C] dark:text-[#8C867E] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={queueSearch}
+                  onChange={(e) => setQueueSearch(e.target.value)}
+                  placeholder="Tìm số hoặc tên chương..."
+                  className="w-full pl-8 pr-7 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#F5F1E8]/60 dark:bg-[#171B19] text-[#1C1917] dark:text-[#EAE6DF]"
+                />
+                {queueSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setQueueSearch('')}
+                    aria-label="Xóa tìm kiếm"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[#78716C] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Header Row 3: Fast Range Expression Selector */}
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <div className="relative flex-1 min-w-[210px]">
+                <Hash className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#6EE7B7] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  disabled={isBatchRunning}
+                  value={rangeInput}
+                  onChange={(e) => setRangeInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      applyRangeSelection('replace');
+                    }
+                  }}
+                  placeholder="Chọn nhanh khoảng chương (VD: 1-50, 68, 80-)"
+                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF] disabled:opacity-50"
+                />
+              </div>
+
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-[#57524C] dark:text-[#A8A29B] cursor-pointer select-none whitespace-nowrap">
+                <input
+                  type="checkbox"
+                  disabled={isBatchRunning}
+                  checked={rangeOnlyUntranslated}
+                  onChange={(e) => setRangeOnlyUntranslated(e.target.checked)}
+                  className="rounded accent-[#2C5E4F]"
+                />
+                <span>Chỉ chưa dịch</span>
+              </label>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={isBatchRunning || !rangeInput.trim()}
+                  onClick={() => applyRangeSelection('replace')}
+                  className="px-2.5 py-1.5 text-xs font-medium rounded-md bg-[#2C5E4F]/10 dark:bg-[#5B9A84]/20 text-[#2C5E4F] dark:text-[#6EE7B7] border border-[#2C5E4F]/30 hover:bg-[#2C5E4F]/15 disabled:opacity-45 cursor-pointer"
+                >
+                  Chọn khoảng
+                </button>
+                <button
+                  type="button"
+                  disabled={isBatchRunning || !rangeInput.trim()}
+                  onClick={() => applyRangeSelection('add')}
+                  title="Cộng thêm khoảng chương này vào danh sách đã chọn"
+                  className="px-2 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer"
+                >
+                  + Thêm
+                </button>
+                <button
+                  type="button"
+                  disabled={isBatchRunning || !rangeInput.trim()}
+                  onClick={() => applyRangeSelection('remove')}
+                  title="Loại bỏ khoảng chương này khỏi danh sách đã chọn"
+                  className="px-2 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#666058] dark:text-[#9D978E] hover:bg-[#F3EFE6] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer"
+                >
+                  - Bỏ
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#666058] dark:text-[#9D978E] tabular-nums">
+              <span>
+                Hiển thị {displayedChapters.length}/{novel.chapters.length} chương
+                {selectedChapterIds.size > 0
+                  ? ` · Đang chọn ${selectedChapterIds.size} chương (dịch theo thứ tự danh sách)`
+                  : ''}
+              </span>
+
+              {rangePreview ? (
+                rangePreview.valid ? (
+                  <span className="text-[#2C5E4F] dark:text-[#6EE7B7] font-medium">
+                    Khớp {rangePreview.matchedIds.length} chương hợp lệ (nhấn Enter để chọn)
+                  </span>
+                ) : (
+                  <span className="text-[#9A3412] dark:text-[#FCA5A5]">{rangePreview.error}</span>
+                )
+              ) : (
+                <span>Mẹo: Giữ Shift + Click ô tick để chọn liền một đoạn chương</span>
+              )}
+            </div>
+          </div>
+
+          <div className="divide-y divide-[#E3DDD1] dark:divide-[#232725] max-h-[600px] overflow-y-auto">
+            {displayedChapters.length === 0 ? (
+              <div className="px-5 py-12 text-center text-xs text-[#666058] dark:text-[#9D978E] space-y-2">
+                <p>Không tìm thấy chương nào khớp với bộ lọc hiện tại.</p>
+                {(filterStatus !== 'all' || queueSearch.trim()) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilterStatus('all');
+                      setQueueSearch('');
+                    }}
+                    className="text-[#2C5E4F] dark:text-[#6EE7B7] hover:underline cursor-pointer"
+                  >
+                    Đặt lại bộ lọc &amp; tìm kiếm
+                  </button>
+                )}
+              </div>
+            ) : (
+              displayedChapters.map((ch, idx) => {
+                const hasRaw = ch.rawText.trim().length > 0;
+                const metric = chapterMetrics.get(ch.id);
+                const isRunning = isBatchRunning && batchProgress?.currentChapterId === ch.id;
+                const err = chapterErrors[ch.id];
+                const effectiveNum = resolveEffectiveChapterNumber(ch, idx);
+
+                return (
+                  <div
+                    key={ch.id}
+                    className={`flex items-center justify-between gap-3 px-5 py-3 text-sm ${
+                      isRunning ? 'bg-[#2C5E4F]/5 dark:bg-[#5B9A84]/10' : ''
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <input
+                        type="checkbox"
+                        disabled={!hasRaw || isBatchRunning}
+                        checked={selectedChapterIds.has(ch.id)}
+                        onMouseDown={(e) => {
+                          shiftHeldRef.current = e.shiftKey;
+                        }}
+                        onChange={() => {
+                          const useShift = shiftHeldRef.current;
+                          shiftHeldRef.current = false;
+                          handleToggleChapterClick(ch.id, useShift);
+                        }}
+                        className="rounded accent-[#2C5E4F] cursor-pointer"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="font-medium text-[#1C1917] dark:text-[#EAE6DF] truncate">
+                          {ch.title}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-[#666058] dark:text-[#9D978E] tabular-nums">
+                          <span>Chương {effectiveNum}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {hasRaw
+                              ? `${ch.rawText.length.toLocaleString('vi-VN')} ký tự Raw`
+                              : 'Thiếu bản Raw'}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          {isRunning ? (
+                            <span className="text-[#2C5E4F] dark:text-[#6EE7B7] font-medium">
+                              {batchProgress?.phase === 'cleaning'
+                                ? batchProgress.statusDetail || 'Đang làm sạch văn bản...'
+                                : batchProgress && batchProgress.totalChunks > 1
+                                ? `Đang dịch đoạn ${batchProgress.currentChunk}/${batchProgress.totalChunks}...`
+                                : 'Đang dịch...'}
+                            </span>
+                          ) : err ? (
+                            <span className="text-[#9A3412] dark:text-[#FCA5A5] truncate max-w-[220px]">
+                              Lỗi: {err}
+                            </span>
+                          ) : !metric?.hasTrans ? (
+                            <span>Chưa dịch</span>
+                          ) : metric.leftoverCount > 0 ? (
+                            <span className="text-[#9A3412] dark:text-[#E07A5F]">
+                              Đã dịch · Còn {metric.leftoverCount} Hán tự sót
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[#2C5E4F] dark:text-[#6EE7B7]">
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>Thuần Việt (0 sót)</span>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => onOpenChapter(novel.id, ch.id, 'auditor')}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:text-[#9A3412] cursor-pointer"
+                      >
+                        <SearchCheck className="w-3 h-3" />
+                        <span>Rà soát</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenChapter(novel.id, ch.id, 'reader')}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#2C5E4F] dark:text-[#5B9A84] cursor-pointer"
+                      >
+                        <BookOpen className="w-3 h-3" />
+                        <span>Đọc</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </section>
+
+        {/* Right Pane: Live Translation Preview / Compare */}
+        <section className="lg:col-span-5 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#111412] overflow-hidden">
+          <div className="px-5 py-3 border-b border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8] dark:bg-[#161A18] flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF] truncate">
+                {lastPreview
+                  ? `Bản dịch vừa hoàn tất: ${lastPreview.title}`
+                  : 'Xem trước bản dịch vừa tạo'}
+              </h2>
+              {lastPreview && (
+                <div className="text-[11px] text-[#666058] dark:text-[#9D978E] tabular-nums">
+                  {lastPreview.leftoverCount > 0
+                    ? `Còn ${lastPreview.leftoverCount} Hán tự sót`
+                    : 'Thuần Việt (0 Hán tự sót)'}
+                </div>
+              )}
+            </div>
+
+            {lastPreview && (
+              <div className="inline-flex items-center p-0.5 rounded bg-[#EAE4D7] dark:bg-[#1F2421]">
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode('translated')}
+                  className={`px-2 py-0.5 text-[11px] font-medium rounded cursor-pointer ${
+                    previewMode === 'translated'
+                      ? 'bg-[#FBF9F5] dark:bg-[#2A302C] text-[#1C1917] dark:text-[#EAE6DF]'
+                      : 'text-[#666058] dark:text-[#9D978E]'
+                  }`}
+                >
+                  Bản dịch
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode('compare')}
+                  className={`px-2 py-0.5 text-[11px] font-medium rounded cursor-pointer ${
+                    previewMode === 'compare'
+                      ? 'bg-[#FBF9F5] dark:bg-[#2A302C] text-[#1C1917] dark:text-[#EAE6DF]'
+                      : 'text-[#666058] dark:text-[#9D978E]'
+                  }`}
+                >
+                  Đối chiếu Gốc
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="p-6 max-h-[560px] overflow-y-auto">
+            {lastPreview ? (
+              previewMode === 'translated' ? (
+                <div className="font-display text-[18px] leading-[1.85] text-[#26221F] dark:text-[#DDD8CE] whitespace-pre-wrap">
+                  {lastPreview.translatedText}
+                </div>
+              ) : (
+                <div className="space-y-4 text-xs">
+                  <div className="space-y-1">
+                    <div className="font-semibold text-[#666058] dark:text-[#9D978E]">
+                      Bản gốc tiếng Trung (Raw)
+                    </div>
+                    <div className="p-3 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/50 dark:bg-[#141715] leading-relaxed text-[#57524C] dark:text-[#A8A29B] whitespace-pre-wrap max-h-52 overflow-y-auto">
+                      {lastPreview.rawText}
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="font-semibold text-[#2C5E4F] dark:text-[#6EE7B7]">
+                      Bản dịch tiếng Việt
+                    </div>
+                    <div className="font-display text-[17px] leading-[1.8] text-[#1C1917] dark:text-[#EAE6DF] whitespace-pre-wrap">
+                      {lastPreview.translatedText}
+                    </div>
+                  </div>
+                </div>
+              )
+            ) : (
+              <div className="py-16 text-center text-xs text-[#666058] dark:text-[#9D978E] space-y-2">
+                <Sparkles className="w-6 h-6 mx-auto opacity-45" />
+                <p>Chọn các chương cần dịch ở danh sách bên trái và nhấn Dịch Hàng Loạt.</p>
+                <p>
+                  Hệ thống sẽ áp dụng đúng văn phong, bảng xưng hô và truyện mẫu đã cài riêng cho{' '}
+                  <strong>{novel.title}</strong>.
+                </p>
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+};
