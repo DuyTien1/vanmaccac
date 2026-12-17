@@ -156,6 +156,7 @@ export async function fetchChapterRawNovels(): Promise<{
   // paginate lightweight metadata columns directly from `public.chapter_raw`
   const pageSize = 1000;
   let from = 0;
+  let totalCount: number | undefined;
 
   interface Acc {
     chapterCount: number;
@@ -169,11 +170,15 @@ export async function fetchChapterRawNovels(): Promise<{
   }
 
   const grouped = new Map<string, Acc>();
+  let seenRows = 0;
 
   while (true) {
-    const { data, error } = await client
+    const { data, error, count } = await client
       .from('chapter_raw')
-      .select('novel_slug, chapter_index, title_zh, word_count, source_url, updated_at, created_at')
+      .select(
+        'novel_slug, chapter_index, title_zh, word_count, source_url, updated_at, created_at',
+        from === 0 ? { count: 'exact' } : undefined
+      )
       .order('id', { ascending: true })
       .range(from, from + pageSize - 1);
 
@@ -181,7 +186,13 @@ export async function fetchChapterRawNovels(): Promise<{
       throw new Error(formatChapterRawError('Không thể đọc bảng chapter_raw', error));
     }
 
+    if (typeof count === 'number' && Number.isFinite(count)) {
+      totalCount = count;
+    }
+
     const rows = (data || []) as ChapterRawMetaRow[];
+    if (rows.length === 0) break;
+
     for (const row of rows) {
       const slug = row.novel_slug?.trim();
       if (!slug) continue;
@@ -222,8 +233,9 @@ export async function fetchChapterRawNovels(): Promise<{
       }
     }
 
-    if (rows.length < pageSize) break;
-    from += pageSize;
+    seenRows += rows.length;
+    if (typeof totalCount === 'number' && seenRows >= totalCount) break;
+    from += rows.length;
   }
 
   const novels: ChapterRawNovelSummary[] = Array.from(grouped.entries())
@@ -253,17 +265,22 @@ export async function fetchChapterRawChapters(
   options?: {
     fromChapter?: number;
     toChapter?: number;
+    onProgress?: (progress: { loaded: number; total?: number }) => void;
   }
 ): Promise<ChapterRawItem[]> {
   const client = getSupabaseOrThrow();
-  const pageSize = 500;
+  const pageSize = 200;
   let from = 0;
+  let totalCount: number | undefined;
   const results: ChapterRawItem[] = [];
 
   while (true) {
     let query = client
       .from('chapter_raw')
-      .select('id, novel_slug, chapter_index, title_zh, content_zh, source_url, word_count, updated_at')
+      .select(
+        'id, novel_slug, chapter_index, title_zh, content_zh, source_url, word_count, updated_at',
+        from === 0 ? { count: 'exact' } : undefined
+      )
       .eq('novel_slug', novelSlug)
       .order('chapter_index', { ascending: true })
       .order('id', { ascending: true })
@@ -276,12 +293,18 @@ export async function fetchChapterRawChapters(
       query = query.lte('chapter_index', options.toChapter);
     }
 
-    const { data, error } = await query;
+    const { data, error, count } = await query;
     if (error) {
       throw new Error(formatChapterRawError('Không thể tải chương từ chapter_raw', error));
     }
 
+    if (typeof count === 'number' && Number.isFinite(count)) {
+      totalCount = count;
+    }
+
     const batch = (data || []) as ChapterRawFullRow[];
+    if (batch.length === 0) break;
+
     for (const row of batch) {
       results.push({
         id: Number(row.id),
@@ -295,8 +318,12 @@ export async function fetchChapterRawChapters(
       });
     }
 
-    if (batch.length < pageSize) break;
-    from += pageSize;
+    options?.onProgress?.({ loaded: results.length, total: totalCount });
+
+    if (typeof totalCount === 'number' && results.length >= totalCount) {
+      break;
+    }
+    from += batch.length;
   }
 
   return results;

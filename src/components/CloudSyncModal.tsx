@@ -1,13 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
+  AlertTriangle,
+  CheckCircle2,
   Cloud,
   CloudDownload,
   CloudUpload,
-  KeyRound,
+  Database,
   Loader2,
-  LogOut,
-  Mail,
   RefreshCw,
   X,
 } from 'lucide-react';
@@ -16,13 +16,11 @@ import type { GlossaryEntry, Novel } from '../types/xianxia';
 import {
   applyCloudWorkspaceToLocal,
   type CloudWorkspaceSnapshot,
-  fetchCloudWorkspace,
-  pushEntireWorkspaceToCloud,
-  sendMagicLinkEmail,
-  signInWithEmailPassword,
-  signInWithGoogleOAuth,
-  signOutSupabase,
-  signUpWithEmailPassword,
+  DEFAULT_WORKSPACE_USER_ID,
+  fetchWorkspaceUnified,
+  getServerSyncCapabilities,
+  pushWorkspaceUnified,
+  type WorkspacePushProgress,
 } from '../services/supabaseSync';
 
 interface CloudSyncModalProps {
@@ -41,7 +39,39 @@ interface CloudSyncModalProps {
   }) => void;
 }
 
-type AuthMode = 'signin' | 'signup' | 'magic';
+const SAMPLE_NOVEL_IDS = new Set(['novel-thanh-van', 'novel-bach-lien']);
+
+type ChannelMode = 'checking' | 'postgres' | 'service_role' | 'anon' | 'unconfigured';
+
+function describeChannel(mode: ChannelMode): { label: string; detail: string } {
+  switch (mode) {
+    case 'postgres':
+      return {
+        label: 'PostgreSQL Connection String (Máy chủ)',
+        detail: 'Kết nối trực tiếp DATABASE_URL không cần đăng nhập Supabase',
+      };
+    case 'service_role':
+      return {
+        label: 'Supabase Service Role (Máy chủ)',
+        detail: 'Đồng bộ qua máy chủ không cần đăng nhập Supabase',
+      };
+    case 'anon':
+      return {
+        label: 'Supabase Workspace (Không đăng nhập)',
+        detail: 'Kết nối trực tiếp qua VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY',
+      };
+    case 'checking':
+      return {
+        label: 'Đang kiểm tra kết nối...',
+        detail: 'Đang kiểm tra cấu hình máy chủ và Supabase',
+      };
+    default:
+      return {
+        label: 'Chưa cấu hình Database',
+        detail: 'Cần VITE_SUPABASE_URL + VITE_SUPABASE_ANON_KEY hoặc DATABASE_URL',
+      };
+  }
+}
 
 export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   isOpen,
@@ -54,108 +84,39 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   isDark,
   onApplyWorkspace,
 }) => {
-  const [authMode, setAuthMode] = useState<AuthMode>('signin');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [authBusy, setAuthBusy] = useState(false);
-
+  const [channelMode, setChannelMode] = useState<ChannelMode>('checking');
   const [cloudSnapshot, setCloudSnapshot] = useState<CloudWorkspaceSnapshot | null>(null);
   const [loadingCloud, setLoadingCloud] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
+  const [pushProgress, setPushProgress] = useState<WorkspacePushProgress | null>(null);
   const [pullMode, setPullMode] = useState<'merge' | 'overwrite'>('merge');
 
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const refreshCloudStats = async (targetUser: User) => {
-    setLoadingCloud(true);
-    setErrorMsg(null);
-    try {
-      const snap = await fetchCloudWorkspace(targetUser.id);
-      setCloudSnapshot(snap);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Không tải được dữ liệu từ Supabase.');
-    } finally {
-      setLoadingCloud(false);
-    }
-  };
+  const autoPushedThisOpenRef = useRef(false);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    setNotice(null);
-    setErrorMsg(null);
-    if (user && isSupabaseConfigured) {
-      void refreshCloudStats(user);
-    } else {
-      setCloudSnapshot(null);
-    }
-  }, [isOpen, user?.id]);
+  const activeUserId = user?.id || DEFAULT_WORKSPACE_USER_ID;
 
-  if (!isOpen) return null;
-
-  const localChapterCount = novels.reduce((sum, n) => sum + n.chapters.length, 0);
-
-  const handleAuthSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!email.trim()) {
-      setErrorMsg('Vui lòng nhập địa chỉ email.');
-      return;
-    }
-    setAuthBusy(true);
-    setErrorMsg(null);
-    setNotice(null);
-    try {
-      if (authMode === 'magic') {
-        await sendMagicLinkEmail(email);
-        setNotice(`Đã gửi liên kết đăng nhập tới ${email.trim()}. Hãy kiểm tra hộp thư.`);
-      } else if (authMode === 'signup') {
-        if (password.length < 6) {
-          throw new Error('Mật khẩu cần tối thiểu 6 ký tự.');
-        }
-        const res = await signUpWithEmailPassword(email, password);
-        if (res.needsEmailConfirmation) {
-          setNotice(
-            `Đã tạo tài khoản. Vui lòng kiểm tra email ${email.trim()} để xác nhận trước khi đăng nhập.`
-          );
-        } else {
-          setNotice('Đăng ký và đăng nhập thành công.');
-        }
-      } else {
-        if (!password) {
-          throw new Error('Vui lòng nhập mật khẩu.');
-        }
-        await signInWithEmailPassword(email, password);
-        setNotice('Đăng nhập Supabase thành công.');
-      }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Đăng nhập thất bại.');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleGoogleLogin = async () => {
-    setAuthBusy(true);
-    setErrorMsg(null);
-    try {
-      await signInWithGoogleOAuth();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Không thể mở đăng nhập Google.');
-      setAuthBusy(false);
-    }
-  };
-
-  const handlePushToCloud = async () => {
-    if (!user) return;
+  const runPushToCloud = async (isAutomatic = false) => {
     setSyncBusy(true);
     setErrorMsg(null);
-    setNotice(null);
+    if (!isAutomatic) setNotice(null);
+    setPushProgress({
+      novelIndex: 0,
+      totalNovels: novels.length,
+      currentNovelTitle: novels[0]?.title || 'Chuẩn bị dữ liệu',
+      stage: 'novel',
+      done: 0,
+      total: Math.max(1, novels.length),
+    });
+
     try {
-      const res = await pushEntireWorkspaceToCloud(user.id, {
-        novels,
-        glossary,
-        isDark,
-      });
+      const res = await pushWorkspaceUnified(
+        activeUserId,
+        { novels, glossary, isDark },
+        (progress) => setPushProgress(progress)
+      );
       const syncedAt = Date.now();
       onApplyWorkspace({
         novels: novels.map((n) => ({
@@ -166,60 +127,119 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
         glossary,
         isDark,
       });
+
+      const refreshed = await fetchWorkspaceUnified(activeUserId).catch(() => null);
+      if (refreshed) {
+        setCloudSnapshot(refreshed.snapshot);
+        setChannelMode(refreshed.channelMode);
+      }
+
       setNotice(
-        `Đã đồng bộ lên Supabase: ${res.novelsUploaded} truyện, ${res.chaptersUploaded} chương và ${res.glossaryUploaded} thuật ngữ.`
+        `${isAutomatic ? 'Đã tự động đồng bộ' : 'Đã đồng bộ'} toàn bộ lên Database: ${res.novelsUploaded} truyện, ${res.chaptersUploaded} chương và ${res.glossaryUploaded} thuật ngữ.`
       );
-      await refreshCloudStats(user);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Đồng bộ lên Supabase thất bại.');
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Đồng bộ lên Database thất bại.'
+      );
     } finally {
       setSyncBusy(false);
+      setPushProgress(null);
     }
   };
 
+  const refreshCloudStats = async (allowAutoPush = false) => {
+    setLoadingCloud(true);
+    setErrorMsg(null);
+    try {
+      const caps = await getServerSyncCapabilities();
+      if (!caps.serverSyncAvailable && !isSupabaseConfigured) {
+        setChannelMode('unconfigured');
+        setCloudSnapshot(null);
+        return;
+      }
+
+      const { snapshot, channelMode: resolvedMode } = await fetchWorkspaceUnified(activeUserId);
+      setChannelMode(resolvedMode);
+      setCloudSnapshot(snapshot);
+
+      const hasUserModifications = novels.some(
+        (n) =>
+          n.syncStatus === 'dirty' ||
+          (n.syncStatus === 'local_only' && !SAMPLE_NOVEL_IDS.has(n.id))
+      );
+      const shouldAutoPush =
+        allowAutoPush &&
+        !autoPushedThisOpenRef.current &&
+        novels.length > 0 &&
+        (snapshot.novels.length === 0 || hasUserModifications);
+
+      if (shouldAutoPush) {
+        autoPushedThisOpenRef.current = true;
+        setLoadingCloud(false);
+        await runPushToCloud(true);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Không kết nối được với Database.';
+      setErrorMsg(msg);
+      setChannelMode(isSupabaseConfigured ? 'anon' : 'checking');
+    } finally {
+      setLoadingCloud(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen) {
+      autoPushedThisOpenRef.current = false;
+      return;
+    }
+    setNotice(null);
+    setErrorMsg(null);
+    setPushProgress(null);
+    setChannelMode('checking');
+    void refreshCloudStats(true);
+  }, [isOpen]);
+
+  if (!isOpen) return null;
+
+  const localChapterCount = novels.reduce((sum, n) => sum + n.chapters.length, 0);
+  const channelMeta = describeChannel(channelMode);
+
   const handlePullFromCloud = async () => {
-    if (!user) return;
     setSyncBusy(true);
     setErrorMsg(null);
     setNotice(null);
     try {
-      const snap = cloudSnapshot || (await fetchCloudWorkspace(user.id));
-      const applied = applyCloudWorkspaceToLocal(snap, pullMode, {
+      const { snapshot, channelMode: resolvedMode } = await fetchWorkspaceUnified(activeUserId);
+      setChannelMode(resolvedMode);
+      const applied = applyCloudWorkspaceToLocal(snapshot, pullMode, {
         novels,
         glossary,
         isDark,
       });
       onApplyWorkspace(applied);
-      setCloudSnapshot(snap);
+      setCloudSnapshot(snapshot);
       setNotice(
         pullMode === 'overwrite'
-          ? `Đã tải về và ghi đè theo Cloud (${snap.novels.length} truyện, ${snap.chapterCount} chương).`
-          : `Đã gộp dữ liệu từ Cloud (${snap.novels.length} truyện, ${snap.glossary.length} thuật ngữ) vào máy.`
+          ? `Đã tải về và ghi đè theo Database (${snapshot.novels.length} truyện, ${snapshot.chapterCount} chương).`
+          : `Đã gộp dữ liệu từ Database (${snapshot.novels.length} truyện, ${snapshot.glossary.length} thuật ngữ) vào máy.`
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Tải dữ liệu từ Cloud thất bại.');
+      setErrorMsg(err instanceof Error ? err.message : 'Tải dữ liệu từ Database thất bại.');
     } finally {
       setSyncBusy(false);
     }
   };
 
-  const handleSignOut = async () => {
-    setSyncBusy(true);
-    setErrorMsg(null);
-    try {
-      await signOutSupabase();
-      setCloudSnapshot(null);
-      setNotice('Đã đăng xuất tài khoản Supabase. Dữ liệu cục bộ vẫn được giữ nguyên.');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Không thể đăng xuất.');
-    } finally {
-      setSyncBusy(false);
-    }
-  };
+  const isRlsOrFkHint =
+    errorMsg &&
+    (errorMsg.toLowerCase().includes('row-level security') ||
+      errorMsg.toLowerCase().includes('auth.users') ||
+      errorMsg.toLowerCase().includes('user_id_fkey') ||
+      errorMsg.toLowerCase().includes('schema.sql'));
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
-      <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-lg border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] shadow-2xl">
+      <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-[22px] border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] shadow-2xl">
         {/* Modal Header */}
         <div className="px-6 py-4 border-b border-[#E3DDD1] dark:border-[#232725] flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
@@ -229,15 +249,16 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                 Đồng Bộ Đám Mây Supabase
               </h2>
               <p className="text-xs text-[#666058] dark:text-[#9D978E]">
-                Lưu trữ PostgreSQL miễn phí, đọc &amp; dịch liền mạch giữa máy tính và điện thoại
+                Tự động lưu toàn bộ truyện, chương &amp; từ điển trực tiếp vào Database không cần đăng nhập
               </p>
             </div>
           </div>
           <button
             type="button"
+            disabled={syncBusy}
             onClick={onClose}
             aria-label="Đóng cửa sổ"
-            className="p-1.5 rounded-md text-[#666058] hover:text-[#1C1917] dark:text-[#9D978E] dark:hover:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+            className="p-1.5 rounded-md text-[#666058] hover:text-[#1C1917] dark:text-[#9D978E] dark:hover:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] disabled:opacity-40 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -245,176 +266,113 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
 
         <div className="p-6 space-y-5">
           {notice && (
-            <div className="px-4 py-2.5 text-xs rounded-md border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-[#2C5E4F] dark:text-[#6EE7B7]">
-              {notice}
-            </div>
-          )}
-          {errorMsg && (
-            <div className="px-4 py-2.5 text-xs rounded-md border border-[#9A3412]/30 bg-[#9A3412]/5 text-[#9A3412] dark:text-[#FCA5A5]">
-              {errorMsg}
+            <div className="px-4 py-2.5 text-xs rounded-md border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-[#2C5E4F] dark:text-[#6EE7B7] flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{notice}</span>
             </div>
           )}
 
-          {!isSupabaseConfigured ? (
+          {errorMsg && (
+            <div className="px-4 py-3 text-xs rounded-md border border-[#9A3412]/35 bg-[#9A3412]/5 text-[#9A3412] dark:text-[#FCA5A5] space-y-2">
+              <div className="flex items-start gap-2 font-medium">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{errorMsg}</span>
+              </div>
+              {isRlsOrFkHint && (
+                <div className="pl-6 text-[11px] text-[#57524C] dark:text-[#D5CFC6] leading-relaxed">
+                  <strong>Cách xử lý nhanh (chọn 1 trong 2):</strong>
+                  <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                    <li>
+                      Mở Supabase Dashboard → <strong>SQL Editor</strong> và chạy lại nội dung file{' '}
+                      <code className="font-mono-code">supabase/schema.sql</code> để mở chế độ đồng bộ không cần đăng nhập.
+                    </li>
+                    <li>
+                      Hoặc thêm Connection String vào biến môi trường{' '}
+                      <code className="font-mono-code">DATABASE_URL</code> trên máy chủ để ghi trực tiếp mà không phụ thuộc RLS trình duyệt.
+                    </li>
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+
+          {channelMode === 'unconfigured' ? (
             <div className="space-y-4">
               <div className="p-4 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/70 dark:bg-[#0D0F0E]/60 space-y-2">
-                <h3 className="text-sm font-semibold">Chưa kết nối biến môi trường Supabase</h3>
+                <h3 className="text-sm font-semibold">Chưa kết nối biến môi trường Database</h3>
                 <p className="text-xs text-[#57524C] dark:text-[#A8A29B] leading-relaxed">
-                  Website vẫn hoạt động bình thường ở chế độ lưu cục bộ. Để bật đồng bộ đám mây trên Vercel + Supabase miễn phí, hãy làm 3 bước:
+                  Website đang lưu cục bộ trên trình duyệt. Để lưu toàn bộ truyện lên Database mà không cần đăng nhập, hãy cấu hình:
                 </p>
                 <ol className="list-decimal pl-5 space-y-1.5 text-xs text-[#57524C] dark:text-[#A8A29B]">
                   <li>
-                    Tạo project miễn phí tại <strong>supabase.com</strong> và chạy nội dung file{' '}
-                    <code className="font-mono-code text-[#2C5E4F] dark:text-[#6EE7B7]">
-                      supabase/schema.sql
-                    </code>{' '}
-                    trong SQL Editor.
+                    Thêm <code className="font-mono-code">VITE_SUPABASE_URL</code> và{' '}
+                    <code className="font-mono-code">VITE_SUPABASE_ANON_KEY</code> (và chạy{' '}
+                    <code className="font-mono-code">supabase/schema.sql</code> trong SQL Editor).
                   </li>
                   <li>
-                    Vào <strong>Project Settings → API</strong> để lấy{' '}
-                    <code className="font-mono-code">Project URL</code> và{' '}
-                    <code className="font-mono-code">anon public key</code>.
-                  </li>
-                  <li>
-                    Thêm 2 biến môi trường{' '}
-                    <code className="font-mono-code">VITE_SUPABASE_URL</code> và{' '}
-                    <code className="font-mono-code">VITE_SUPABASE_ANON_KEY</code> vào Vercel
-                    Environment Variables (hoặc file <code className="font-mono-code">.env</code> khi chạy local) rồi deploy lại.
+                    Hoặc thêm thẳng PostgreSQL Connection String vào biến{' '}
+                    <code className="font-mono-code">DATABASE_URL</code> trên máy chủ.
                   </li>
                 </ol>
               </div>
             </div>
-          ) : !user ? (
-            <div className="space-y-5">
-              {/* Auth Mode Tabs */}
-              <div className="inline-flex items-center p-1 rounded-md bg-[#EFEAE0] dark:bg-[#1C201E]">
-                {(
-                  [
-                    { id: 'signin', label: 'Đăng nhập' },
-                    { id: 'signup', label: 'Tạo tài khoản' },
-                    { id: 'magic', label: 'Magic Link' },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => {
-                      setAuthMode(tab.id);
-                      setErrorMsg(null);
-                      setNotice(null);
-                    }}
-                    className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-                      authMode === tab.id
-                        ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF]'
-                        : 'text-[#666058] dark:text-[#9D978E]'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-
-              <form onSubmit={handleAuthSubmit} className="space-y-3.5">
-                <div className="space-y-1">
-                  <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B]">
-                    Email
-                  </label>
-                  <div className="relative">
-                    <Mail className="w-3.5 h-3.5 text-[#78716C] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      className="w-full pl-9 pr-3 py-2 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E]"
-                    />
-                  </div>
-                </div>
-
-                {authMode !== 'magic' && (
-                  <div className="space-y-1">
-                    <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B]">
-                      Mật khẩu
-                    </label>
-                    <div className="relative">
-                      <KeyRound className="w-3.5 h-3.5 text-[#78716C] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        type="password"
-                        required
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Tối thiểu 6 ký tự"
-                        className="w-full pl-9 pr-3 py-2 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E]"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center gap-3 pt-1">
-                  <button
-                    type="submit"
-                    disabled={authBusy}
-                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] disabled:opacity-50 dark:bg-[#5B9A84] dark:text-[#0D0F0E] cursor-pointer"
-                  >
-                    {authBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    <span>
-                      {authMode === 'signin'
-                        ? 'Đăng nhập bằng Email'
-                        : authMode === 'signup'
-                        ? 'Đăng ký tài khoản mới'
-                        : 'Gửi liên kết đăng nhập'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={authBusy}
-                    onClick={handleGoogleLogin}
-                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
-                  >
-                    <span>Tiếp tục với Google</span>
-                  </button>
-                </div>
-              </form>
-
-              <p className="text-[11px] text-[#666058] dark:text-[#9D978E]">
-                API Key Gemini &amp; XingchiAPI vẫn lưu riêng tại trình duyệt hoặc biến môi trường máy chủ Vercel, không tự động đẩy lên database.
-              </p>
-            </div>
           ) : (
             <div className="space-y-5">
-              {/* Signed-in Account Summary */}
+              {/* Connection Status Summary */}
               <div className="p-4 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/70 dark:bg-[#0D0F0E]/60 flex flex-wrap items-center justify-between gap-3">
                 <div className="space-y-0.5">
-                  <div className="text-xs text-[#2C5E4F] dark:text-[#6EE7B7] font-medium">
-                    Đã kết nối Supabase
+                  <div className="inline-flex items-center gap-1.5 text-xs text-[#2C5E4F] dark:text-[#6EE7B7] font-medium">
+                    <Database className="w-3.5 h-3.5" />
+                    <span>{channelMeta.label}</span>
                   </div>
-                  <div className="text-sm font-medium">{user.email || user.id}</div>
+                  <div className="text-[11px] text-[#666058] dark:text-[#9D978E]">
+                    {channelMeta.detail}
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={loadingCloud || syncBusy}
-                    onClick={() => refreshCloudStats(user)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${loadingCloud ? 'animate-spin' : ''}`} />
-                    <span>Kiểm tra lại</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={syncBusy}
-                    onClick={handleSignOut}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#9A3412] dark:text-[#E07A5F] hover:bg-[#9A3412]/5 cursor-pointer"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    <span>Đăng xuất</span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  disabled={loadingCloud || syncBusy}
+                  onClick={() => void refreshCloudStats(false)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingCloud ? 'animate-spin' : ''}`} />
+                  <span>Kiểm tra lại</span>
+                </button>
               </div>
+
+              {/* Active Push Progress */}
+              {syncBusy && pushProgress && (
+                <div className="p-4 rounded-md border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2 font-medium text-[#2C5E4F] dark:text-[#6EE7B7]">
+                    <span className="inline-flex items-center gap-2 truncate">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      <span className="truncate">
+                        {pushProgress.stage === 'meta'
+                          ? 'Đang lưu từ điển thuật ngữ & thiết lập...'
+                          : pushProgress.stage === 'images'
+                          ? `Đang xử lý ảnh bìa (${pushProgress.novelIndex}/${pushProgress.totalNovels})...`
+                          : pushProgress.stage === 'chapters'
+                          ? `Đang lưu chương (${pushProgress.done}/${pushProgress.total}) · ${pushProgress.currentNovelTitle}`
+                          : `Đang đồng bộ (${pushProgress.novelIndex}/${pushProgress.totalNovels}): ${pushProgress.currentNovelTitle}`}
+                      </span>
+                    </span>
+                  </div>
+                  {pushProgress.total > 0 && (
+                    <div className="h-1.5 w-full rounded-full bg-[#E3DDD1] dark:bg-[#232725] overflow-hidden">
+                      <div
+                        className="h-full bg-[#2C5E4F] dark:bg-[#5B9A84] transition-all duration-200"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round((pushProgress.done / Math.max(1, pushProgress.total)) * 100)
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Local vs Cloud Overview */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -429,7 +387,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                 </div>
 
                 <div className="p-4 rounded-md border border-[#E3DDD1] dark:border-[#232725] space-y-1.5">
-                  <div className="text-xs text-[#666058] dark:text-[#9D978E]">Trên Supabase Cloud</div>
+                  <div className="text-xs text-[#666058] dark:text-[#9D978E]">Trên Database</div>
                   {loadingCloud ? (
                     <div className="flex items-center gap-2 text-xs py-2 text-[#666058] dark:text-[#9D978E]">
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -446,7 +404,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                     </>
                   ) : (
                     <div className="text-xs text-[#666058] dark:text-[#9D978E]">
-                      Chưa có dữ liệu trên Cloud
+                      Chưa có dữ liệu trên Database
                     </div>
                   )}
                 </div>
@@ -461,7 +419,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                   className="mt-0.5 rounded accent-[#2C5E4F]"
                 />
                 <span>
-                  Tự động đồng bộ ngầm từ điển và chương của truyện đã đồng bộ (truyện tải từ file lên luôn lưu nháp tại máy cho tới khi bấm Đồng bộ truyện)
+                  Tự động đồng bộ ngầm từ điển khi thêm/sửa/xóa và tự động lưu truyện mới khi mở Đồng bộ đám mây
                 </span>
               </label>
 
@@ -469,15 +427,15 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
               <div className="pt-2 border-t border-[#E3DDD1] dark:border-[#232725] space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="space-y-0.5">
-                    <div className="text-xs font-semibold">1. Đẩy toàn bộ dữ liệu máy lên Cloud</div>
+                    <div className="text-xs font-semibold">1. Lưu toàn bộ dữ liệu lên Database</div>
                     <p className="text-[11px] text-[#666058] dark:text-[#9D978E]">
-                      Phù hợp lần đầu chuyển truyện và từ điển từ trình duyệt lên Supabase.
+                      Đẩy toàn bộ truyện, chương dịch, ảnh bìa và từ điển hiện tại lên PostgreSQL.
                     </p>
                   </div>
                   <button
                     type="button"
-                    disabled={syncBusy}
-                    onClick={handlePushToCloud}
+                    disabled={syncBusy || loadingCloud}
+                    onClick={() => void runPushToCloud(false)}
                     className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] disabled:opacity-50 dark:bg-[#5B9A84] dark:text-[#0D0F0E] cursor-pointer whitespace-nowrap"
                   >
                     {syncBusy ? (
@@ -485,13 +443,13 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                     ) : (
                       <CloudUpload className="w-3.5 h-3.5" />
                     )}
-                    <span>Đẩy lên Supabase</span>
+                    <span>Đồng bộ toàn bộ lên Database</span>
                   </button>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E3DDD1] dark:border-[#232725]">
                   <div className="space-y-1.5">
-                    <div className="text-xs font-semibold">2. Tải dữ liệu từ Supabase về máy</div>
+                    <div className="text-xs font-semibold">2. Tải dữ liệu từ Database về máy</div>
                     <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#57524C] dark:text-[#A8A29B]">
                       <label className="inline-flex items-center gap-1.5 cursor-pointer">
                         <input
@@ -511,7 +469,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                           onChange={() => setPullMode('overwrite')}
                           className="accent-[#9A3412]"
                         />
-                        <span>Thay thế hoàn toàn theo Cloud</span>
+                        <span>Thay thế hoàn toàn theo Database</span>
                       </label>
                     </div>
                   </div>

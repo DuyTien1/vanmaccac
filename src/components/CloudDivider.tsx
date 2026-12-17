@@ -7,11 +7,11 @@ interface CloudDividerProps {
 export const CloudDivider: React.FC<CloudDividerProps> = ({ className = '' }) => {
   return (
     <div className={`flex items-center gap-4 py-1 ${className}`} aria-hidden="true">
-      <div className="h-px flex-1 bg-[#E3DDD1] dark:bg-[#232725]" />
+      <div className="h-px flex-1 bg-[var(--line-2)]" />
       <svg
         viewBox="0 0 88 18"
         fill="none"
-        className="w-20 h-4 text-[#8C8478] dark:text-[#68635B] shrink-0"
+        className="w-20 h-4 text-[var(--muted)] shrink-0 opacity-75"
       >
         <path
           d="M4 9.5H26C29.5 9.5 31 6.5 34.5 6.5C37.5 6.5 39 9.5 44 9.5C49 9.5 50.5 6.5 53.5 6.5C57 6.5 58.5 9.5 62 9.5H84"
@@ -28,7 +28,7 @@ export const CloudDivider: React.FC<CloudDividerProps> = ({ className = '' }) =>
         />
         <circle cx="44" cy="4.2" r="1.3" fill="currentColor" opacity="0.65" />
       </svg>
-      <div className="h-px flex-1 bg-[#E3DDD1] dark:bg-[#232725]" />
+      <div className="h-px flex-1 bg-[var(--line-2)]" />
     </div>
   );
 };

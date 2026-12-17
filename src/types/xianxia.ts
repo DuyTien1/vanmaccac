@@ -101,12 +101,16 @@ export interface EpubCustomOptions {
 
 export interface GeminiKeyItem {
   id: string;
-  key: string;
+  /** Chỉ tồn tại tạm ở localStorage trước khi di chuyển lên Database; luôn rỗng với key đã lưu trong DB */
+  key?: string;
   masked: string;
   status: 'ready' | 'active' | 'quota_exhausted' | 'invalid';
   usageCount: number;
   lastError?: string;
   lastUsedAt?: number;
+  createdAt?: number;
+  label?: string;
+  source?: 'db' | 'local';
 }
 
 export type APIKeyItem = GeminiKeyItem;
@@ -212,6 +216,8 @@ export interface ReaderSettings {
   highlightHanzi: boolean;
   showProgressBar: boolean;
   zenMode: boolean;
+  autoScrollSpeed: number;
+  autoScrollAutoNextChapter: boolean;
 }
 
 export interface CustomFontMeta {

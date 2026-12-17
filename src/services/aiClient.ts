@@ -13,12 +13,31 @@ import type {
 } from '../types/xianxia';
 
 export interface KeyAttemptLog {
+  keyId?: string;
   provider?: 'gemini' | 'xingchi';
   index: number;
   maskedKey: string;
-  source: 'vault' | 'server_env';
+  source: 'db' | 'vault' | 'server_env';
   status: 'success' | 'quota_exhausted' | 'invalid' | 'error';
   message?: string;
+}
+
+export interface DbKeyVaultState {
+  configured: boolean;
+  encryptionReady: boolean;
+  missingTable: boolean;
+  hasSupabaseServiceRole: boolean;
+  hasDedicatedEncryptionSecret: boolean;
+  geminiKeys: GeminiKeyItem[];
+  xingchiKeys: GeminiKeyItem[];
+  settings: {
+    activeProvider: AIProviderType;
+    autoFallback: boolean;
+    primarySlot: AIModelSlot;
+    secondarySlot: AIModelSlot | null;
+    geminiModel: string;
+    xingchi: Partial<XingchiConfig>;
+  } | null;
 }
 
 export const DEFAULT_XINGCHI_MODELS = ['gpt-6.1-sol', 'gpt-6.3-astra'] as const;
@@ -77,6 +96,152 @@ export function buildAdminJsonHeaders(): Record<string, string> {
         }
       : {}),
   };
+}
+
+export async function fetchDbKeyVault(): Promise<DbKeyVaultState> {
+  const res = await fetch('/api/ai/keys', {
+    method: 'GET',
+    headers: buildAdminJsonHeaders(),
+  });
+  const data = (await res.json()) as DbKeyVaultState & { error?: string };
+  if (!res.ok) {
+    if (res.status === 401) {
+      adminUnauthorizedHandler?.();
+    }
+    throw new Error(data.error || `Không thể tải Kho Key Database (HTTP ${res.status}).`);
+  }
+  return data;
+}
+
+export async function importKeysToDbVault(
+  provider: 'gemini' | 'xingchi',
+  keys: string[],
+  options?: { label?: string; activateFirst?: boolean }
+): Promise<{ addedCount: number; skippedCount: number; keys: GeminiKeyItem[] }> {
+  const res = await fetch('/api/ai/keys', {
+    method: 'POST',
+    headers: buildAdminJsonHeaders(),
+    body: JSON.stringify({
+      action: 'import',
+      provider,
+      keys,
+      label: options?.label,
+      activateFirst: options?.activateFirst,
+    }),
+  });
+  const data = (await res.json()) as {
+    addedCount?: number;
+    skippedCount?: number;
+    keys?: GeminiKeyItem[];
+    error?: string;
+  };
+  if (!res.ok) {
+    if (res.status === 401) {
+      adminUnauthorizedHandler?.();
+    }
+    throw new Error(data.error || `Không thể lưu API Key lên Database (HTTP ${res.status}).`);
+  }
+  return {
+    addedCount: Number(data.addedCount ?? 0),
+    skippedCount: Number(data.skippedCount ?? 0),
+    keys: data.keys || [],
+  };
+}
+
+export async function updateDbKeyStatus(
+  provider: 'gemini' | 'xingchi',
+  id: string,
+  status: GeminiKeyItem['status']
+): Promise<GeminiKeyItem[]> {
+  const res = await fetch('/api/ai/keys', {
+    method: 'POST',
+    headers: buildAdminJsonHeaders(),
+    body: JSON.stringify({
+      action: 'set_status',
+      provider,
+      id,
+      status,
+    }),
+  });
+  const data = (await res.json()) as { keys?: GeminiKeyItem[]; error?: string };
+  if (!res.ok) {
+    if (res.status === 401) {
+      adminUnauthorizedHandler?.();
+    }
+    throw new Error(data.error || `Không thể cập nhật trạng thái Key (HTTP ${res.status}).`);
+  }
+  return data.keys || [];
+}
+
+export async function resetAllDbKeys(provider: 'gemini' | 'xingchi'): Promise<GeminiKeyItem[]> {
+  const res = await fetch('/api/ai/keys', {
+    method: 'POST',
+    headers: buildAdminJsonHeaders(),
+    body: JSON.stringify({
+      action: 'reset_all',
+      provider,
+    }),
+  });
+  const data = (await res.json()) as { keys?: GeminiKeyItem[]; error?: string };
+  if (!res.ok) {
+    if (res.status === 401) {
+      adminUnauthorizedHandler?.();
+    }
+    throw new Error(data.error || `Không thể khôi phục kho Key (HTTP ${res.status}).`);
+  }
+  return data.keys || [];
+}
+
+export async function deleteDbKeys(
+  provider: 'gemini' | 'xingchi',
+  mode: 'single' | 'exhausted' | 'all',
+  id?: string
+): Promise<GeminiKeyItem[]> {
+  const res = await fetch('/api/ai/keys', {
+    method: 'DELETE',
+    headers: buildAdminJsonHeaders(),
+    body: JSON.stringify({
+      mode,
+      provider,
+      id,
+    }),
+  });
+  const data = (await res.json()) as { keys?: GeminiKeyItem[]; error?: string };
+  if (!res.ok) {
+    if (res.status === 401) {
+      adminUnauthorizedHandler?.();
+    }
+    throw new Error(data.error || `Không thể xóa Key trong Database (HTTP ${res.status}).`);
+  }
+  return data.keys || [];
+}
+
+export async function saveDbAiSettings(config: AIConfig): Promise<void> {
+  const res = await fetch('/api/ai/keys', {
+    method: 'POST',
+    headers: buildAdminJsonHeaders(),
+    body: JSON.stringify({
+      action: 'save_settings',
+      settings: {
+        activeProvider: config.activeProvider,
+        autoFallback: config.autoFallback,
+        primarySlot: config.primarySlot,
+        secondarySlot: config.secondarySlot,
+        geminiModel: config.geminiModel,
+        xingchi: {
+          baseUrl: config.xingchi.baseUrl,
+          modelCatalogUrl: config.xingchi.modelCatalogUrl,
+          model: config.xingchi.model,
+          wireApi: config.xingchi.wireApi,
+          httpHeaders: config.xingchi.httpHeaders,
+          discoveredModels: config.xingchi.discoveredModels,
+        },
+      },
+    }),
+  });
+  if (!res.ok && res.status === 401) {
+    adminUnauthorizedHandler?.();
+  }
 }
 
 export interface AICompletionResult {
@@ -417,16 +582,24 @@ function prepareVaultDispatch(
   startIndex: number;
   mapAttempts: (attempts?: KeyAttemptLog[]) => KeyAttemptLog[] | undefined;
 } {
+  // Only include legacy unmigrated local keys that still hold a plaintext key in browser.
+  // DB-stored keys (source === 'db') have no plaintext on client and are loaded directly by server.
   const filtered = items
     .map((item, origIndex) => ({ item, origIndex }))
-    .filter(({ item }) => item.status !== 'invalid' && item.key.trim().length > 0);
+    .filter(
+      ({ item }) =>
+        item.source !== 'db' &&
+        item.status !== 'invalid' &&
+        typeof item.key === 'string' &&
+        item.key.trim().length > 0
+    );
 
   const activeIdx = filtered.findIndex(({ item }) => item.status === 'active');
   const readyIdx = filtered.findIndex(({ item }) => item.status === 'ready');
   const startIndex = activeIdx >= 0 ? activeIdx : readyIdx >= 0 ? readyIdx : 0;
 
   return {
-    keys: filtered.map(({ item }) => item.key.trim()),
+    keys: filtered.map(({ item }) => (item.key || '').trim()),
     startIndex,
     mapAttempts: (attempts?: KeyAttemptLog[]) => {
       if (!attempts) return undefined;
@@ -500,6 +673,8 @@ async function callXingchiWithModel(
 ): Promise<AICompletionResult> {
   const dispatch = prepareVaultDispatch(config.xingchi.apiKeys || [], 'xingchi');
 
+  const hasDbXingchiKeys = (config.xingchi.apiKeys || []).some((k) => k.source === 'db');
+
   const res = await fetch('/api/ai/xingchi', {
     method: 'POST',
     headers: buildAdminJsonHeaders(),
@@ -509,7 +684,7 @@ async function callXingchiWithModel(
       baseUrl: config.xingchi.baseUrl,
       model: modelName,
       wireApi: config.xingchi.wireApi,
-      bearerToken: dispatch.keys.length === 0 ? config.xingchi.bearerToken : '',
+      bearerToken: !hasDbXingchiKeys && dispatch.keys.length === 0 ? config.xingchi.bearerToken : '',
       apiKeys: dispatch.keys,
       startIndex: dispatch.startIndex,
       httpHeaders: config.xingchi.httpHeaders,
@@ -636,12 +811,13 @@ export async function runAICompletion(
 
 export async function discoverXingchiModels(config: XingchiConfig): Promise<string[]> {
   const dispatch = prepareVaultDispatch(config.apiKeys || [], 'xingchi');
+  const hasDbXingchiKeys = (config.apiKeys || []).some((k) => k.source === 'db');
   const res = await fetch('/api/ai/xingchi/models', {
     method: 'POST',
     headers: buildAdminJsonHeaders(),
     body: JSON.stringify({
       modelCatalogUrl: config.modelCatalogUrl,
-      bearerToken: dispatch.keys.length === 0 ? config.bearerToken : '',
+      bearerToken: !hasDbXingchiKeys && dispatch.keys.length === 0 ? config.bearerToken : '',
       apiKeys: dispatch.keys,
       startIndex: dispatch.startIndex,
       httpHeaders: config.httpHeaders,

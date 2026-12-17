@@ -138,6 +138,14 @@ export function clampReaderFontSize(size: number): number {
   return Math.min(MAX_READER_FONT_SIZE, Math.max(MIN_READER_FONT_SIZE, Math.round(size)));
 }
 
+export const MIN_AUTO_SCROLL_SPEED = 10;
+export const MAX_AUTO_SCROLL_SPEED = 240;
+
+export function clampAutoScrollSpeed(speed: number): number {
+  if (!Number.isFinite(speed)) return 45;
+  return Math.min(MAX_AUTO_SCROLL_SPEED, Math.max(MIN_AUTO_SCROLL_SPEED, Math.round(speed)));
+}
+
 export const BUILTIN_READER_FONTS: BuiltinFontOption[] = [
   {
     id: 'cormorant',
@@ -207,6 +215,8 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   highlightHanzi: true,
   showProgressBar: true,
   zenMode: false,
+  autoScrollSpeed: 45,
+  autoScrollAutoNextChapter: false,
 };
 
 export interface ReaderPreset {

@@ -2,7 +2,12 @@ import dns from 'node:dns';
 import https from 'node:https';
 import type { IncomingMessage } from 'node:http';
 import { GoogleGenAI } from '@google/genai';
-import { isAdminConfigured, requireAdminAuth } from './_adminAuth.js';
+import { isAdminConfigured, requireAdminAuth } from './_adminAuth.ts';
+import {
+  getKeyVaultHealthInfo,
+  loadVaultExecutionKeys,
+  recordVaultExecutionAttempts,
+} from './_aiKeyVault.ts';
 
 try {
   dns.setDefaultResultOrder('ipv4first');
@@ -23,9 +28,10 @@ export interface ApiResponseLike {
 }
 
 export interface KeyAttempt {
+  keyId?: string;
   index: number;
   maskedKey: string;
-  source: 'vault' | 'server_env';
+  source: 'db' | 'vault' | 'server_env';
   status: 'success' | 'quota_exhausted' | 'invalid' | 'error';
   message?: string;
 }
@@ -379,19 +385,39 @@ async function xingchiHttpRequest(
   throw new Error(formatNetworkError(lastErr, targetUrl));
 }
 
-function buildOrderedXingchiKeys(
+interface ExecutionCandidateKey {
+  keyId?: string;
+  key: string;
+  vaultIndex: number;
+  source: 'db' | 'vault' | 'server_env';
+}
+
+async function buildOrderedXingchiKeys(
   apiKeys: unknown,
   bearerToken: unknown,
   startIndex: unknown
-): Array<{ key: string; vaultIndex: number; source: 'vault' | 'server_env' }> {
-  const sanitizedKeys: Array<{ key: string; vaultIndex: number; source: 'vault' | 'server_env' }> = [];
+): Promise<ExecutionCandidateKey[]> {
+  const dbKeys = await loadVaultExecutionKeys('xingchi');
+  const ordered: ExecutionCandidateKey[] = [];
 
+  dbKeys.forEach((item, idx) => {
+    if (!ordered.some((k) => k.key === item.key)) {
+      ordered.push({
+        keyId: item.id,
+        key: item.key,
+        vaultIndex: idx,
+        source: 'db',
+      });
+    }
+  });
+
+  const legacyKeys: ExecutionCandidateKey[] = [];
   if (Array.isArray(apiKeys)) {
     apiKeys.forEach((raw, idx) => {
       if (typeof raw === 'string' && raw.trim().length > 0) {
         const trimmed = raw.trim();
-        if (!sanitizedKeys.some((k) => k.key === trimmed)) {
-          sanitizedKeys.push({ key: trimmed, vaultIndex: idx, source: 'vault' });
+        if (!ordered.some((k) => k.key === trimmed) && !legacyKeys.some((k) => k.key === trimmed)) {
+          legacyKeys.push({ key: trimmed, vaultIndex: idx, source: 'vault' });
         }
       }
     });
@@ -403,24 +429,28 @@ function buildOrderedXingchiKeys(
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
     for (const token of tokens) {
-      if (!sanitizedKeys.some((k) => k.key === token)) {
-        sanitizedKeys.push({
+      if (!ordered.some((k) => k.key === token) && !legacyKeys.some((k) => k.key === token)) {
+        legacyKeys.push({
           key: token,
-          vaultIndex: sanitizedKeys.length === 0 ? 0 : -1,
+          vaultIndex: legacyKeys.length === 0 ? 0 : -1,
           source: 'vault',
         });
       }
     }
   }
 
-  const envKey = process.env.XINGCHI_API_KEY;
-  if (envKey && envKey.trim() && !sanitizedKeys.some((k) => k.key === envKey.trim())) {
-    sanitizedKeys.push({ key: envKey.trim(), vaultIndex: -1, source: 'server_env' });
+  if (legacyKeys.length > 0) {
+    const safeStart = Math.max(0, Math.min(Number(startIndex) || 0, legacyKeys.length - 1));
+    const rotatedLegacy = [...legacyKeys.slice(safeStart), ...legacyKeys.slice(0, safeStart)];
+    ordered.push(...rotatedLegacy);
   }
 
-  if (sanitizedKeys.length === 0) return [];
-  const safeStart = Math.max(0, Math.min(Number(startIndex) || 0, sanitizedKeys.length - 1));
-  return [...sanitizedKeys.slice(safeStart), ...sanitizedKeys.slice(0, safeStart)];
+  const envKey = process.env.XINGCHI_API_KEY;
+  if (envKey && envKey.trim() && !ordered.some((k) => k.key === envKey.trim())) {
+    ordered.push({ key: envKey.trim(), vaultIndex: -1, source: 'server_env' });
+  }
+
+  return ordered;
 }
 
 function classifyXingchiError(status: number, message: string): 'quota_exhausted' | 'invalid' | 'error' {
@@ -461,11 +491,17 @@ export async function handleHealthRequest(req: ApiRequestLike, res: ApiResponseL
     res.status(405).json({ error: 'Method Not Allowed' });
     return;
   }
+  const vaultHealth = getKeyVaultHealthInfo();
+  const hasDatabaseUrl = Boolean(
+    process.env.DATABASE_URL?.trim() || process.env.SUPABASE_DB_URL?.trim()
+  );
   res.status(200).json({
     ok: true,
     hasServerGeminiKey: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
     hasServerXingchiKey: Boolean(process.env.XINGCHI_API_KEY),
     hasSupabaseEnv: Boolean(process.env.VITE_SUPABASE_URL && process.env.VITE_SUPABASE_ANON_KEY),
+    hasDatabaseUrl,
+    ...vaultHealth,
     adminConfigured: isAdminConfigured(),
   });
 }
@@ -492,29 +528,49 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
       return;
     }
 
-    const sanitizedKeys: Array<{ key: string; vaultIndex: number; source: 'vault' | 'server_env' }> = [];
+    const dbKeys = await loadVaultExecutionKeys('gemini');
+    const orderedKeys: ExecutionCandidateKey[] = [];
+
+    dbKeys.forEach((item, idx) => {
+      if (!orderedKeys.some((k) => k.key === item.key)) {
+        orderedKeys.push({
+          keyId: item.id,
+          key: item.key,
+          vaultIndex: idx,
+          source: 'db',
+        });
+      }
+    });
+
+    const legacyKeys: ExecutionCandidateKey[] = [];
     if (Array.isArray(apiKeys)) {
       apiKeys.forEach((raw, idx) => {
         if (typeof raw === 'string' && raw.trim().length > 0) {
-          sanitizedKeys.push({ key: raw.trim(), vaultIndex: idx, source: 'vault' });
+          const trimmed = raw.trim();
+          if (!orderedKeys.some((k) => k.key === trimmed) && !legacyKeys.some((k) => k.key === trimmed)) {
+            legacyKeys.push({ key: trimmed, vaultIndex: idx, source: 'vault' });
+          }
         }
       });
     }
 
-    const envKey = process.env.GEMINI_API_KEY;
-    if (envKey && envKey !== 'MY_GEMINI_API_KEY' && !sanitizedKeys.some((k) => k.key === envKey)) {
-      sanitizedKeys.push({ key: envKey, vaultIndex: -1, source: 'server_env' });
+    if (legacyKeys.length > 0) {
+      const safeStart = Math.max(0, Math.min(Number(startIndex) || 0, legacyKeys.length - 1));
+      orderedKeys.push(...legacyKeys.slice(safeStart), ...legacyKeys.slice(0, safeStart));
     }
 
-    if (sanitizedKeys.length === 0) {
+    const envKey = process.env.GEMINI_API_KEY;
+    if (envKey && envKey !== 'MY_GEMINI_API_KEY' && !orderedKeys.some((k) => k.key === envKey)) {
+      orderedKeys.push({ key: envKey, vaultIndex: -1, source: 'server_env' });
+    }
+
+    if (orderedKeys.length === 0) {
       res.status(400).json({
         error: 'Chưa có Gemini API Key nào khả dụng. Hãy import danh sách key vào Kho Key Gemini hoặc cấu hình GEMINI_API_KEY.',
       });
       return;
     }
 
-    const safeStart = Math.max(0, Math.min(Number(startIndex) || 0, sanitizedKeys.length - 1));
-    const orderedKeys = [...sanitizedKeys.slice(safeStart), ...sanitizedKeys.slice(0, safeStart)];
     const attempts: KeyAttempt[] = [];
 
     for (const candidate of orderedKeys) {
@@ -536,11 +592,14 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
 
         const text = response.text ?? '';
         attempts.push({
+          keyId: candidate.keyId,
           index: candidate.vaultIndex,
           maskedKey: maskApiKey(candidate.key),
           source: candidate.source,
           status: 'success',
         });
+
+        await recordVaultExecutionAttempts('gemini', attempts);
 
         res.status(200).json({
           text,
@@ -555,6 +614,7 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
         const msg = err instanceof Error ? err.message : String(err);
         if (isQuotaError(err)) {
           attempts.push({
+            keyId: candidate.keyId,
             index: candidate.vaultIndex,
             maskedKey: maskApiKey(candidate.key),
             source: candidate.source,
@@ -565,6 +625,7 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
         }
         if (isInvalidKeyError(err)) {
           attempts.push({
+            keyId: candidate.keyId,
             index: candidate.vaultIndex,
             maskedKey: maskApiKey(candidate.key),
             source: candidate.source,
@@ -574,6 +635,7 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
           continue;
         }
         attempts.push({
+          keyId: candidate.keyId,
           index: candidate.vaultIndex,
           maskedKey: maskApiKey(candidate.key),
           source: candidate.source,
@@ -582,6 +644,8 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
         });
       }
     }
+
+    await recordVaultExecutionAttempts('gemini', attempts);
 
     res.status(429).json({
       error: 'Tất cả Gemini API Key trong danh sách đều đã hết quota hoặc gặp lỗi.',
@@ -630,7 +694,7 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
       return;
     }
 
-    const orderedKeys = buildOrderedXingchiKeys(apiKeys, bearerToken, startIndex);
+    const orderedKeys = await buildOrderedXingchiKeys(apiKeys, bearerToken, startIndex);
     if (orderedKeys.length === 0) {
       res.status(400).json({
         error: 'Chưa có XingchiAPI Key nào khả dụng. Hãy import danh sách key vào Kho Key XingchiAPI hoặc cấu hình XINGCHI_API_KEY.',
@@ -744,12 +808,14 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
       } catch (networkErr) {
         const msg = networkErr instanceof Error ? networkErr.message : String(networkErr);
         attempts.push({
+          keyId: candidate.keyId,
           index: candidate.vaultIndex,
           maskedKey: maskApiKey(candidate.key),
           source: candidate.source,
           status: 'error',
           message: msg.slice(0, 180),
         });
+        await recordVaultExecutionAttempts('xingchi', attempts);
         res.status(502).json({
           error: msg,
           keyAttempts: attempts,
@@ -768,6 +834,7 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
           lastStatus = upstream.ok ? 502 : upstream.status;
           lastErrorMessage = errMsg;
           attempts.push({
+            keyId: candidate.keyId,
             index: candidate.vaultIndex,
             maskedKey: maskApiKey(candidate.key),
             source: candidate.source,
@@ -778,11 +845,13 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
         }
 
         attempts.push({
+          keyId: candidate.keyId,
           index: candidate.vaultIndex,
           maskedKey: maskApiKey(candidate.key),
           source: candidate.source,
           status: 'success',
         });
+        await recordVaultExecutionAttempts('xingchi', attempts);
         res.status(200).json({
           text: sse.text,
           model,
@@ -813,6 +882,7 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
         lastStatus = upstream.status;
         lastErrorMessage = errMsg;
         attempts.push({
+          keyId: candidate.keyId,
           index: candidate.vaultIndex,
           maskedKey: maskApiKey(candidate.key),
           source: candidate.source,
@@ -824,11 +894,13 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
 
       const text = jsonOk ? extractResponsesText(parsed) : rawText;
       attempts.push({
+        keyId: candidate.keyId,
         index: candidate.vaultIndex,
         maskedKey: maskApiKey(candidate.key),
         source: candidate.source,
         status: 'success',
       });
+      await recordVaultExecutionAttempts('xingchi', attempts);
       res.status(200).json({
         text,
         model,
@@ -840,7 +912,9 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
       return;
     }
 
-    const vaultAttempts = attempts.filter((a) => a.source === 'vault');
+    await recordVaultExecutionAttempts('xingchi', attempts);
+
+    const vaultAttempts = attempts.filter((a) => a.source === 'vault' || a.source === 'db');
     const primaryErr =
       (vaultAttempts.length > 0 ? vaultAttempts[vaultAttempts.length - 1]?.message : undefined) ||
       lastErrorMessage;
@@ -887,7 +961,7 @@ export async function handleXingchiModelsRequest(req: ApiRequestLike, res: ApiRe
       httpHeaders = { 'x-openai-actor-authorization': 'local-image-extension' },
     } = body;
 
-    const orderedKeys = buildOrderedXingchiKeys(apiKeys, bearerToken, startIndex);
+    const orderedKeys = await buildOrderedXingchiKeys(apiKeys, bearerToken, startIndex);
     if (orderedKeys.length === 0) {
       res.status(400).json({ error: 'Cần ít nhất 1 XingchiAPI Key để tải danh sách model.' });
       return;

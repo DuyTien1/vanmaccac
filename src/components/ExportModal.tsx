@@ -212,7 +212,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4">
-      <div className="w-full max-w-2xl max-h-[92vh] flex flex-col rounded-xl border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] overflow-hidden shadow-2xl">
+      <div className="w-full max-w-2xl max-h-[92vh] flex flex-col rounded-[22px] border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] overflow-hidden shadow-2xl">
         <div className="px-6 py-4 flex items-center justify-between border-b border-[#E5DFD3] dark:border-[#242826]">
           <div>
             <h2 className="font-display text-2xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">

@@ -170,7 +170,7 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
       {/* Left 7 cols: Horizontal Bar Chart of Top Characters & Realms */}
-      <div className="lg:col-span-7 rounded-xl border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#111412] p-5 flex flex-col justify-between space-y-4">
+      <div className="lg:col-span-7 tendly-card p-5 flex flex-col justify-between space-y-4">
         <div className="space-y-3">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -408,7 +408,7 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
       </div>
 
       {/* Right 5 cols: Progression by Chapter (AreaChart) & Overall Share (PieChart Donut) */}
-      <div className="lg:col-span-5 rounded-xl border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#111412] p-5 flex flex-col justify-between space-y-4">
+      <div className="lg:col-span-5 tendly-card p-5 flex flex-col justify-between space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-2.5">
           <div>
             <h3 className="font-display text-xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">

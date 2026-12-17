@@ -5,6 +5,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  ChevronsDown,
   Download,
   Edit3,
   Headphones,
@@ -13,9 +14,11 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  Minus,
   Moon,
   Pause,
   Play,
+  Plus,
   Search,
   SearchCheck,
   Settings2,
@@ -61,9 +64,12 @@ import {
 } from '../utils/translationProfiles';
 import {
   BUILTIN_READER_FONTS,
+  clampAutoScrollSpeed,
   clampReaderFontSize,
   DEFAULT_READER_SETTINGS,
+  MAX_AUTO_SCROLL_SPEED,
   MAX_READER_FONT_SIZE,
+  MIN_AUTO_SCROLL_SPEED,
   MIN_READER_FONT_SIZE,
   resolveFontFamilyCss,
   resolveReaderTheme,
@@ -150,6 +156,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [showTranslateBar, setShowTranslateBar] = useState(false);
   const [showTypographyBar, setShowTypographyBar] = useState(false);
   const [showTtsBar, setShowTtsBar] = useState(false);
+  const [showAutoScrollBar, setShowAutoScrollBar] = useState(false);
+  const [autoScrollActive, setAutoScrollActive] = useState(false);
   const [confirmDiffBeforeOverwrite, setConfirmDiffBeforeOverwrite] = useState(true);
   const [fontSizeDraft, setFontSizeDraft] = useState<string>(() => String(settings.fontSize));
   const [coverLightboxIdx, setCoverLightboxIdx] = useState<number | null>(null);
@@ -220,6 +228,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const ttsSessionRef = useRef(0);
   const ttsAutoContinueRef = useRef(false);
   const pendingJumpRef = useRef<{ chapterId: string; paraIdx: number } | null>(null);
+  const autoScrollSpeedRef = useRef<number>(clampAutoScrollSpeed(settings.autoScrollSpeed));
+  const autoScrollAutoNextRef = useRef<boolean>(Boolean(settings.autoScrollAutoNextChapter));
+  const autoScrollCarryRef = useRef<number>(0);
+  const autoScrollContinueNextRef = useRef<boolean>(false);
 
   const theme = useMemo(
     () => resolveReaderTheme(settings.theme, isDark),
@@ -540,8 +552,96 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       window.scrollTo({ top: 0 });
     }
     setScrollPercent(0);
+
+    if (autoScrollContinueNextRef.current) {
+      autoScrollContinueNextRef.current = false;
+      autoScrollCarryRef.current = 0;
+    } else {
+      setAutoScrollActive(false);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [novel?.id, chapter?.id]);
+
+  // Keep auto-scroll refs synced with live slider/toggle settings
+  useEffect(() => {
+    autoScrollSpeedRef.current = clampAutoScrollSpeed(settings.autoScrollSpeed);
+    autoScrollAutoNextRef.current = Boolean(settings.autoScrollAutoNextChapter);
+  }, [settings.autoScrollSpeed, settings.autoScrollAutoNextChapter]);
+
+  // Sub-pixel smooth auto-scroll loop using requestAnimationFrame
+  const isAutoScrollBlocked =
+    isSettingsOpen ||
+    isChaptersOpen ||
+    isBookmarksOpen ||
+    isSearchOpen ||
+    Boolean(pendingDiff) ||
+    coverLightboxIdx !== null ||
+    editingParaIdx !== null ||
+    noteComposerParaIdx !== null;
+
+  useEffect(() => {
+    if (!autoScrollActive || isAutoScrollBlocked || !novel || !chapter) return;
+
+    let rafId = 0;
+    let nextChapterTimer: number | null = null;
+    let lastTime: number | null = null;
+    autoScrollCarryRef.current = 0;
+
+    const tick = (now: number) => {
+      if (lastTime !== null) {
+        const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
+        autoScrollCarryRef.current += autoScrollSpeedRef.current * dt;
+        const wholePx = Math.floor(autoScrollCarryRef.current);
+
+        if (wholePx >= 1) {
+          autoScrollCarryRef.current -= wholePx;
+          if (settings.zenMode && zenScrollRef.current) {
+            zenScrollRef.current.scrollTop += wholePx;
+          } else {
+            window.scrollBy({ top: wholePx, behavior: 'auto' });
+          }
+        }
+      }
+      lastTime = now;
+
+      let remaining = 0;
+      if (settings.zenMode && zenScrollRef.current) {
+        const el = zenScrollRef.current;
+        remaining = el.scrollHeight - (el.scrollTop + el.clientHeight);
+      } else {
+        const doc = document.documentElement;
+        remaining = doc.scrollHeight - (window.scrollY + window.innerHeight);
+      }
+
+      if (remaining <= 2) {
+        if (autoScrollAutoNextRef.current && nextChapter && novel) {
+          autoScrollContinueNextRef.current = true;
+          nextChapterTimer = window.setTimeout(() => {
+            onSelectChapter(novel.id, nextChapter.id);
+          }, 1100);
+          return;
+        }
+        setAutoScrollActive(false);
+        return;
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (nextChapterTimer !== null) window.clearTimeout(nextChapterTimer);
+    };
+  }, [
+    autoScrollActive,
+    isAutoScrollBlocked,
+    settings.zenMode,
+    novel,
+    chapter,
+    nextChapter,
+    onSelectChapter,
+  ]);
 
   // Track real scroll progress within article
   useEffect(() => {
@@ -609,6 +709,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     });
   }, []);
 
+  const handleToggleAutoScrollBar = useCallback(() => {
+    setShowAutoScrollBar((currentlyShown) => {
+      if (!currentlyShown) {
+        setAutoScrollActive(true);
+        return true;
+      }
+      setAutoScrollActive(false);
+      return false;
+    });
+  }, []);
+
   // Keyboard shortcuts for chapter reading ergonomics
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -631,6 +742,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         else if (isChaptersOpen) setIsChaptersOpen(false);
         else if (isBookmarksOpen) setIsBookmarksOpen(false);
         else if (settings.zenMode) toggleZenMode();
+        else if (showAutoScrollBar || autoScrollActive) {
+          setAutoScrollActive(false);
+          setShowAutoScrollBar(false);
+        }
         return;
       }
       if (isSettingsOpen || isChaptersOpen || isBookmarksOpen || isSearchOpen || pendingDiff) return;
@@ -644,6 +759,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       } else if (e.key === 'ArrowRight' && nextChapter && novel) {
         e.preventDefault();
         onSelectChapter(novel.id, nextChapter.id);
+      } else if (e.key === 'a' || e.key === 'A') {
+        e.preventDefault();
+        handleToggleAutoScrollBar();
       } else if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
         toggleZenMode();
@@ -672,11 +790,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     isSearchOpen,
     pendingDiff,
     settings.zenMode,
+    showAutoScrollBar,
+    autoScrollActive,
     prevChapter,
     nextChapter,
     novel,
     onSelectChapter,
     toggleZenMode,
+    handleToggleAutoScrollBar,
   ]);
 
   if (!novel || !chapter) {
@@ -2648,6 +2769,25 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
                 <button
                   type="button"
+                  onClick={handleToggleAutoScrollBar}
+                  style={
+                    showAutoScrollBar || autoScrollActive
+                      ? { backgroundColor: theme.accent, color: theme.accentText }
+                      : { borderColor: theme.border }
+                  }
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg cursor-pointer whitespace-nowrap ${
+                    showAutoScrollBar || autoScrollActive ? 'font-medium' : 'border'
+                  }`}
+                  title="Cuộn trang tự động (Phím A)"
+                >
+                  <ChevronsDown className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">
+                    {autoScrollActive ? 'Đang cuộn' : 'Cuộn'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setIsBookmarksOpen(true)}
                   style={{ borderColor: theme.border }}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer tabular-nums"
@@ -2692,10 +2832,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         </div>
       ) : (
         /* Standard Integrated Reader View */
-        <div className="mx-auto max-w-[1200px] px-6 py-8 space-y-6">
+        <div className="mx-auto max-w-[1440px] px-4 sm:px-7 py-6 sm:py-8 space-y-6">
           {/* Reader Workspace Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-[#E5DFD3] dark:border-[#242826]">
-            <div className="flex flex-wrap items-center gap-2.5">
+          <div className="tendly-card p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3.5">
+            <div className="flex flex-wrap items-center gap-2">
               <select
                 aria-label="Chọn truyện"
                 value={novel.id}
@@ -2705,7 +2845,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     onSelectChapter(target.id, target.chapters[0].id);
                   }
                 }}
-                className="px-3 py-1.5 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] focus:outline-none focus:ring-2 focus:ring-[#2C5E4F]"
+                className="h-9 px-3.5 text-xs font-semibold rounded-full border border-[var(--line-2)] bg-[var(--card-2)] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
               >
                 {novels.map((n) => (
                   <option key={n.id} value={n.id}>
@@ -2718,7 +2858,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 aria-label="Chọn chương"
                 value={chapter.id}
                 onChange={(e) => onSelectChapter(novel.id, e.target.value)}
-                className="px-3 py-1.5 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] max-w-[240px] focus:outline-none focus:ring-2 focus:ring-[#2C5E4F]"
+                className="h-9 px-3.5 text-xs font-semibold rounded-full border border-[var(--line-2)] bg-[var(--card-2)] text-[var(--ink)] max-w-[240px] focus:outline-none focus:border-[var(--accent)]"
               >
                 {novel.chapters.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -2730,17 +2870,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <button
                 type="button"
                 onClick={() => setIsChaptersOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] tabular-nums whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold rounded-full border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] hover:bg-[var(--card-2)] tabular-nums whitespace-nowrap shrink-0 cursor-pointer"
                 title="Mục lục & nhảy chương (Phím J)"
               >
-                <ListOrdered className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#4D8B76]" />
+                <ListOrdered className="w-3.5 h-3.5 text-[var(--accent-text)]" />
                 <span>{chapterOrderLabel}</span>
               </button>
             </div>
 
             {/* Reading Mode & Ergonomic Controls */}
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div className="inline-flex items-center p-1 rounded-lg bg-[#EFEAE0] dark:bg-[#181C1A]">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center p-1 rounded-full border border-[var(--line)] bg-[var(--card-2)]">
                 {(
                   [
                     { id: 'translated', label: 'Bản dịch' },
@@ -2752,10 +2892,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     key={tab.id}
                     type="button"
                     onClick={() => setViewMode(tab.id)}
-                    className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`px-3 py-1 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       viewMode === tab.id
-                        ? 'bg-[#FBF9F5] dark:bg-[#252A27] text-[#1C1917] dark:text-[#EAE6DF] shadow-xs'
-                        : 'text-[#6B655E] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF]'
+                        ? 'bg-[var(--accent)] text-[var(--accent-ink)] shadow-xs'
+                        : 'text-[var(--muted)] hover:text-[var(--ink)]'
                     }`}
                   >
                     {tab.label}
@@ -2763,8 +2903,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 ))}
               </div>
 
-              <div className="inline-flex items-center gap-1 border border-[#D6CFC2] dark:border-[#2B302E] rounded-lg px-2 py-1 bg-[#FBF9F5] dark:bg-[#141715]">
-                <Type className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#5B9A84] shrink-0" />
+              <div className="inline-flex items-center gap-1.5 h-9 border border-[var(--line-2)] rounded-full px-3 bg-[var(--card-2)]">
+                <Type className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
                 <select
                   aria-label="Phông chữ đọc truyện"
                   value={settings.fontFamily}
@@ -2912,6 +3052,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               >
                 <Headphones className="w-3.5 h-3.5" />
                 <span>{ttsStatus === 'playing' ? 'Đang phát' : 'Nghe truyện'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleAutoScrollBar}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  showAutoScrollBar || autoScrollActive
+                    ? 'bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E]'
+                    : 'border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19]'
+                }`}
+                title="Cuộn trang tự động với thanh chỉnh tốc độ đọc (Phím A)"
+              >
+                <ChevronsDown className="w-3.5 h-3.5" />
+                <span>{autoScrollActive ? 'Đang cuộn' : 'Cuộn tự động'}</span>
               </button>
 
               {isAdmin && (
@@ -3216,6 +3370,150 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
           {/* Reading Paper Canvas */}
           {readingBody}
+        </div>
+      )}
+
+      {/* Floating Auto-Scroll Speed Control Bar */}
+      {showAutoScrollBar && (
+        <div
+          role="region"
+          aria-label="Thanh điều chỉnh tốc độ cuộn trang tự động"
+          style={{
+            backgroundColor: theme.surfaceBg,
+            borderColor: theme.border,
+            color: theme.text,
+          }}
+          className={`fixed bottom-4 left-1/2 -translate-x-1/2 w-[min(94vw,660px)] px-3.5 py-2.5 rounded-xl border shadow-lg text-xs flex flex-wrap items-center justify-between gap-2.5 ${
+            settings.zenMode ? 'z-[55]' : 'z-40'
+          }`}
+        >
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setAutoScrollActive((v) => !v)}
+              style={{
+                backgroundColor: theme.accent,
+                color: theme.accentText,
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 cursor-pointer"
+              title={autoScrollActive ? 'Tạm dừng cuộn (Phím A để tắt)' : 'Tiếp tục cuộn tự động'}
+            >
+              {autoScrollActive ? (
+                <>
+                  <Pause className="w-3.5 h-3.5" />
+                  <span>Tạm dừng</span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-3.5 h-3.5" />
+                  <span>Tiếp tục</span>
+                </>
+              )}
+            </button>
+
+            <span
+              style={{ color: theme.muted }}
+              className="hidden sm:inline tabular-nums whitespace-nowrap"
+            >
+              {Math.round(scrollPercent)}%
+            </span>
+          </div>
+
+          <div className="flex-1 min-w-[180px] flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                setSettings((s) => ({
+                  ...s,
+                  autoScrollSpeed: clampAutoScrollSpeed((s.autoScrollSpeed || 45) - 5),
+                }))
+              }
+              style={{ borderColor: theme.border }}
+              className="p-1.5 rounded-md border hover:opacity-80 cursor-pointer shrink-0"
+              title="Giảm tốc độ cuộn"
+              aria-label="Giảm tốc độ cuộn"
+            >
+              <Minus className="w-3 h-3" />
+            </button>
+
+            <input
+              type="range"
+              aria-label="Tốc độ cuộn trang tự động"
+              min={MIN_AUTO_SCROLL_SPEED}
+              max={MAX_AUTO_SCROLL_SPEED}
+              step={5}
+              value={clampAutoScrollSpeed(settings.autoScrollSpeed)}
+              onChange={(e) =>
+                setSettings((s) => ({
+                  ...s,
+                  autoScrollSpeed: clampAutoScrollSpeed(Number(e.target.value)),
+                }))
+              }
+              style={{ accentColor: theme.accent }}
+              className="flex-1 min-w-[80px] cursor-pointer"
+            />
+
+            <button
+              type="button"
+              onClick={() =>
+                setSettings((s) => ({
+                  ...s,
+                  autoScrollSpeed: clampAutoScrollSpeed((s.autoScrollSpeed || 45) + 5),
+                }))
+              }
+              style={{ borderColor: theme.border }}
+              className="p-1.5 rounded-md border hover:opacity-80 cursor-pointer shrink-0"
+              title="Tăng tốc độ cuộn"
+              aria-label="Tăng tốc độ cuộn"
+            >
+              <Plus className="w-3 h-3" />
+            </button>
+
+            <span className="font-mono-code tabular-nums whitespace-nowrap shrink-0 text-[11px] min-w-[84px] text-right">
+              {clampAutoScrollSpeed(settings.autoScrollSpeed)} px/s ·{' '}
+              {settings.autoScrollSpeed <= 30
+                ? 'Chậm'
+                : settings.autoScrollSpeed <= 75
+                ? 'Vừa'
+                : settings.autoScrollSpeed <= 135
+                ? 'Nhanh'
+                : 'Rất nhanh'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <label
+              className="inline-flex items-center gap-1.5 cursor-pointer select-none whitespace-nowrap"
+              title="Tự chuyển sang chương tiếp theo khi cuộn hết chương"
+            >
+              <input
+                type="checkbox"
+                checked={Boolean(settings.autoScrollAutoNextChapter)}
+                onChange={(e) =>
+                  setSettings((s) => ({
+                    ...s,
+                    autoScrollAutoNextChapter: e.target.checked,
+                  }))
+                }
+                style={{ accentColor: theme.accent }}
+                className="rounded cursor-pointer"
+              />
+              <span>Qua chương</span>
+            </label>
+
+            <button
+              type="button"
+              onClick={() => {
+                setAutoScrollActive(false);
+                setShowAutoScrollBar(false);
+              }}
+              aria-label="Đóng thanh cuộn tự động"
+              title="Đóng thanh cuộn tự động"
+              className="p-1.5 rounded-md opacity-70 hover:opacity-100 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       )}
 

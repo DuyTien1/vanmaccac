@@ -1,29 +1,41 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
+  Database,
   FileCode2,
   KeyRound,
   Loader2,
+  Lock,
   Play,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Trash2,
   Upload,
 } from 'lucide-react';
 import type { AIConfig, AIModelSlot, AIProviderType, GeminiKeyItem } from '../types/xianxia';
 import { maskKeyString, parseBulkApiKeys, parseCodexToml } from '../utils/hanziScanner';
 import {
+  type DbKeyVaultState,
   DEFAULT_XINGCHI_MODELS,
+  deleteDbKeys,
   discoverXingchiModels,
+  importKeysToDbVault,
   type KeyAttemptLog,
+  resetAllDbKeys,
   runAICompletion,
   runSlotCompletion,
+  updateDbKeyStatus,
 } from '../services/aiClient';
 
 interface AISettingsViewProps {
   aiConfig: AIConfig;
   onChangeConfig: (updater: (prev: AIConfig) => AIConfig) => void;
   onKeyAttempts: (attempts: KeyAttemptLog[]) => void;
+  dbVaultInfo?: DbKeyVaultState | null;
+  dbVaultLoading?: boolean;
+  onRefreshDbVault?: () => Promise<void>;
 }
 
 const GEMINI_MODELS = [
@@ -37,6 +49,9 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
   aiConfig,
   onChangeConfig,
   onKeyAttempts,
+  dbVaultInfo,
+  dbVaultLoading = false,
+  onRefreshDbVault,
 }) => {
   const [activeTab, setActiveTab] = useState<AIProviderType>(aiConfig.activeProvider);
   const [bulkKeysInput, setBulkKeysInput] = useState('');
@@ -49,11 +64,16 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
 
   const [discoveringXingchi, setDiscoveringXingchi] = useState(false);
   const [testingProvider, setTestingProvider] = useState<AIProviderType | null>(null);
+  const [vaultBusy, setVaultBusy] = useState(false);
+  const [migratingLegacy, setMigratingLegacy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [healthInfo, setHealthInfo] = useState<{
     hasServerGeminiKey: boolean;
     hasServerXingchiKey: boolean;
+    hasSupabaseServiceRole?: boolean;
+    hasDedicatedEncryptionSecret?: boolean;
+    hasKeyVaultEncryption?: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -63,15 +83,112 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
       .catch(() => setHealthInfo(null));
   }, []);
 
-  const handleImportBulkKeys = () => {
+  const isDbVaultReady = Boolean(
+    dbVaultInfo?.configured && !dbVaultInfo?.missingTable && dbVaultInfo?.encryptionReady
+  );
+
+  const legacyGeminiKeys = aiConfig.geminiKeys.filter(
+    (k) => k.source !== 'db' && Boolean(k.key?.trim())
+  );
+  const legacyXingchiKeys = (aiConfig.xingchi.apiKeys || []).filter(
+    (k) => k.source !== 'db' && Boolean(k.key?.trim())
+  );
+  const totalLegacyKeys = legacyGeminiKeys.length + legacyXingchiKeys.length;
+
+  const replaceProviderKeys = (
+    provider: 'gemini' | 'xingchi',
+    dbKeys: GeminiKeyItem[],
+    keepLocal = true
+  ) => {
+    onChangeConfig((prev) => {
+      if (provider === 'gemini') {
+        const localRemaining = keepLocal
+          ? prev.geminiKeys.filter((k) => k.source !== 'db' && Boolean(k.key?.trim()))
+          : [];
+        return {
+          ...prev,
+          geminiKeys: [...dbKeys, ...localRemaining],
+        };
+      }
+      const localRemaining = keepLocal
+        ? (prev.xingchi.apiKeys || []).filter((k) => k.source !== 'db' && Boolean(k.key?.trim()))
+        : [];
+      return {
+        ...prev,
+        xingchi: {
+          ...prev.xingchi,
+          apiKeys: [...dbKeys, ...localRemaining],
+          bearerToken: localRemaining.length > 0 ? prev.xingchi.bearerToken : '',
+        },
+      };
+    });
+  };
+
+  const handleMigrateLegacyKeys = async () => {
+    if (!isDbVaultReady || totalLegacyKeys === 0) return;
+    setMigratingLegacy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      let addedTotal = 0;
+      if (legacyGeminiKeys.length > 0) {
+        const res = await importKeysToDbVault(
+          'gemini',
+          legacyGeminiKeys.map((k) => (k.key || '').trim()).filter(Boolean)
+        );
+        addedTotal += res.addedCount;
+        replaceProviderKeys('gemini', res.keys, false);
+      }
+      if (legacyXingchiKeys.length > 0) {
+        const res = await importKeysToDbVault(
+          'xingchi',
+          legacyXingchiKeys.map((k) => (k.key || '').trim()).filter(Boolean)
+        );
+        addedTotal += res.addedCount;
+        replaceProviderKeys('xingchi', res.keys, false);
+      }
+      setStatusMsg(
+        `Đã mã hóa & di chuyển ${totalLegacyKeys} key (${addedTotal} key mới) từ trình duyệt lên Database an toàn, đồng thời xóa sạch bản plaintext khỏi localStorage.`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Không thể di chuyển key cũ lên Database.'
+      );
+    } finally {
+      setMigratingLegacy(false);
+    }
+  };
+
+  const handleImportBulkKeys = async () => {
     const parsed = parseBulkApiKeys(bulkKeysInput);
     if (parsed.length === 0) {
       setErrorMsg('Không tìm thấy API Key hợp lệ nào (mỗi key tối thiểu 12 ký tự).');
       return;
     }
 
+    if (isDbVaultReady) {
+      setVaultBusy(true);
+      setErrorMsg(null);
+      setStatusMsg(null);
+      try {
+        const res = await importKeysToDbVault('gemini', parsed);
+        replaceProviderKeys('gemini', res.keys, true);
+        setBulkKeysInput('');
+        setStatusMsg(
+          res.addedCount > 0
+            ? `Đã mã hóa & lưu ${res.addedCount} Gemini Key mới vào Database${res.skippedCount > 0 ? ` (bỏ qua ${res.skippedCount} key trùng)` : ''}.`
+            : 'Tất cả key vừa nhập đã tồn tại trong Kho Key Database.'
+        );
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Lỗi khi lưu key vào Database.');
+      } finally {
+        setVaultBusy(false);
+      }
+      return;
+    }
+
     onChangeConfig((prev) => {
-      const existingSet = new Set(prev.geminiKeys.map((k) => k.key));
+      const existingSet = new Set(prev.geminiKeys.map((k) => k.key).filter(Boolean));
       const newItems: GeminiKeyItem[] = parsed
         .filter((k) => !existingSet.has(k))
         .map((k, idx) => ({
@@ -80,6 +197,7 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
           masked: maskKeyString(k),
           status: prev.geminiKeys.length === 0 && idx === 0 ? 'active' : 'ready',
           usageCount: 0,
+          source: 'local',
         }));
 
       return {
@@ -90,20 +208,42 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
 
     setBulkKeysInput('');
     setErrorMsg(null);
-    setStatusMsg(`Đã nhập thành công danh sách API Key vào Kho Key Gemini.`);
+    setStatusMsg('Đã nạp tạm danh sách API Key vào trình duyệt (Database Vault chưa kích hoạt).');
   };
 
-  const handleImportXingchiKeys = (rawInput: string, clearQuick = false) => {
+  const handleImportXingchiKeys = async (rawInput: string, clearQuick = false) => {
     const parsed = parseBulkApiKeys(rawInput);
     if (parsed.length === 0) {
       setErrorMsg('Không tìm thấy XingchiAPI Key hợp lệ nào (mỗi key tối thiểu 12 ký tự).');
       return;
     }
 
+    if (isDbVaultReady) {
+      setVaultBusy(true);
+      setErrorMsg(null);
+      setStatusMsg(null);
+      try {
+        const res = await importKeysToDbVault('xingchi', parsed, { activateFirst: clearQuick });
+        replaceProviderKeys('xingchi', res.keys, true);
+        if (clearQuick) setQuickXingchiToken('');
+        else setXingchiBulkKeysInput('');
+        setStatusMsg(
+          res.addedCount > 0
+            ? `Đã mã hóa & lưu ${res.addedCount} XingchiAPI Key mới vào Database.`
+            : 'Các key vừa nhập đã tồn tại trong Kho Key Database.'
+        );
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Lỗi khi lưu XingchiAPI Key vào Database.');
+      } finally {
+        setVaultBusy(false);
+      }
+      return;
+    }
+
     let addedCount = 0;
     onChangeConfig((prev) => {
       const currentKeys = prev.xingchi.apiKeys || [];
-      const existingSet = new Set(currentKeys.map((k) => k.key));
+      const existingSet = new Set(currentKeys.map((k) => k.key).filter(Boolean));
       const hasActive = currentKeys.some((k) => k.status === 'active');
       const newItems: GeminiKeyItem[] = parsed
         .filter((k) => !existingSet.has(k))
@@ -113,6 +253,7 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
           masked: maskKeyString(k),
           status: !hasActive && idx === 0 ? 'active' : 'ready',
           usageCount: 0,
+          source: 'local',
         }));
 
       addedCount = newItems.length;
@@ -137,7 +278,7 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
     setErrorMsg(null);
     setStatusMsg(
       addedCount > 0
-        ? `Đã thêm ${addedCount} key mới vào Kho Key XingchiAPI.`
+        ? `Đã thêm ${addedCount} key mới vào Kho Key XingchiAPI tạm trên trình duyệt.`
         : 'Các key vừa nhập đã có sẵn trong Kho Key XingchiAPI.'
     );
   };
@@ -172,18 +313,40 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
     return 'XingchiAPI';
   };
 
-  const handleApplyToml = () => {
+  const handleApplyToml = async () => {
     const parsed = parseCodexToml(tomlInput);
     if (Object.keys(parsed).length === 0) {
       setErrorMsg('Không nhận diện được cấu hình TOML hợp lệ.');
       return;
     }
+
+    const token = parsed.bearerToken?.trim();
+    let importedDbKeys: GeminiKeyItem[] | null = null;
+    if (token && isDbVaultReady) {
+      setVaultBusy(true);
+      try {
+        const res = await importKeysToDbVault('xingchi', [token], { activateFirst: true });
+        importedDbKeys = res.keys;
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Lỗi lưu token từ Codex TOML lên Database.');
+        setVaultBusy(false);
+        return;
+      } finally {
+        setVaultBusy(false);
+      }
+    }
+
     onChangeConfig((prev) => {
       const nextModel = parsed.model || prev.xingchi.model || 'gpt-6.1-sol';
       const currentKeys = prev.xingchi.apiKeys || [];
       let nextApiKeys = currentKeys;
-      const token = parsed.bearerToken?.trim();
-      if (token) {
+
+      if (importedDbKeys) {
+        const localRemaining = currentKeys.filter(
+          (k) => k.source !== 'db' && Boolean(k.key?.trim())
+        );
+        nextApiKeys = [...importedDbKeys, ...localRemaining];
+      } else if (token) {
         const exists = currentKeys.some((k) => k.key === token);
         if (exists) {
           nextApiKeys = currentKeys.map((k) => ({
@@ -203,17 +366,21 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
               masked: maskKeyString(token),
               status: 'active' as const,
               usageCount: 0,
+              source: 'local' as const,
             },
           ];
         }
       }
 
+      const { bearerToken: _omitted, ...parsedWithoutToken } = parsed;
+
       return {
         ...prev,
         xingchi: {
           ...prev.xingchi,
-          ...parsed,
+          ...(isDbVaultReady ? parsedWithoutToken : parsed),
           apiKeys: nextApiKeys,
+          bearerToken: isDbVaultReady ? '' : parsed.bearerToken || prev.xingchi.bearerToken,
           httpHeaders: parsed.httpHeaders
             ? { ...prev.xingchi.httpHeaders, ...parsed.httpHeaders }
             : prev.xingchi.httpHeaders,
@@ -226,7 +393,172 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
     });
     setShowTomlBox(false);
     setErrorMsg(null);
-    setStatusMsg('Đã nạp cấu hình Codex TOML và đưa Token vào Kho Key XingchiAPI.');
+    setStatusMsg(
+      isDbVaultReady
+        ? 'Đã nạp cấu hình Codex TOML và mã hóa Token vào Database Vault.'
+        : 'Đã nạp cấu hình Codex TOML và đưa Token vào Kho Key XingchiAPI.'
+    );
+  };
+
+  const handlePrioritizeKey = async (provider: 'gemini' | 'xingchi', item: GeminiKeyItem) => {
+    setErrorMsg(null);
+    if (item.source === 'db') {
+      setVaultBusy(true);
+      try {
+        const updated = await updateDbKeyStatus(provider, item.id, 'active');
+        replaceProviderKeys(provider, updated, true);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Không thể đổi key ưu tiên.');
+      } finally {
+        setVaultBusy(false);
+      }
+      return;
+    }
+
+    onChangeConfig((prev) => {
+      if (provider === 'gemini') {
+        return {
+          ...prev,
+          geminiKeys: prev.geminiKeys.map((k) => ({
+            ...k,
+            status: k.id === item.id ? 'active' : k.status === 'active' ? 'ready' : k.status,
+            lastError: k.id === item.id ? undefined : k.lastError,
+          })),
+        };
+      }
+      return {
+        ...prev,
+        xingchi: {
+          ...prev.xingchi,
+          bearerToken: item.key || prev.xingchi.bearerToken,
+          apiKeys: (prev.xingchi.apiKeys || []).map((k) => ({
+            ...k,
+            status: k.id === item.id ? 'active' : k.status === 'active' ? 'ready' : k.status,
+            lastError: k.id === item.id ? undefined : k.lastError,
+          })),
+        },
+      };
+    });
+  };
+
+  const handleDeleteSingleKey = async (provider: 'gemini' | 'xingchi', item: GeminiKeyItem) => {
+    setErrorMsg(null);
+    if (item.source === 'db') {
+      setVaultBusy(true);
+      try {
+        const updated = await deleteDbKeys(provider, 'single', item.id);
+        replaceProviderKeys(provider, updated, true);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Không thể xóa key khỏi Database.');
+      } finally {
+        setVaultBusy(false);
+      }
+      return;
+    }
+
+    onChangeConfig((prev) => {
+      if (provider === 'gemini') {
+        return {
+          ...prev,
+          geminiKeys: prev.geminiKeys.filter((k) => k.id !== item.id),
+        };
+      }
+      const remaining = (prev.xingchi.apiKeys || []).filter((k) => k.id !== item.id);
+      return {
+        ...prev,
+        xingchi: {
+          ...prev.xingchi,
+          apiKeys: remaining,
+          bearerToken:
+            remaining.find((k) => k.source !== 'db' && k.status === 'active')?.key ||
+            remaining.find((k) => k.source !== 'db')?.key ||
+            '',
+        },
+      };
+    });
+  };
+
+  const handleResetAllKeys = async (provider: 'gemini' | 'xingchi') => {
+    setErrorMsg(null);
+    if (isDbVaultReady) {
+      setVaultBusy(true);
+      try {
+        const updated = await resetAllDbKeys(provider);
+        replaceProviderKeys(provider, updated, true);
+        setStatusMsg(`Đã khôi phục toàn bộ key ${provider === 'gemini' ? 'Gemini' : 'XingchiAPI'} trong Database.`);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Không thể khôi phục kho key.');
+      } finally {
+        setVaultBusy(false);
+      }
+      return;
+    }
+
+    onChangeConfig((prev) => {
+      if (provider === 'gemini') {
+        return {
+          ...prev,
+          geminiKeys: prev.geminiKeys.map((k, idx) => ({
+            ...k,
+            status: idx === 0 ? 'active' : 'ready',
+            lastError: undefined,
+          })),
+        };
+      }
+      const restored = (prev.xingchi.apiKeys || []).map((k, idx) => ({
+        ...k,
+        status: idx === 0 ? ('active' as const) : ('ready' as const),
+        lastError: undefined,
+      }));
+      return {
+        ...prev,
+        xingchi: {
+          ...prev.xingchi,
+          apiKeys: restored,
+          bearerToken: restored[0]?.key || prev.xingchi.bearerToken,
+        },
+      };
+    });
+  };
+
+  const handleDeleteExhaustedKeys = async (provider: 'gemini' | 'xingchi') => {
+    setErrorMsg(null);
+    if (isDbVaultReady) {
+      setVaultBusy(true);
+      try {
+        const updated = await deleteDbKeys(provider, 'exhausted');
+        replaceProviderKeys(provider, updated, true);
+        setStatusMsg('Đã dọn dẹp các key hết quota / không hợp lệ khỏi Database.');
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Không thể dọn key lỗi.');
+      } finally {
+        setVaultBusy(false);
+      }
+      return;
+    }
+
+    onChangeConfig((prev) => {
+      if (provider === 'gemini') {
+        return {
+          ...prev,
+          geminiKeys: prev.geminiKeys.filter(
+            (k) => k.status !== 'quota_exhausted' && k.status !== 'invalid'
+          ),
+        };
+      }
+      const kept = (prev.xingchi.apiKeys || []).filter(
+        (k) => k.status !== 'quota_exhausted' && k.status !== 'invalid'
+      );
+      return {
+        ...prev,
+        xingchi: {
+          ...prev.xingchi,
+          apiKeys: kept,
+          bearerToken:
+            kept.find((k) => k.status === 'active')?.key || kept[0]?.key || '',
+        },
+      };
+    });
   };
 
   const handleFetchXingchiModels = async () => {
@@ -401,18 +733,20 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
   };
 
   return (
-    <div className="mx-auto max-w-[1200px] px-6 py-8 space-y-8">
-      <div className="editorial-rule-top pt-4 flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-[#E3DDD1] dark:border-[#232725]">
+    <div className="mx-auto max-w-[1440px] px-4 sm:px-7 py-6 sm:py-8 space-y-7">
+      <div className="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-[var(--line)]">
         <div className="space-y-1.5">
-          <div className="flex items-center gap-2 text-xs text-[#666058] dark:text-[#9D978E]">
-            <span className="font-medium text-[#2C5E4F] dark:text-[#5B9A84]">Thiết Lập Thư Phòng</span>
+          <div className="flex items-center gap-2 text-xs font-medium text-[var(--muted)]">
+            <span className="font-semibold uppercase tracking-[0.06em] text-[var(--accent-text)]">
+              Thiết Lập Thư Phòng
+            </span>
             <span aria-hidden="true">·</span>
             <span>Dự Phòng Hai Tầng</span>
           </div>
-          <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+          <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[var(--ink)]">
             Cấu Hình AI Toàn Website &amp; Kho Key
           </h1>
-          <p className="text-sm text-[#666058] dark:text-[#9D978E]">
+          <p className="text-sm text-[var(--muted)]">
             Chọn 1 <strong>Model AI Chính</strong> và 1 <strong>Model AI Phụ</strong> từ các provider đã kết nối. Mọi tác vụ dịch truyện và sửa lỗi Hán tự sẽ chạy Model Chính trước, nếu gặp lỗi tự động gọi Model Phụ.
           </p>
         </div>
@@ -421,7 +755,7 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
           type="button"
           onClick={handleTestWebsitePipeline}
           disabled={testingPipeline}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] disabled:opacity-50 dark:bg-[#4D8B76] dark:text-[#0D0F0E] cursor-pointer"
+          className="inline-flex items-center gap-1.5 h-10 px-5 text-xs font-semibold rounded-full bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] disabled:opacity-50 cursor-pointer transition-colors"
         >
           {testingPipeline ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -432,10 +766,112 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
         </button>
       </div>
 
+      {/* Database Key Vault & Zero Plaintext Security Banner */}
+      <div className="tendly-card p-5 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                isDbVaultReady
+                  ? 'bg-[#213a26]/10 text-[#213a26] dark:bg-[#8ec99a]/15 dark:text-[#8ec99a]'
+                  : 'bg-[#9A3412]/10 text-[#9A3412] dark:text-[#E07A5F]'
+              }`}
+            >
+              {isDbVaultReady ? (
+                <ShieldCheck className="w-5 h-5" />
+              ) : (
+                <Database className="w-5 h-5" />
+              )}
+            </div>
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-semibold text-[var(--ink)]">
+                  Kho Lưu Trữ API Key Trong Database (Zero Plaintext)
+                </h2>
+                {isDbVaultReady ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#213a26] text-[#fdfbf3] dark:bg-[#8ec99a] dark:text-[#0d1910]">
+                    <Lock className="w-3 h-3" />
+                    <span>Đã bật AES-256-GCM · RLS Locked</span>
+                  </span>
+                ) : dbVaultInfo?.missingTable ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#9A3412]/12 text-[#9A3412] dark:text-[#FCA5A5]">
+                    Chưa chạy SQL Schema
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#9A3412]/12 text-[#9A3412] dark:text-[#FCA5A5]">
+                    Chưa kết nối Service Role
+                  </span>
+                )}
+              </div>
+
+              {isDbVaultReady ? (
+                <p className="text-xs text-[var(--muted)] leading-relaxed">
+                  API Key được mã hóa bằng <strong>AES-256-GCM</strong> trên máy chủ trước khi ghi vào bảng{' '}
+                  <code className="font-mono-code text-[11px]">public.ai_provider_keys</code> (RLS chặn toàn bộ truy cập từ trình duyệt). Trình duyệt chỉ nhận chuỗi che dấu (<code className="font-mono-code text-[11px]">AIza••••1234</code>).
+                  {!dbVaultInfo?.hasDedicatedEncryptionSecret && (
+                    <span className="block mt-1 text-[#9A3412] dark:text-[#E07A5F]">
+                      Khuyên dùng: Hãy thêm biến môi trường <code className="font-mono-code">API_KEY_ENCRYPTION_SECRET</code> trên máy chủ để tách biệt khóa mã hóa khỏi Database key.
+                    </span>
+                  )}
+                </p>
+              ) : dbVaultInfo?.missingTable ? (
+                <p className="text-xs text-[#9A3412] dark:text-[#FCA5A5] leading-relaxed">
+                  Supabase thiếu bảng <code className="font-mono-code">ai_provider_keys</code> /{' '}
+                  <code className="font-mono-code">ai_settings</code>. Hãy mở Supabase SQL Editor và chạy toàn bộ file{' '}
+                  <code className="font-mono-code">supabase/schema.sql</code> rồi bấm Làm mới.
+                </p>
+              ) : (
+                <p className="text-xs text-[var(--muted)] leading-relaxed">
+                  Để lưu API Key trực tiếp vào Supabase an toàn, máy chủ cần biến môi trường{' '}
+                  <code className="font-mono-code">SUPABASE_SERVICE_ROLE_KEY</code> (và{' '}
+                  <code className="font-mono-code">API_KEY_ENCRYPTION_SECRET</code>). Trong khi chưa cấu hình, key mới tạm lưu trên trình duyệt.
+                </p>
+              )}
+            </div>
+          </div>
+
+          {onRefreshDbVault && (
+            <button
+              type="button"
+              onClick={() => void onRefreshDbVault()}
+              disabled={dbVaultLoading}
+              className="inline-flex items-center gap-1.5 h-8 px-3.5 text-xs font-medium rounded-full border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] cursor-pointer shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${dbVaultLoading ? 'animate-spin' : ''}`} />
+              <span>Làm mới kho</span>
+            </button>
+          )}
+        </div>
+
+        {isDbVaultReady && totalLegacyKeys > 0 && (
+          <div className="p-3.5 rounded-xl border border-[#9A3412]/30 bg-[#9A3412]/5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 text-xs text-[#9A3412] dark:text-[#FCA5A5]">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                Phát hiện <strong>{totalLegacyKeys} API Key</strong> cũ đang lưu dạng plaintext trong trình duyệt (<code className="font-mono-code">localStorage</code>). Bấm nút bên cạnh để mã hóa đẩy lên Database và xóa khỏi trình duyệt.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleMigrateLegacyKeys()}
+              disabled={migratingLegacy}
+              className="inline-flex items-center gap-1.5 h-8 px-4 text-xs font-semibold rounded-full bg-[#213a26] text-[#fdfbf3] dark:bg-[#8ec99a] dark:text-[#0d1910] hover:opacity-90 cursor-pointer shrink-0"
+            >
+              {migratingLegacy ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Lock className="w-3.5 h-3.5" />
+              )}
+              <span>Mã hóa &amp; Chuyển lên Database ngay</span>
+            </button>
+          </div>
+        )}
+      </div>
+
       {/* Global Website Primary & Secondary AI Selector */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {/* PRIMARY SLOT */}
-        <div className="p-5 rounded-xl border-2 border-[#2C5E4F] dark:border-[#4D8B76] bg-[#2C5E4F]/[0.04] dark:bg-[#4D8B76]/[0.08] space-y-3.5">
+        <div className="tendly-card p-5 border-2 border-[var(--accent)] space-y-3.5">
           <div className="flex items-center justify-between gap-2">
             <div>
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[#2C5E4F] dark:text-[#6EE7B7]">
@@ -728,11 +1164,16 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
               <div className="flex justify-end">
                 <button
                   type="button"
-                  onClick={handleImportBulkKeys}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E] cursor-pointer"
+                  disabled={vaultBusy}
+                  onClick={() => void handleImportBulkKeys()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E] disabled:opacity-50 cursor-pointer"
                 >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  <span>Import vào hàng đợi Key</span>
+                  {vaultBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <KeyRound className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isDbVaultReady ? 'Mã hóa & Lưu vào Database' : 'Import vào hàng đợi Key'}</span>
                 </button>
               </div>
             </div>
@@ -747,16 +1188,8 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() =>
-                    onChangeConfig((prev) => ({
-                      ...prev,
-                      geminiKeys: prev.geminiKeys.map((k, idx) => ({
-                        ...k,
-                        status: idx === 0 ? 'active' : 'ready',
-                        lastError: undefined,
-                      })),
-                    }))
-                  }
+                  disabled={vaultBusy}
+                  onClick={() => void handleResetAllKeys('gemini')}
                   className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:text-[#1C1917] cursor-pointer"
                 >
                   <RotateCcw className="w-3 h-3" />
@@ -764,14 +1197,8 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    onChangeConfig((prev) => ({
-                      ...prev,
-                      geminiKeys: prev.geminiKeys.filter(
-                        (k) => k.status !== 'quota_exhausted' && k.status !== 'invalid'
-                      ),
-                    }))
-                  }
+                  disabled={vaultBusy}
+                  onClick={() => void handleDeleteExhaustedKeys('gemini')}
                   className="px-2.5 py-1 text-[11px] font-medium rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#9A3412] dark:text-[#E07A5F] cursor-pointer"
                 >
                   Xóa key hết quota / lỗi
@@ -789,6 +1216,7 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
                   <tr className="border-b border-[#E5DFD3] dark:border-[#242826] text-[#6B655E] dark:text-[#9D978E]">
                     <th className="py-2.5 px-4">#</th>
                     <th className="py-2.5 px-4">API Key</th>
+                    <th className="py-2.5 px-4">Lưu trữ</th>
                     <th className="py-2.5 px-4">Trạng Thái</th>
                     <th className="py-2.5 px-4 text-right">Đã gọi</th>
                     <th className="py-2.5 px-4">Ghi chú</th>
@@ -804,6 +1232,18 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
                         <td className="py-2.5 px-4 font-mono-code text-[#1C1917] dark:text-[#EAE6DF]">
                           {item.masked}
                         </td>
+                        <td className="py-2.5 px-4">
+                          {item.source === 'db' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#213a26]/10 text-[#213a26] dark:bg-[#8ec99a]/15 dark:text-[#8ec99a]">
+                              <Lock className="w-2.5 h-2.5" />
+                              Database
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#9A3412]/10 text-[#9A3412] dark:text-[#FCA5A5]">
+                              Trình duyệt
+                            </span>
+                          )}
+                        </td>
                         <td className={`py-2.5 px-4 font-medium ${st.cls}`}>{st.text}</td>
                         <td className="py-2.5 px-4 text-right font-mono-code">
                           {item.usageCount}
@@ -814,33 +1254,16 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
                         <td className="py-2.5 px-4 text-right space-x-2 whitespace-nowrap">
                           <button
                             type="button"
-                            onClick={() =>
-                              onChangeConfig((prev) => ({
-                                ...prev,
-                                geminiKeys: prev.geminiKeys.map((k) => ({
-                                  ...k,
-                                  status:
-                                    k.id === item.id
-                                      ? 'active'
-                                      : k.status === 'active'
-                                      ? 'ready'
-                                      : k.status,
-                                  lastError: k.id === item.id ? undefined : k.lastError,
-                                })),
-                              }))
-                            }
+                            disabled={vaultBusy}
+                            onClick={() => void handlePrioritizeKey('gemini', item)}
                             className="text-[#2C5E4F] dark:text-[#4D8B76] hover:underline cursor-pointer"
                           >
                             Ưu tiên
                           </button>
                           <button
                             type="button"
-                            onClick={() =>
-                              onChangeConfig((prev) => ({
-                                ...prev,
-                                geminiKeys: prev.geminiKeys.filter((k) => k.id !== item.id),
-                              }))
-                            }
+                            disabled={vaultBusy}
+                            onClick={() => void handleDeleteSingleKey('gemini', item)}
                             className="text-[#78716C] hover:text-[#9A3412] cursor-pointer"
                             title="Xóa key"
                           >
@@ -917,8 +1340,9 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={handleApplyToml}
-                  className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E] cursor-pointer"
+                  disabled={vaultBusy}
+                  onClick={() => void handleApplyToml()}
+                  className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E] disabled:opacity-50 cursor-pointer"
                 >
                   Áp dụng cấu hình TOML
                 </button>
@@ -973,7 +1397,7 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
-                      handleImportXingchiKeys(quickXingchiToken, true);
+                      void handleImportXingchiKeys(quickXingchiToken, true);
                     }
                   }}
                   placeholder="Nhập 1 key sk-... rồi bấm Thêm"
@@ -981,8 +1405,9 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
                 />
                 <button
                   type="button"
-                  onClick={() => handleImportXingchiKeys(quickXingchiToken, true)}
-                  className="px-3 py-2 text-xs font-medium rounded-lg border border-[#2C5E4F] text-[#2C5E4F] dark:border-[#4D8B76] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/10 whitespace-nowrap cursor-pointer"
+                  disabled={vaultBusy}
+                  onClick={() => void handleImportXingchiKeys(quickXingchiToken, true)}
+                  className="px-3 py-2 text-xs font-medium rounded-lg border border-[#2C5E4F] text-[#2C5E4F] dark:border-[#4D8B76] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/10 whitespace-nowrap disabled:opacity-50 cursor-pointer"
                 >
                   Thêm vào kho
                 </button>
@@ -1208,11 +1633,18 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
             <div className="flex justify-end">
               <button
                 type="button"
-                onClick={() => handleImportXingchiKeys(xingchiBulkKeysInput, false)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E] cursor-pointer"
+                disabled={vaultBusy}
+                onClick={() => void handleImportXingchiKeys(xingchiBulkKeysInput, false)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E] disabled:opacity-50 cursor-pointer"
               >
-                <KeyRound className="w-3.5 h-3.5" />
-                <span>Import vào hàng đợi Key XingchiAPI</span>
+                {vaultBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <KeyRound className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {isDbVaultReady ? 'Mã hóa & Lưu vào Database' : 'Import vào hàng đợi Key XingchiAPI'}
+                </span>
               </button>
             </div>
           </div>
@@ -1226,23 +1658,8 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() =>
-                    onChangeConfig((prev) => {
-                      const restored = (prev.xingchi.apiKeys || []).map((k, idx) => ({
-                        ...k,
-                        status: idx === 0 ? ('active' as const) : ('ready' as const),
-                        lastError: undefined,
-                      }));
-                      return {
-                        ...prev,
-                        xingchi: {
-                          ...prev.xingchi,
-                          apiKeys: restored,
-                          bearerToken: restored[0]?.key || prev.xingchi.bearerToken,
-                        },
-                      };
-                    })
-                  }
+                  disabled={vaultBusy}
+                  onClick={() => void handleResetAllKeys('xingchi')}
                   className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:text-[#1C1917] cursor-pointer"
                 >
                   <RotateCcw className="w-3 h-3" />
@@ -1250,22 +1667,8 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    onChangeConfig((prev) => {
-                      const kept = (prev.xingchi.apiKeys || []).filter(
-                        (k) => k.status !== 'quota_exhausted' && k.status !== 'invalid'
-                      );
-                      return {
-                        ...prev,
-                        xingchi: {
-                          ...prev.xingchi,
-                          apiKeys: kept,
-                          bearerToken:
-                            kept.find((k) => k.status === 'active')?.key || kept[0]?.key || '',
-                        },
-                      };
-                    })
-                  }
+                  disabled={vaultBusy}
+                  onClick={() => void handleDeleteExhaustedKeys('xingchi')}
                   className="px-2.5 py-1 text-[11px] font-medium rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#9A3412] dark:text-[#E07A5F] cursor-pointer"
                 >
                   Xóa key hết quota / lỗi
@@ -1283,6 +1686,7 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
                   <tr className="border-b border-[#E5DFD3] dark:border-[#242826] text-[#6B655E] dark:text-[#9D978E]">
                     <th className="py-2.5 px-4">#</th>
                     <th className="py-2.5 px-4">API Key</th>
+                    <th className="py-2.5 px-4">Lưu trữ</th>
                     <th className="py-2.5 px-4">Trạng Thái</th>
                     <th className="py-2.5 px-4 text-right">Đã gọi</th>
                     <th className="py-2.5 px-4">Ghi chú</th>
@@ -1298,6 +1702,18 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
                         <td className="py-2.5 px-4 font-mono-code text-[#1C1917] dark:text-[#EAE6DF]">
                           {item.masked}
                         </td>
+                        <td className="py-2.5 px-4">
+                          {item.source === 'db' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#213a26]/10 text-[#213a26] dark:bg-[#8ec99a]/15 dark:text-[#8ec99a]">
+                              <Lock className="w-2.5 h-2.5" />
+                              Database
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#9A3412]/10 text-[#9A3412] dark:text-[#FCA5A5]">
+                              Trình duyệt
+                            </span>
+                          )}
+                        </td>
                         <td className={`py-2.5 px-4 font-medium ${st.cls}`}>{st.text}</td>
                         <td className="py-2.5 px-4 text-right font-mono-code">
                           {item.usageCount}
@@ -1308,49 +1724,16 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
                         <td className="py-2.5 px-4 text-right space-x-2 whitespace-nowrap">
                           <button
                             type="button"
-                            onClick={() =>
-                              onChangeConfig((prev) => ({
-                                ...prev,
-                                xingchi: {
-                                  ...prev.xingchi,
-                                  bearerToken: item.key,
-                                  apiKeys: (prev.xingchi.apiKeys || []).map((k) => ({
-                                    ...k,
-                                    status:
-                                      k.id === item.id
-                                        ? ('active' as const)
-                                        : k.status === 'active'
-                                        ? ('ready' as const)
-                                        : k.status,
-                                    lastError: k.id === item.id ? undefined : k.lastError,
-                                  })),
-                                },
-                              }))
-                            }
+                            disabled={vaultBusy}
+                            onClick={() => void handlePrioritizeKey('xingchi', item)}
                             className="text-[#2C5E4F] dark:text-[#4D8B76] hover:underline cursor-pointer"
                           >
                             Ưu tiên
                           </button>
                           <button
                             type="button"
-                            onClick={() =>
-                              onChangeConfig((prev) => {
-                                const remaining = (prev.xingchi.apiKeys || []).filter(
-                                  (k) => k.id !== item.id
-                                );
-                                return {
-                                  ...prev,
-                                  xingchi: {
-                                    ...prev.xingchi,
-                                    apiKeys: remaining,
-                                    bearerToken:
-                                      remaining.find((k) => k.status === 'active')?.key ||
-                                      remaining[0]?.key ||
-                                      '',
-                                  },
-                                };
-                              })
-                            }
+                            disabled={vaultBusy}
+                            onClick={() => void handleDeleteSingleKey('xingchi', item)}
                             className="text-[#78716C] hover:text-[#9A3412] cursor-pointer"
                             title="Xóa key"
                           >

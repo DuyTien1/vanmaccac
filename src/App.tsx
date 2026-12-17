@@ -1,6 +1,24 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
-import { Lock, Moon, ShieldCheck, Sun } from 'lucide-react';
+import {
+  BookMarked,
+  BookOpen,
+  ChevronRight,
+  Cloud,
+  HardDriveDownload,
+  Languages,
+  Library,
+  Lock,
+  Menu,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  SearchCheck,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sun,
+  X,
+} from 'lucide-react';
 import { INITIAL_GLOSSARY, SAMPLE_NOVELS } from './data/sampleNovels';
 import type {
   AIConfig,
@@ -12,17 +30,20 @@ import type {
   NovelMediaItem,
 } from './types/xianxia';
 import {
+  type DbKeyVaultState,
   DEFAULT_XINGCHI_MODELS,
+  fetchDbKeyVault,
   type KeyAttemptLog,
+  saveDbAiSettings,
   setAdminAuthToken,
   setAdminUnauthorizedHandler,
 } from './services/aiClient';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import {
-  deleteGlossaryEntryFromCloud,
-  deleteNovelFromCloud,
+  deleteGlossaryEntryUnified,
+  deleteNovelUnified,
   fetchPublishedPublicNovels,
-  syncGlossaryEntriesToCloud,
+  syncGlossaryEntriesUnified,
 } from './services/supabaseSync';
 import { LibraryView } from './components/LibraryView';
 import { ReaderView } from './components/ReaderView';
@@ -95,7 +116,17 @@ function getDefaultModelForProvider(cfg: AIConfig, provider: AIProviderType): st
 
 function mergeSavedAIConfig(saved: Partial<AIConfig> | null | undefined): AIConfig {
   if (!saved || typeof saved !== 'object') return DEFAULT_AI_CONFIG;
-  const savedXingchiKeys = Array.isArray(saved.xingchi?.apiKeys) ? saved.xingchi.apiKeys : [];
+  const savedGeminiKeys: GeminiKeyItem[] = Array.isArray(saved.geminiKeys)
+    ? saved.geminiKeys
+        .filter((k) => k && k.source !== 'db' && typeof k.key === 'string' && k.key.trim().length > 0)
+        .map((k) => ({ ...k, source: 'local' as const }))
+    : DEFAULT_AI_CONFIG.geminiKeys;
+
+  const savedXingchiKeys = Array.isArray(saved.xingchi?.apiKeys)
+    ? saved.xingchi.apiKeys
+        .filter((k) => k && k.source !== 'db' && typeof k.key === 'string' && k.key.trim().length > 0)
+        .map((k) => ({ ...k, source: 'local' as const }))
+    : [];
   const legacyBearer = (saved.xingchi?.bearerToken || '').trim();
   const migratedXingchiKeys: GeminiKeyItem[] =
     savedXingchiKeys.length > 0
@@ -107,16 +138,18 @@ function mergeSavedAIConfig(saved: Partial<AIConfig> | null | undefined): AIConf
           masked: maskKeyString(k),
           status: idx === 0 ? 'active' : 'ready',
           usageCount: 0,
+          source: 'local' as const,
         }))
       : [];
 
   const base: AIConfig = {
     ...DEFAULT_AI_CONFIG,
     ...saved,
-    geminiKeys: Array.isArray(saved.geminiKeys) ? saved.geminiKeys : DEFAULT_AI_CONFIG.geminiKeys,
+    geminiKeys: savedGeminiKeys,
     xingchi: {
       ...DEFAULT_AI_CONFIG.xingchi,
       ...(saved.xingchi || {}),
+      bearerToken: migratedXingchiKeys.length > 0 ? legacyBearer : '',
       wireApi:
         (saved.xingchi?.baseUrl || DEFAULT_AI_CONFIG.xingchi.baseUrl).toLowerCase().includes('xingchiapi.com')
           ? 'responses'
@@ -234,8 +267,105 @@ export default function App() {
     }
   });
   const [isAdminLoginOpen, setIsAdminLoginOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('vanmaccac_sidebar_rail_v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [dbVaultInfo, setDbVaultInfo] = useState<DbKeyVaultState | null>(null);
+  const [dbVaultLoading, setDbVaultLoading] = useState(false);
+  const [serverDbMode, setServerDbMode] = useState<'postgres' | 'service_role' | 'none'>('none');
+  const lastSavedDbSettingsSigRef = useRef<string>('');
 
   const isAdmin = Boolean(adminSession?.token);
+
+  const buildNonSecretSettingsSig = (cfg: AIConfig): string =>
+    JSON.stringify({
+      activeProvider: cfg.activeProvider,
+      autoFallback: cfg.autoFallback,
+      primarySlot: cfg.primarySlot,
+      secondarySlot: cfg.secondarySlot,
+      geminiModel: cfg.geminiModel,
+      xingchi: {
+        baseUrl: cfg.xingchi.baseUrl,
+        modelCatalogUrl: cfg.xingchi.modelCatalogUrl,
+        model: cfg.xingchi.model,
+        wireApi: cfg.xingchi.wireApi,
+        httpHeaders: cfg.xingchi.httpHeaders,
+        discoveredModels: cfg.xingchi.discoveredModels,
+      },
+    });
+
+  const refreshDbKeyVault = useCallback(async () => {
+    if (!adminSession?.token) return;
+    setDbVaultLoading(true);
+    try {
+      const vault = await fetchDbKeyVault();
+      setDbVaultInfo(vault);
+
+      setAiConfig((prev) => {
+        const localGemini = prev.geminiKeys.filter(
+          (k) => k.source !== 'db' && typeof k.key === 'string' && k.key.trim().length > 0
+        );
+        const localXingchi = (prev.xingchi.apiKeys || []).filter(
+          (k) => k.source !== 'db' && typeof k.key === 'string' && k.key.trim().length > 0
+        );
+
+        const nextGeminiKeys = vault.configured && !vault.missingTable
+          ? [...vault.geminiKeys, ...localGemini]
+          : prev.geminiKeys;
+
+        const nextXingchiKeys = vault.configured && !vault.missingTable
+          ? [...vault.xingchiKeys, ...localXingchi]
+          : prev.xingchi.apiKeys;
+
+        const mergedSettings = vault.settings;
+        const nextConfig: AIConfig = {
+          ...prev,
+          ...(mergedSettings
+            ? {
+                activeProvider: mergedSettings.activeProvider,
+                autoFallback: mergedSettings.autoFallback,
+                primarySlot: mergedSettings.primarySlot,
+                secondarySlot: mergedSettings.secondarySlot,
+                geminiModel: mergedSettings.geminiModel,
+              }
+            : {}),
+          geminiKeys: nextGeminiKeys,
+          xingchi: {
+            ...prev.xingchi,
+            ...(mergedSettings?.xingchi || {}),
+            apiKeys: nextXingchiKeys,
+            bearerToken: localXingchi.length > 0 ? prev.xingchi.bearerToken : '',
+            discoveredModels: Array.from(
+              new Set([
+                ...(mergedSettings?.xingchi?.discoveredModels || prev.xingchi.discoveredModels || []),
+                ...DEFAULT_XINGCHI_MODELS,
+              ])
+            ),
+          },
+        };
+
+        lastSavedDbSettingsSigRef.current = buildNonSecretSettingsSig(nextConfig);
+        return nextConfig;
+      });
+    } catch {
+      // ignore transient network errors; AISettingsView will show status cleanly
+    } finally {
+      setDbVaultLoading(false);
+    }
+  }, [adminSession?.token]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('vanmaccac_sidebar_rail_v1', sidebarCollapsed ? 'true' : 'false');
+    } catch {
+      // ignore
+    }
+  }, [sidebarCollapsed]);
 
   useEffect(() => {
     setAdminAuthToken(adminSession?.token ?? null);
@@ -284,6 +414,15 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (adminSession?.token) {
+      void refreshDbKeyVault();
+    } else {
+      setDbVaultInfo(null);
+      lastSavedDbSettingsSigRef.current = '';
+    }
+  }, [adminSession?.token, refreshDbKeyVault]);
+
   function STORAGE_AI_CONFIG_KEY_SAFE() {
     return STORAGE_AI_KEY;
   }
@@ -291,6 +430,16 @@ export default function App() {
   useEffect(() => {
     let active = true;
     let authUnsub: (() => void) | null = null;
+
+    fetch('/api/health')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((h: { hasDatabaseUrl?: boolean; hasSupabaseServiceRole?: boolean } | null) => {
+        if (!active || !h) return;
+        if (h.hasDatabaseUrl) setServerDbMode('postgres');
+        else if (h.hasSupabaseServiceRole) setServerDbMode('service_role');
+        else setServerDbMode('none');
+      })
+      .catch(() => {});
 
     if (isSupabaseConfigured && supabase) {
       void supabase.auth.getSession().then(({ data }) => {
@@ -381,12 +530,39 @@ export default function App() {
   }, [glossary]);
 
   useEffect(() => {
+    // NEVER store DB-backed API key metadata or DB keys in browser localStorage.
+    // Only non-secret preferences and unmigrated legacy local keys (if any) stay in localStorage.
     try {
-      localStorage.setItem(STORAGE_AI_KEY, JSON.stringify(aiConfig));
+      const localGemini = aiConfig.geminiKeys.filter(
+        (k) => k.source !== 'db' && typeof k.key === 'string' && k.key.trim().length > 0
+      );
+      const localXingchi = (aiConfig.xingchi.apiKeys || []).filter(
+        (k) => k.source !== 'db' && typeof k.key === 'string' && k.key.trim().length > 0
+      );
+      const safeForLocalStorage: AIConfig = {
+        ...aiConfig,
+        geminiKeys: localGemini,
+        xingchi: {
+          ...aiConfig.xingchi,
+          apiKeys: localXingchi,
+          bearerToken: localXingchi.length > 0 ? aiConfig.xingchi.bearerToken : '',
+        },
+      };
+      localStorage.setItem(STORAGE_AI_KEY, JSON.stringify(safeForLocalStorage));
     } catch {
       // ignore
     }
-  }, [aiConfig]);
+
+    if (!isAdmin || !dbVaultInfo?.configured || dbVaultInfo.missingTable) return;
+    const sig = buildNonSecretSettingsSig(aiConfig);
+    if (sig === lastSavedDbSettingsSigRef.current) return;
+
+    const timer = setTimeout(() => {
+      lastSavedDbSettingsSigRef.current = sig;
+      void saveDbAiSettings(aiConfig).catch(() => {});
+    }, 550);
+    return () => clearTimeout(timer);
+  }, [aiConfig, isAdmin, dbVaultInfo?.configured, dbVaultInfo?.missingTable]);
 
   // Synchronize Gemini & XingchiAPI key queue statuses from backend key-rotation attempts
   const handleKeyAttempts = (attempts: KeyAttemptLog[]) => {
@@ -397,13 +573,21 @@ export default function App() {
       providerAttempts: KeyAttemptLog[]
     ): GeminiKeyItem[] => {
       if (providerAttempts.length === 0) return vault;
+      const succeededOtherKeyId = providerAttempts.find((a) => a.status === 'success')?.keyId;
+      const succeededOtherLegacy = providerAttempts.some(
+        (a) => a.source === 'vault' && a.status === 'success'
+      );
+
       return vault.map((k, idx) => {
-        const match = providerAttempts.find((a) => a.source === 'vault' && a.index === idx);
+        const match =
+          (k.source === 'db'
+            ? providerAttempts.find((a) => a.source === 'db' && a.keyId === k.id)
+            : providerAttempts.find((a) => a.source === 'vault' && a.index === idx)) || undefined;
+
         if (!match) {
-          const succeededOther = providerAttempts.some(
-            (a) => a.source === 'vault' && a.status === 'success' && a.index !== idx
-          );
-          if (succeededOther && k.status === 'active') {
+          const anotherSucceeded =
+            (succeededOtherKeyId && k.id !== succeededOtherKeyId) || succeededOtherLegacy;
+          if (anotherSucceeded && k.status === 'active') {
             return { ...k, status: 'ready' as const };
           }
           return k;
@@ -436,10 +620,10 @@ export default function App() {
     setAiConfig((prev) => {
       const nextGeminiKeys = applyVaultAttempts(prev.geminiKeys, geminiAttempts);
       const nextXingchiKeys = applyVaultAttempts(prev.xingchi.apiKeys || [], xingchiAttempts);
-      const activeXingchiKey =
-        nextXingchiKeys.find((k) => k.status === 'active')?.key ||
-        nextXingchiKeys.find((k) => k.status === 'ready')?.key ||
-        prev.xingchi.bearerToken;
+      const activeLocalXingchiKey =
+        nextXingchiKeys.find((k) => k.source !== 'db' && k.status === 'active')?.key ||
+        nextXingchiKeys.find((k) => k.source !== 'db' && k.status === 'ready')?.key ||
+        '';
 
       return {
         ...prev,
@@ -447,7 +631,7 @@ export default function App() {
         xingchi: {
           ...prev.xingchi,
           apiKeys: nextXingchiKeys,
-          bearerToken: activeXingchiKey,
+          bearerToken: activeLocalXingchiKey || (nextXingchiKeys.some((k) => k.source === 'db') ? '' : prev.xingchi.bearerToken),
         },
       };
     });
@@ -464,6 +648,15 @@ export default function App() {
   const handleAdminLogout = () => {
     setAdminSession(null);
     setAdminAuthToken(null);
+    setDbVaultInfo(null);
+    setAiConfig((prev) => ({
+      ...prev,
+      geminiKeys: prev.geminiKeys.filter((k) => k.source !== 'db'),
+      xingchi: {
+        ...prev.xingchi,
+        apiKeys: (prev.xingchi.apiKeys || []).filter((k) => k.source !== 'db'),
+      },
+    }));
     try {
       sessionStorage.removeItem('vanmaccac_admin_session_v1');
     } catch {
@@ -555,8 +748,8 @@ export default function App() {
       return [syncedEntry, ...prev];
     });
 
-    if (autoCloudSync && supabaseUser && syncedEntry) {
-      void syncGlossaryEntriesToCloud(supabaseUser.id, [syncedEntry]).catch(() => {});
+    if (autoCloudSync && syncedEntry) {
+      void syncGlossaryEntriesUnified(supabaseUser?.id, [syncedEntry]).catch(() => {});
     }
   };
 
@@ -809,8 +1002,8 @@ export default function App() {
       return remaining;
     });
 
-    if (autoCloudSync && supabaseUser && deletedTarget && deletedTarget.syncStatus !== 'local_only') {
-      void deleteNovelFromCloud(supabaseUser.id, novelId).catch(() => {});
+    if (autoCloudSync && deletedTarget && deletedTarget.syncStatus !== 'local_only') {
+      void deleteNovelUnified(supabaseUser?.id, novelId).catch(() => {});
     }
 
     try {
@@ -1003,130 +1196,426 @@ export default function App() {
     );
   };
 
-  const allNavLinks: Array<{ id: AppView; label: string }> = [
-    { id: 'library', label: 'Tàng Kinh Các' },
-    { id: 'reader', label: 'Đọc Truyện' },
-    { id: 'batch', label: 'Dịch Hàng Loạt' },
-    { id: 'auditor', label: 'Rà Soát Hán Tự' },
-    { id: 'settings', label: 'Cấu Hình AI' },
+  const allNavLinks: Array<{
+    id: AppView;
+    label: string;
+    group: 'read' | 'studio';
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: string | number;
+    badgeHot?: boolean;
+  }> = [
+    {
+      id: 'library',
+      label: 'Tàng Kinh Các',
+      group: 'read',
+      icon: Library,
+      badge: novels.length > 0 ? novels.length : undefined,
+    },
+    {
+      id: 'reader',
+      label: 'Đọc Truyện',
+      group: 'read',
+      icon: BookOpen,
+    },
+    {
+      id: 'batch',
+      label: 'Dịch Hàng Loạt',
+      group: 'studio',
+      icon: Languages,
+      badge: (() => {
+        const untranslated = novels.reduce(
+          (acc, n) => acc + n.chapters.filter((c) => !c.translatedText.trim()).length,
+          0
+        );
+        return untranslated > 0 ? untranslated : undefined;
+      })(),
+      badgeHot: true,
+    },
+    {
+      id: 'auditor',
+      label: 'Rà Soát Hán Tự',
+      group: 'studio',
+      icon: SearchCheck,
+    },
+    {
+      id: 'glossary',
+      label: 'Từ Điển Thuật Ngữ',
+      group: 'studio',
+      icon: BookMarked,
+      badge: glossary.length > 0 ? glossary.length : undefined,
+    },
+    {
+      id: 'settings',
+      label: 'Cấu Hình AI',
+      group: 'studio',
+      icon: SlidersHorizontal,
+    },
   ];
 
   const navLinks = isAdmin
     ? allNavLinks
     : allNavLinks.filter((item) => item.id === 'library' || item.id === 'reader');
 
+  const readGroupLinks = navLinks.filter((item) => item.group === 'read');
+  const studioGroupLinks = navLinks.filter((item) => item.group === 'studio');
+
   const totalChaptersCount = novels.reduce((acc, n) => acc + n.chapters.length, 0);
   const primaryProviderLabel =
     aiConfig.primarySlot.provider === 'gemini' ? 'Gemini' : 'XingchiAPI';
-  const cloudStatusText = !isSupabaseConfigured
-    ? 'Chưa cấu hình'
-    : supabaseUser
-    ? supabaseUser.email || 'Đã kết nối'
-    : 'Chưa đăng nhập';
+  const cloudStatusText =
+    serverDbMode === 'postgres'
+      ? 'PostgreSQL Server'
+      : serverDbMode === 'service_role'
+      ? 'Supabase Server'
+      : isSupabaseConfigured
+      ? 'Sẵn sàng đồng bộ'
+      : 'Chưa cấu hình';
+
+  const activeNovelObj = novels.find((n) => n.id === activeNovelId) || novels[0];
+  const activeChapterObj =
+    activeNovelObj?.chapters.find((c) => c.id === activeChapterId) || activeNovelObj?.chapters[0];
+  const currentViewLabel =
+    allNavLinks.find((item) => item.id === view)?.label || 'Tàng Kinh Các';
+
+  const handleNavClick = (targetView: AppView) => {
+    setMobileMenuOpen(false);
+    navigateToView(targetView);
+  };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FBF9F5] dark:bg-[#0D0F0E] xianxia-mist-canvas text-[#1C1917] dark:text-[#EAE6DF] transition-colors">
-      {/* Strict 3-Zone Top Navigation Bar */}
-      <header className="sticky top-0 z-40 border-b border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/95 dark:bg-[#0D0F0E]/95 backdrop-blur-md">
-        <div className="mx-auto max-w-[1360px] px-6 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-line Brand Wordmark */}
-          <button
-            type="button"
-            onClick={() => setView('library')}
-            className="inline-flex items-center gap-2.5 font-display text-2xl font-semibold tracking-tight text-[#1C1917] dark:text-[#EAE6DF] whitespace-nowrap shrink-0 cursor-pointer"
+    <div className="min-h-screen flex bg-[var(--page)] xianxia-mist-canvas text-[var(--ink)] transition-colors">
+      {/* Mobile Drawer Backdrop */}
+      {mobileMenuOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[2px] lg:hidden"
+          onClick={() => setMobileMenuOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* Tendly Forest Green Navigation Sidebar */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-50 lg:sticky lg:top-0 lg:h-screen shrink-0 bg-[var(--side)] text-[var(--side-ink)] flex flex-col transition-all duration-200 ease-out border-r border-white/[0.07] ${
+          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+        } ${sidebarCollapsed ? 'lg:w-[82px]' : 'w-[252px]'}`}
+      >
+        <div className="flex flex-col h-full px-3.5 py-5 overflow-y-auto">
+          {/* Brand Header + Collapse Rail Toggle */}
+          <div
+            className={`flex items-center gap-2.5 pb-6 ${
+              sidebarCollapsed ? 'lg:flex-col lg:justify-center lg:px-0' : 'justify-between px-1.5'
+            }`}
           >
-            <BrandMark className="w-8 h-8 shrink-0" />
-            <span>Vân Mặc Các</span>
-          </button>
-
-          {/* Zone 2: Concise single-line text links */}
-          <nav className="hidden md:flex items-center gap-7 text-[13.5px] font-medium">
-            {navLinks.map((item) => {
-              const active = view === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => navigateToView(item.id)}
-                  className={`py-1.5 border-b-2 transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer ${
-                    active
-                      ? 'border-[#2C5E4F] dark:border-[#5B9A84] text-[#1C1917] dark:text-[#EAE6DF] font-semibold'
-                      : 'border-transparent text-[#666058] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] hover:border-[#D6CFC2] dark:hover:border-[#343A37]'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Zone 3: Admin Auth Trigger + Light/Dark Theme Toggle */}
-          <div className="flex items-center gap-2 shrink-0">
-            {isAdmin ? (
-              <button
-                type="button"
-                onClick={handleAdminLogout}
-                title={`Đang mở khóa Admin (${adminSession?.username}) — Nhấn để đăng xuất`}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#2C5E4F]/40 dark:border-[#5B9A84]/40 bg-[#2C5E4F]/10 dark:bg-[#5B9A84]/15 text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#9A3412]/10 hover:border-[#9A3412]/40 hover:text-[#9A3412] dark:hover:text-[#FCA5A5] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Thoát Admin</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setIsAdminLoginOpen(true)}
-                title="Đăng nhập tài khoản Admin để mở khóa chức năng dịch và quản lý"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Lock className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#5B9A84]" />
-                <span>Admin</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setView('library');
+              }}
+              className="flex items-center gap-2.5 text-left min-w-0 cursor-pointer group"
+            >
+              <div className="w-10 h-10 rounded-[12px] bg-white/[0.09] ring-1 ring-white/15 flex items-center justify-center shrink-0 group-hover:bg-white/[0.14] transition-colors">
+                <BrandMark className="w-7 h-7" />
+              </div>
+              <div className={`min-w-0 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                <span className="font-display text-[21px] font-semibold tracking-tight text-[var(--side-ink)] leading-none block truncate">
+                  Vân Mặc Các
+                </span>
+                <span className="text-[11px] font-medium text-[var(--side-muted)] mt-1 block truncate">
+                  Tiên Hiệp Văn Khố
+                </span>
+              </div>
+            </button>
 
             <button
               type="button"
-              onClick={() => setIsDark((d) => !d)}
-              title={
-                isDark
-                  ? 'Chuyển sang Giao diện Tuyên Chỉ (Sáng)'
-                  : 'Chuyển sang Giao diện Mặc Thạch (Tối)'
-              }
-              aria-label={
-                isDark
-                  ? 'Chuyển sang giao diện sáng'
-                  : 'Chuyển sang giao diện tối'
-              }
-              className="inline-flex items-center justify-center w-9 h-9 rounded-md border border-[#E3DDD1] dark:border-[#232725] text-[#57524C] dark:text-[#A8A29B] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors duration-200 cursor-pointer"
+              onClick={() => setSidebarCollapsed((c) => !c)}
+              title={sidebarCollapsed ? 'Mở rộng thanh điều hướng' : 'Thu gọn thanh điều hướng'}
+              aria-label={sidebarCollapsed ? 'Mở rộng thanh điều hướng' : 'Thu gọn thanh điều hướng'}
+              className="hidden lg:inline-flex items-center justify-center w-8 h-8 rounded-[10px] bg-white/[0.06] ring-1 ring-white/12 text-[var(--side-ink)] hover:bg-white/[0.12] transition-colors shrink-0 cursor-pointer"
             >
-              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              {sidebarCollapsed ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-label="Đóng menu"
+              className="lg:hidden inline-flex items-center justify-center w-8 h-8 rounded-[10px] bg-white/[0.08] text-[var(--side-ink)] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
             </button>
           </div>
+
+          {/* Grouped Navigation Links */}
+          <nav className="flex-1 flex flex-col gap-5" aria-label="Điều hướng chính">
+            {/* Group 1: Reading Space */}
+            <div className="space-y-1">
+              {!sidebarCollapsed && (
+                <div className="px-3 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--side-muted)]">
+                  Không Gian Đọc
+                </div>
+              )}
+              {readGroupLinks.map((item) => {
+                const active = view === item.id;
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleNavClick(item.id)}
+                    title={sidebarCollapsed ? item.label : undefined}
+                    className={`relative w-full h-11 rounded-[11px] flex items-center gap-3 transition-colors cursor-pointer whitespace-nowrap ${
+                      sidebarCollapsed ? 'lg:justify-center lg:px-0 px-3' : 'px-3'
+                    } ${
+                      active
+                        ? 'bg-[var(--side-pill)] text-[var(--side-pill-ink)] font-semibold shadow-sm'
+                        : 'text-[var(--side-ink)]/90 hover:bg-[var(--side-hover)] font-medium'
+                    }`}
+                  >
+                    <Icon className="w-[18px] h-[18px] shrink-0" />
+                    <span
+                      className={`flex-1 text-left text-[13.5px] truncate ${
+                        sidebarCollapsed ? 'lg:hidden' : ''
+                      }`}
+                    >
+                      {item.label}
+                    </span>
+                    {item.badge !== undefined && (
+                      <span
+                        className={`text-[11px] font-semibold px-2 py-0.5 rounded-full tabular-nums ${
+                          sidebarCollapsed ? 'lg:hidden' : ''
+                        } ${
+                          active
+                            ? 'bg-[#203924]/12 text-[#203924]'
+                            : 'bg-white/[0.14] text-[var(--side-ink)]'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Group 2: Translation Studio (Admin) */}
+            {studioGroupLinks.length > 0 && (
+              <div className="space-y-1">
+                {sidebarCollapsed ? (
+                  <div className="hidden lg:block h-px mx-3 my-1 bg-white/12" />
+                ) : (
+                  <div className="px-3 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--side-muted)]">
+                    Công Xưởng Biên Dịch
+                  </div>
+                )}
+                {studioGroupLinks.map((item) => {
+                  const active = view === item.id;
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleNavClick(item.id)}
+                      title={sidebarCollapsed ? item.label : undefined}
+                      className={`relative w-full h-11 rounded-[11px] flex items-center gap-3 transition-colors cursor-pointer whitespace-nowrap ${
+                        sidebarCollapsed ? 'lg:justify-center lg:px-0 px-3' : 'px-3'
+                      } ${
+                        active
+                          ? 'bg-[var(--side-pill)] text-[var(--side-pill-ink)] font-semibold shadow-sm'
+                          : 'text-[var(--side-ink)]/90 hover:bg-[var(--side-hover)] font-medium'
+                      }`}
+                    >
+                      <Icon className="w-[18px] h-[18px] shrink-0" />
+                      <span
+                        className={`flex-1 text-left text-[13.5px] truncate ${
+                          sidebarCollapsed ? 'lg:hidden' : ''
+                        }`}
+                      >
+                        {item.label}
+                      </span>
+                      {item.badge !== undefined && (
+                        <span
+                          className={`text-[11px] font-semibold px-2 py-0.5 rounded-full tabular-nums ${
+                            sidebarCollapsed ? 'lg:hidden' : ''
+                          } ${
+                            active
+                              ? 'bg-[#203924]/12 text-[#203924]'
+                              : item.badgeHot
+                              ? 'bg-[#e8e5d4] text-[#203924]'
+                              : 'bg-white/[0.14] text-[var(--side-ink)]'
+                          }`}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Quick Studio Utilities in Sidebar Footer */}
+            <div className="mt-auto space-y-2.5 pt-3">
+              {isAdmin && !sidebarCollapsed && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setIsCloudOpen(true);
+                    }}
+                    className="h-9 px-2.5 rounded-[10px] bg-white/[0.06] hover:bg-white/[0.12] text-[12px] font-medium text-[var(--side-ink)] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Cloud className="w-3.5 h-3.5 text-[#b9cf9a]" />
+                    <span>Đám mây</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setIsBackupOpen(true);
+                    }}
+                    className="h-9 px-2.5 rounded-[10px] bg-white/[0.06] hover:bg-white/[0.12] text-[12px] font-medium text-[var(--side-ink)] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <HardDriveDownload className="w-3.5 h-3.5 text-[#b9cf9a]" />
+                    <span>Sao lưu</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Account / Admin Status Card (Tendly side__me) */}
+              {isAdmin ? (
+                <button
+                  type="button"
+                  onClick={handleAdminLogout}
+                  title={`Đang đăng nhập Admin (${adminSession?.username}) — Nhấn để thoát`}
+                  className={`w-full rounded-[14px] bg-white/[0.07] hover:bg-white/[0.13] ring-1 ring-white/10 p-2.5 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
+                    sidebarCollapsed ? 'lg:justify-center' : ''
+                  }`}
+                >
+                  <div className="w-9 h-9 rounded-full bg-[#e8e5d4] text-[#203924] flex items-center justify-center shrink-0 font-semibold text-xs">
+                    <ShieldCheck className="w-4 h-4" />
+                  </div>
+                  <div className={`min-w-0 flex-1 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                    <div className="text-[13px] font-semibold text-[var(--side-ink)] truncate">
+                      {adminSession?.username || 'Quản trị viên'}
+                    </div>
+                    <div className="text-[11px] text-[var(--side-muted)] truncate">
+                      Nhấn để thoát Admin
+                    </div>
+                  </div>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setIsAdminLoginOpen(true);
+                  }}
+                  title="Đăng nhập Admin để mở khóa công cụ biên dịch"
+                  className={`w-full rounded-[14px] bg-white/[0.07] hover:bg-white/[0.13] ring-1 ring-white/10 p-2.5 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
+                    sidebarCollapsed ? 'lg:justify-center' : ''
+                  }`}
+                >
+                  <div className="w-9 h-9 rounded-full bg-white/[0.12] text-[#e8e5d4] flex items-center justify-center shrink-0">
+                    <Lock className="w-4 h-4" />
+                  </div>
+                  <div className={`min-w-0 flex-1 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                    <div className="text-[13px] font-semibold text-[var(--side-ink)] truncate">
+                      Chế độ Đọc giả
+                    </div>
+                    <div className="text-[11px] text-[var(--side-muted)] truncate">
+                      Đăng nhập Admin
+                    </div>
+                  </div>
+                </button>
+              )}
+            </div>
+          </nav>
         </div>
+      </aside>
 
-        {/* Mobile Secondary Nav Row */}
-        <nav className="flex md:hidden items-center gap-4 px-6 pb-2.5 overflow-x-auto text-xs font-medium">
-          {navLinks.map((item) => {
-            const active = view === item.id;
-            return (
+      {/* Main Content Column */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Tendly Sticky Top Utility Bar */}
+        <header className="sticky top-0 z-30 bg-[var(--page)]/90 backdrop-blur-md border-b border-[var(--line)]">
+          <div className="mx-auto max-w-[1440px] px-4 sm:px-7 h-16 flex items-center justify-between gap-4">
+            {/* Left: Mobile Drawer Trigger + Breadcrumbs */}
+            <div className="flex items-center gap-3 min-w-0">
               <button
-                key={item.id}
                 type="button"
-                onClick={() => navigateToView(item.id)}
-                className={`py-1 border-b-2 whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'border-[#2C5E4F] dark:border-[#5B9A84] text-[#1C1917] dark:text-[#EAE6DF]'
-                    : 'border-transparent text-[#666058] dark:text-[#9D978E]'
-                }`}
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label="Mở thanh điều hướng"
+                className="lg:hidden inline-flex items-center justify-center w-10 h-10 rounded-full bg-[var(--card)] border border-[var(--line)] text-[var(--ink)] hover:bg-[var(--card-2)] cursor-pointer shrink-0"
               >
-                {item.label}
+                <Menu className="w-4 h-4" />
               </button>
-            );
-          })}
-        </nav>
-      </header>
 
-      <main className="flex-1">
+              <div className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--muted)] min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setView('library')}
+                  className="hover:text-[var(--ink)] transition-colors whitespace-nowrap cursor-pointer hidden sm:inline"
+                >
+                  Vân Mặc Các
+                </button>
+                <ChevronRight className="w-3.5 h-3.5 shrink-0 hidden sm:inline opacity-60" />
+                <span className="font-semibold text-[var(--ink)] truncate">
+                  {currentViewLabel}
+                </span>
+                {activeNovelObj && view !== 'library' && (
+                  <>
+                    <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-60 hidden md:inline" />
+                    <span className="truncate hidden md:inline text-[var(--muted)]">
+                      {activeNovelObj.title}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Right: Tendly Daychip Active Reading Pill + Theme Toggle */}
+            <div className="flex items-center gap-2.5 shrink-0">
+              {activeNovelObj && activeChapterObj && view !== 'reader' && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectChapter(activeNovelObj.id, activeChapterObj.id, 'reader')}
+                  title={`Tiếp tục đọc: ${activeNovelObj.title} — ${activeChapterObj.title}`}
+                  className="hidden sm:inline-flex items-center gap-2.5 h-10 pl-1.5 pr-4 rounded-full bg-[var(--card)] border border-[var(--line)] hover:border-[var(--line-2)] shadow-xs text-[13px] font-semibold text-[var(--ink)] max-w-[300px] transition-colors cursor-pointer"
+                >
+                  <span className="w-7 h-7 rounded-full bg-[var(--card-3)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
+                    <BookOpen className="w-3.5 h-3.5" />
+                  </span>
+                  <span className="truncate">{activeNovelObj.title}</span>
+                  <span className="text-[11.5px] font-medium text-[var(--muted)] tabular-nums shrink-0">
+                    Ch.{activeChapterObj.number}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setIsDark((d) => !d)}
+                title={
+                  isDark
+                    ? 'Chuyển sang Giao diện Giấy Kem (Sáng)'
+                    : 'Chuyển sang Giao diện Rừng Đêm (Tối)'
+                }
+                aria-label={isDark ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'}
+                className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-[var(--card)] border border-[var(--line)] hover:border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] transition-colors cursor-pointer shrink-0"
+              >
+                {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <main className="flex-1">
         {view === 'library' && (
           <LibraryView
             isAdmin={isAdmin}
@@ -1285,14 +1774,14 @@ export default function App() {
                   return next;
                 })
               );
-              if (autoCloudSync && supabaseUser && updatedEntry) {
-                void syncGlossaryEntriesToCloud(supabaseUser.id, [updatedEntry]).catch(() => {});
+              if (autoCloudSync && updatedEntry) {
+                void syncGlossaryEntriesUnified(supabaseUser?.id, [updatedEntry]).catch(() => {});
               }
             }}
             onDeleteEntry={(id) => {
               setGlossary((prev) => prev.filter((g) => g.id !== id));
-              if (autoCloudSync && supabaseUser) {
-                void deleteGlossaryEntryFromCloud(supabaseUser.id, id).catch(() => {});
+              if (autoCloudSync) {
+                void deleteGlossaryEntryUnified(supabaseUser?.id, id).catch(() => {});
               }
             }}
             onBulkImport={(entries) => {
@@ -1327,8 +1816,8 @@ export default function App() {
                 });
                 return Array.from(map.values());
               });
-              if (autoCloudSync && supabaseUser && touchedEntries.length > 0) {
-                void syncGlossaryEntriesToCloud(supabaseUser.id, touchedEntries).catch(() => {});
+              if (autoCloudSync && touchedEntries.length > 0) {
+                void syncGlossaryEntriesUnified(supabaseUser?.id, touchedEntries).catch(() => {});
               }
             }}
           />
@@ -1339,6 +1828,9 @@ export default function App() {
             aiConfig={aiConfig}
             onChangeConfig={setAiConfig}
             onKeyAttempts={handleKeyAttempts}
+            dbVaultInfo={dbVaultInfo}
+            dbVaultLoading={dbVaultLoading}
+            onRefreshDbVault={refreshDbKeyVault}
           />
         )}
 
@@ -1375,55 +1867,56 @@ export default function App() {
         )}
       </main>
 
-      {/* Compact Classical Editorial Footer */}
-      <footer className="border-t border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/60 dark:bg-[#111412] mt-8">
-        <div className="mx-auto max-w-[1360px] px-6 py-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+      {/* Compact Tendly Editorial Footer */}
+      <footer className="border-t border-[var(--line)] bg-[var(--card)]/70 mt-8">
+        <div className="mx-auto max-w-[1440px] px-4 sm:px-7 py-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
             <button
               type="button"
               onClick={() => setView('library')}
-              className="inline-flex items-center gap-2 font-display text-lg font-semibold text-[#1C1917] dark:text-[#EAE6DF] cursor-pointer shrink-0"
+              className="inline-flex items-center gap-2 font-display text-lg font-semibold text-[var(--ink)] cursor-pointer shrink-0"
             >
               <BrandMark className="w-5 h-5 shrink-0" />
               <span>Vân Mặc Các</span>
             </button>
-            <span className="text-xs text-[#666058] dark:text-[#9D978E] tabular-nums">
+            <span className="text-xs text-[var(--muted)] tabular-nums">
               {isAdmin
                 ? `${novels.length} tác phẩm · ${totalChaptersCount} chương · ${primaryProviderLabel}`
                 : `${novels.length} tác phẩm · ${totalChaptersCount} chương`}
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[#666058] dark:text-[#9D978E]">
-            <button type="button" onClick={() => navigateToView('library')} className="hover:text-[#2C5E4F] dark:hover:text-[#5B9A84] cursor-pointer whitespace-nowrap">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[var(--muted)]">
+            <button type="button" onClick={() => navigateToView('library')} className="hover:text-[var(--accent-text)] cursor-pointer whitespace-nowrap">
               Tàng Kinh Các
             </button>
-            <button type="button" onClick={() => navigateToView('reader')} className="hover:text-[#2C5E4F] dark:hover:text-[#5B9A84] cursor-pointer whitespace-nowrap">
+            <button type="button" onClick={() => navigateToView('reader')} className="hover:text-[var(--accent-text)] cursor-pointer whitespace-nowrap">
               Đọc Truyện
             </button>
             {isAdmin ? (
               <>
-                <button type="button" onClick={() => navigateToView('batch')} className="hover:text-[#2C5E4F] dark:hover:text-[#5B9A84] cursor-pointer whitespace-nowrap">
+                <button type="button" onClick={() => navigateToView('batch')} className="hover:text-[var(--accent-text)] cursor-pointer whitespace-nowrap">
                   Dịch Hàng Loạt
                 </button>
-                <button type="button" onClick={() => navigateToView('auditor')} className="hover:text-[#2C5E4F] dark:hover:text-[#5B9A84] cursor-pointer whitespace-nowrap">
+                <button type="button" onClick={() => navigateToView('auditor')} className="hover:text-[var(--accent-text)] cursor-pointer whitespace-nowrap">
                   Rà Soát Hán Tự
                 </button>
-                <button type="button" onClick={() => navigateToView('glossary')} className="hover:text-[#2C5E4F] dark:hover:text-[#5B9A84] cursor-pointer whitespace-nowrap">
+                <button type="button" onClick={() => navigateToView('glossary')} className="hover:text-[var(--accent-text)] cursor-pointer whitespace-nowrap">
                   Từ Điển ({glossary.length})
                 </button>
-                <button type="button" onClick={() => navigateToView('settings')} className="hover:text-[#2C5E4F] dark:hover:text-[#5B9A84] cursor-pointer whitespace-nowrap">
+                <button type="button" onClick={() => navigateToView('settings')} className="hover:text-[var(--accent-text)] cursor-pointer whitespace-nowrap">
                   Cấu Hình AI
                 </button>
               </>
             ) : (
-              <button type="button" onClick={() => setIsAdminLoginOpen(true)} className="hover:text-[#2C5E4F] dark:hover:text-[#5B9A84] cursor-pointer whitespace-nowrap">
+              <button type="button" onClick={() => setIsAdminLoginOpen(true)} className="hover:text-[var(--accent-text)] cursor-pointer whitespace-nowrap">
                 Đăng nhập Admin
               </button>
             )}
           </div>
         </div>
       </footer>
+      </div>
 
       {isAdmin && (
         <>

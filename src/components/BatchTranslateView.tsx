@@ -888,24 +888,26 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
   }`;
 
   return (
-    <div className="mx-auto max-w-[1360px] px-6 py-8 space-y-6">
-      {/* Broadsheet Section Masthead */}
-      <div className="editorial-rule-top pt-4 flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-[#E3DDD1] dark:border-[#232725]">
+    <div className="mx-auto max-w-[1440px] px-4 sm:px-7 py-6 sm:py-8 space-y-6">
+      {/* Tendly Page Header */}
+      <div className="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-[var(--line)]">
         <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-[#666058] dark:text-[#9D978E]">
-            <span className="font-medium text-[#2C5E4F] dark:text-[#5B9A84]">Xưởng Chuyển Ngữ</span>
+          <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[var(--muted)]">
+            <span className="font-semibold uppercase tracking-[0.06em] text-[var(--accent-text)]">
+              Xưởng Chuyển Ngữ
+            </span>
             <span aria-hidden="true">·</span>
             <span>Hồ sơ riêng: {novel.title}</span>
             <span aria-hidden="true">·</span>
             <span>{activeStyleMeta.label}</span>
             <span aria-hidden="true">·</span>
             <span
-              className={`font-medium ${
+              className={`font-semibold ${
                 novel.syncStatus === 'local_only'
-                  ? 'text-[#9A3412] dark:text-[#E07A5F]'
+                  ? 'text-[var(--bad)]'
                   : novel.syncStatus === 'dirty'
-                  ? 'text-[#B45309] dark:text-[#FBBF24]'
-                  : 'text-[#2C5E4F] dark:text-[#5B9A84]'
+                  ? 'text-[var(--warn)]'
+                  : 'text-[var(--good)]'
               }`}
             >
               {novel.syncStatus === 'local_only'
@@ -917,21 +919,21 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
             {resolvedReferenceSample && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="text-[#2C5E4F] dark:text-[#6EE7B7]">
+                <span className="text-[var(--accent-text)] font-semibold">
                   Mẫu: {resolvedReferenceSample.novelTitle}
                 </span>
               </>
             )}
           </div>
-          <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+          <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[var(--ink)]">
             Dịch Truyện Hàng Loạt Theo Ngữ Cảnh
           </h1>
-          <p className="text-sm text-[#666058] dark:text-[#9D978E] max-w-3xl">
+          <p className="text-sm text-[var(--muted)] max-w-3xl">
             Tùy chỉnh văn phong, xưng hô, nhịp văn và chọn văn phong mẫu từ một bộ truyện khác lưu riêng cho từng tác phẩm.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <select
             aria-label="Chọn bộ truyện"
             disabled={isBatchRunning}
@@ -951,7 +953,7 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
               }
               setSelectedChapterIds(nextSet);
             }}
-            className="px-3 py-2 text-sm rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF]"
+            className="h-9 px-3.5 text-xs font-semibold rounded-full border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)]"
           >
             {novels.map((n) => (
               <option key={n.id} value={n.id}>
@@ -965,7 +967,7 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
               type="button"
               disabled={isBatchRunning}
               onClick={() => onSyncNovel(novel.id)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-[#2C5E4F]/50 dark:border-[#5B9A84]/50 text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/10 disabled:opacity-45 cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-full border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)] hover:bg-[var(--accent)] hover:text-[var(--accent-ink)] disabled:opacity-45 cursor-pointer whitespace-nowrap transition-colors"
             >
               <CloudUpload className="w-3.5 h-3.5" />
               <span>Đồng bộ truyện</span>
@@ -975,7 +977,7 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
           <button
             type="button"
             onClick={() => onExportNovel(novel.id)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-full border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] hover:bg-[var(--card-2)] cursor-pointer whitespace-nowrap transition-colors"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Xuất EPUB / MD / TXT</span>
@@ -984,7 +986,7 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
           <button
             type="button"
             onClick={onOpenGlossary}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-full border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] hover:bg-[var(--card-2)] cursor-pointer transition-colors"
           >
             <BookOpen className="w-3.5 h-3.5" />
             <span className="tabular-nums">Từ điển ({glossary.length})</span>
@@ -993,7 +995,7 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
           <button
             type="button"
             onClick={() => setShowBulkImporter((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-full bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] cursor-pointer transition-colors"
           >
             <Upload className="w-3.5 h-3.5" />
             <span>Nhập nhiều chương Raw</span>

@@ -8,13 +8,14 @@ import {
   handleHealthRequest,
   handleXingchiModelsRequest,
   handleXingchiRequest,
-} from './api/_aiHandlers.js';
+} from './api/_aiHandlers.ts';
 import {
   handleAdminLoginRequest,
   handleAdminSetupRequest,
   handleAdminStatusRequest,
-} from './api/_adminAuth.js';
-import { handleNovelSyncRequest } from './api/_novelSync.js';
+} from './api/_adminAuth.ts';
+import { handleNovelSyncRequest } from './api/_novelSync.ts';
+import { handleAiKeysRequest } from './api/_aiKeyVault.ts';
 
 dotenv.config();
 
@@ -56,6 +57,10 @@ app.post('/api/ai/xingchi/models', (req: Request, res: Response) => {
 
 app.post('/api/novels/sync', (req: Request, res: Response) => {
   void handleNovelSyncRequest(req, res);
+});
+
+app.all('/api/ai/keys', (req: Request, res: Response) => {
+  void handleAiKeysRequest(req, res);
 });
 
 async function startServer() {

@@ -21,6 +21,25 @@ import {
 } from '../utils/workspaceBackup';
 import { buildAdminJsonHeaders } from './aiClient';
 
+export const DEFAULT_WORKSPACE_USER_ID = '00000000-0000-0000-0000-000000000000';
+
+export interface ServerSyncCapabilities {
+  serverSyncAvailable: boolean;
+  mode: 'postgres' | 'service_role' | 'none';
+  hasConnectionString: boolean;
+  hasServiceRole: boolean;
+  hasSupabaseEnv: boolean;
+}
+
+export interface WorkspacePushProgress {
+  novelIndex: number;
+  totalNovels: number;
+  currentNovelTitle: string;
+  stage: CleanOverwriteProgress['stage'] | 'meta';
+  done: number;
+  total: number;
+}
+
 export interface CloudNovelMatchInfo {
   exists: boolean;
   matchedBy?: 'id' | 'slug' | 'title';
@@ -98,6 +117,17 @@ function isMissingSchemaError(err: { code?: string; message?: string } | null | 
     msg.includes('does not exist') ||
     msg.includes('schema cache')
   );
+}
+
+function formatSupabaseSyncError(rawMessage: string): string {
+  const lower = rawMessage.toLowerCase();
+  if (lower.includes('row-level security')) {
+    return `${rawMessage} — Database chưa mở quyền ghi không đăng nhập. Hãy chạy lại file supabase/schema.sql mới nhất trong SQL Editor hoặc thêm biến DATABASE_URL (Connection String) trên máy chủ.`;
+  }
+  if (lower.includes('user_id_fkey') || lower.includes('auth.users')) {
+    return `${rawMessage} — Bảng trên Supabase vẫn còn ràng buộc auth.users. Hãy chạy lại file supabase/schema.sql mới nhất (hoặc cấu hình DATABASE_URL) để bỏ yêu cầu đăng nhập.`;
+  }
+  return rawMessage;
 }
 
 interface ChapterRow {
@@ -410,11 +440,11 @@ export async function fetchCloudWorkspace(userId: string): Promise<CloudWorkspac
         .order('sort_order', { ascending: true }),
     ]);
 
-  if (novelsRes.error) throw new Error(novelsRes.error.message);
-  if (glossaryRes.error) throw new Error(glossaryRes.error.message);
-  if (profilesRes.error) throw new Error(profilesRes.error.message);
-  if (progressRes.error) throw new Error(progressRes.error.message);
-  if (prefsRes.error) throw new Error(prefsRes.error.message);
+  if (novelsRes.error) throw new Error(formatSupabaseSyncError(novelsRes.error.message));
+  if (glossaryRes.error) throw new Error(formatSupabaseSyncError(glossaryRes.error.message));
+  if (profilesRes.error) throw new Error(formatSupabaseSyncError(profilesRes.error.message));
+  if (progressRes.error) throw new Error(formatSupabaseSyncError(progressRes.error.message));
+  if (prefsRes.error) throw new Error(formatSupabaseSyncError(prefsRes.error.message));
 
   const mediaByNovel = new Map<string, NovelMediaItem[]>();
   if (!mediaRes.error && Array.isArray(mediaRes.data)) {
@@ -525,24 +555,46 @@ export async function pushEntireWorkspaceToCloud(
     novels: Novel[];
     glossary: GlossaryEntry[];
     isDark: boolean;
-  }
+  },
+  onProgress?: (progress: WorkspacePushProgress) => void
 ): Promise<{ novelsUploaded: number; chaptersUploaded: number; glossaryUploaded: number }> {
   const client = getClientOrThrow();
+  const effectiveUserId = userId || DEFAULT_WORKSPACE_USER_ID;
   const now = Date.now();
+  const totalNovels = payload.novels.length;
 
   const materializedNovels: Novel[] = [];
-  for (const novel of payload.novels) {
+  for (let idx = 0; idx < payload.novels.length; idx += 1) {
+    const novel = payload.novels[idx];
     const mat = await materializeNovelImages(
       novel,
       novel.id,
-      (dataUrl, tag) => uploadNovelImageToStorage(userId, novel.id, dataUrl, tag)
+      (dataUrl, tag) => uploadNovelImageToStorage(effectiveUserId, novel.id, dataUrl, tag),
+      (p) =>
+        onProgress?.({
+          novelIndex: idx + 1,
+          totalNovels,
+          currentNovelTitle: novel.title,
+          stage: p.stage,
+          done: p.done,
+          total: p.total,
+        })
     );
     materializedNovels.push(mat);
   }
 
+  onProgress?.({
+    novelIndex: totalNovels,
+    totalNovels,
+    currentNovelTitle: 'Thông tin đầu truyện',
+    stage: 'novel',
+    done: 0,
+    total: Math.max(1, totalNovels),
+  });
+
   const baseNovelRows: NovelRow[] = materializedNovels.map((n) => ({
     id: n.id,
-    user_id: userId,
+    user_id: effectiveUserId,
     title: n.title,
     chinese_title: n.chineseTitle || '',
     author: n.author || '',
@@ -573,7 +625,7 @@ export async function pushEntireWorkspaceToCloud(
       });
       error = retry.error;
     }
-    if (error) throw new Error(`Lỗi đồng bộ truyện: ${error.message}`);
+    if (error) throw new Error(formatSupabaseSyncError(`Lỗi đồng bộ truyện: ${error.message}`));
   }
 
   for (const novel of materializedNovels) {
@@ -583,7 +635,7 @@ export async function pushEntireWorkspaceToCloud(
       .map((m, idx) => ({
         id: m.id,
         novel_id: novel.id,
-        user_id: userId,
+        user_id: effectiveUserId,
         image_url: m.url,
         width: typeof m.width === 'number' ? m.width : null,
         height: typeof m.height === 'number' ? m.height : null,
@@ -595,7 +647,7 @@ export async function pushEntireWorkspaceToCloud(
     const { error: delErr } = await client
       .from('novel_media')
       .delete()
-      .eq('user_id', userId)
+      .eq('user_id', effectiveUserId)
       .eq('novel_id', novel.id);
     if (delErr && isMissingSchemaError(delErr)) break;
     if (mediaRows.length > 0) {
@@ -603,7 +655,7 @@ export async function pushEntireWorkspaceToCloud(
         .from('novel_media')
         .upsert(mediaRows, { onConflict: 'user_id,novel_id,id' });
       if (insErr && isMissingSchemaError(insErr)) break;
-      if (insErr) throw new Error(`Lỗi đồng bộ thư viện ảnh: ${insErr.message}`);
+      if (insErr) throw new Error(formatSupabaseSyncError(`Lỗi đồng bộ thư viện ảnh: ${insErr.message}`));
     }
   }
 
@@ -613,7 +665,7 @@ export async function pushEntireWorkspaceToCloud(
       chapterRows.push({
         id: ch.id,
         novel_id: novel.id,
-        user_id: userId,
+        user_id: effectiveUserId,
         number: ch.number,
         title: ch.title,
         raw_text: ch.rawText || '',
@@ -627,16 +679,35 @@ export async function pushEntireWorkspaceToCloud(
     }
   }
 
+  let chaptersUploaded = 0;
   for (const batch of chunkArray(chapterRows, 40)) {
     const { error } = await client.from('chapters').upsert(batch, {
       onConflict: 'user_id,novel_id,id',
     });
-    if (error) throw new Error(`Lỗi đồng bộ chương: ${error.message}`);
+    if (error) throw new Error(formatSupabaseSyncError(`Lỗi đồng bộ chương: ${error.message}`));
+    chaptersUploaded += batch.length;
+    onProgress?.({
+      novelIndex: totalNovels,
+      totalNovels,
+      currentNovelTitle: 'Đang lưu các chương',
+      stage: 'chapters',
+      done: chaptersUploaded,
+      total: chapterRows.length,
+    });
   }
+
+  onProgress?.({
+    novelIndex: totalNovels,
+    totalNovels,
+    currentNovelTitle: 'Từ điển & cấu hình',
+    stage: 'meta',
+    done: 0,
+    total: 1,
+  });
 
   const glossaryRows: GlossaryRow[] = payload.glossary.map((g) => ({
     id: g.id,
-    user_id: userId,
+    user_id: effectiveUserId,
     novel_id: g.novelId || null,
     hanzi: g.hanzi.trim(),
     vietnamese: g.vietnamese.trim(),
@@ -648,7 +719,7 @@ export async function pushEntireWorkspaceToCloud(
     const { error } = await client.from('glossary_entries').upsert(batch, {
       onConflict: 'user_id,id',
     });
-    if (error) throw new Error(`Lỗi đồng bộ từ điển: ${error.message}`);
+    if (error) throw new Error(formatSupabaseSyncError(`Lỗi đồng bộ từ điển: ${error.message}`));
   }
 
   const localProfiles = safeReadLocal<Record<string, NovelTranslationProfile>>(
@@ -659,7 +730,7 @@ export async function pushEntireWorkspaceToCloud(
   const profileRows = Object.entries(localProfiles)
     .filter(([novelId]) => validNovelIds.has(novelId))
     .map(([novelId, profile]) => ({
-      user_id: userId,
+      user_id: effectiveUserId,
       novel_id: novelId,
       profile,
       updated_at: now,
@@ -669,7 +740,7 @@ export async function pushEntireWorkspaceToCloud(
     const { error } = await client.from('novel_profiles').upsert(profileRows, {
       onConflict: 'user_id,novel_id',
     });
-    if (error) throw new Error(`Lỗi đồng bộ văn phong: ${error.message}`);
+    if (error) throw new Error(formatSupabaseSyncError(`Lỗi đồng bộ văn phong: ${error.message}`));
   }
 
   const localProgress = safeReadLocal<Record<string, NovelReadingProgress>>(
@@ -679,7 +750,7 @@ export async function pushEntireWorkspaceToCloud(
   const progressRows = Object.entries(localProgress)
     .filter(([novelId]) => validNovelIds.has(novelId))
     .map(([novelId, progress]) => ({
-      user_id: userId,
+      user_id: effectiveUserId,
       novel_id: novelId,
       progress,
       updated_at: progress.updatedAt || now,
@@ -689,14 +760,14 @@ export async function pushEntireWorkspaceToCloud(
     const { error } = await client.from('reading_progress').upsert(progressRows, {
       onConflict: 'user_id,novel_id',
     });
-    if (error) throw new Error(`Lỗi đồng bộ tiến độ đọc: ${error.message}`);
+    if (error) throw new Error(formatSupabaseSyncError(`Lỗi đồng bộ tiến độ đọc: ${error.message}`));
   }
 
   const readerSettings = safeReadLocal<ReaderSettings | null>(STORAGE_READER_SETTINGS_KEY, null);
   const batchCheckpoint = safeReadLocal<BatchCheckpoint | null>(STORAGE_BATCH_CHECKPOINT_KEY, null);
   const { error: prefsErr } = await client.from('user_preferences').upsert(
     {
-      user_id: userId,
+      user_id: effectiveUserId,
       reader_settings: readerSettings,
       batch_checkpoint: batchCheckpoint,
       is_dark: payload.isDark,
@@ -704,7 +775,9 @@ export async function pushEntireWorkspaceToCloud(
     },
     { onConflict: 'user_id' }
   );
-  if (prefsErr) throw new Error(`Lỗi đồng bộ tùy chọn giao diện: ${prefsErr.message}`);
+  if (prefsErr) {
+    throw new Error(formatSupabaseSyncError(`Lỗi đồng bộ tùy chọn giao diện: ${prefsErr.message}`));
+  }
 
   return {
     novelsUploaded: baseNovelRows.length,
@@ -992,7 +1065,7 @@ export async function uploadNovelImageToStorage(
     : 'jpg';
   const safeNovel = novelId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'novel';
   const safeTag = fileTag.replace(/[^a-zA-Z0-9_.-]/g, '').slice(0, 60) || `img-${Date.now()}`;
-  const objectPath = `${userId}/${safeNovel}/${safeTag}.${ext}`;
+  const objectPath = `${userId || DEFAULT_WORKSPACE_USER_ID}/${safeNovel}/${safeTag}.${ext}`;
 
   const { error } = await client.storage.from('novel-covers').upload(objectPath, blob, {
     contentType: blob.type,
@@ -1000,7 +1073,8 @@ export async function uploadNovelImageToStorage(
   });
 
   if (error) {
-    throw new Error(`Lỗi upload ảnh lên Supabase Storage: ${error.message}`);
+    // Graceful fallback: keep compressed dataUrl directly in DB if Storage bucket/RLS isn't opened for anon
+    return dataUrl;
   }
 
   const { data } = client.storage.from('novel-covers').getPublicUrl(objectPath);
@@ -1110,7 +1184,7 @@ export async function overwriteNovelOnCloud(
     novelErr = retry.error;
   }
   if (novelErr) {
-    throw new Error(`Lỗi cập nhật truyện lên Supabase: ${novelErr.message}`);
+    throw new Error(formatSupabaseSyncError(`Lỗi cập nhật truyện lên Supabase: ${novelErr.message}`));
   }
 
   if (Array.isArray(syncedNovel.media)) {
@@ -1264,14 +1338,226 @@ async function postAdminNovelSync<T>(body: Record<string, unknown>): Promise<T> 
   return data;
 }
 
-export async function checkServerNovelSyncAvailable(): Promise<boolean> {
+export async function getServerSyncCapabilities(): Promise<ServerSyncCapabilities> {
   try {
-    const data = await postAdminNovelSync<{ serverSyncAvailable?: boolean }>({
+    const data = await postAdminNovelSync<Partial<ServerSyncCapabilities>>({
       action: 'capabilities',
     });
-    return Boolean(data.serverSyncAvailable);
+    return {
+      serverSyncAvailable: Boolean(data.serverSyncAvailable),
+      mode: data.mode || (data.serverSyncAvailable ? 'service_role' : 'none'),
+      hasConnectionString: Boolean(data.hasConnectionString),
+      hasServiceRole: Boolean(data.hasServiceRole),
+      hasSupabaseEnv: Boolean(data.hasSupabaseEnv),
+    };
   } catch {
-    return false;
+    return {
+      serverSyncAvailable: false,
+      mode: 'none',
+      hasConnectionString: false,
+      hasServiceRole: false,
+      hasSupabaseEnv: isSupabaseConfigured,
+    };
+  }
+}
+
+export async function checkServerNovelSyncAvailable(): Promise<boolean> {
+  const caps = await getServerSyncCapabilities();
+  return caps.serverSyncAvailable;
+}
+
+export async function fetchCloudWorkspaceViaServer(): Promise<CloudWorkspaceSnapshot & { ownerUserId?: string }> {
+  return postAdminNovelSync<CloudWorkspaceSnapshot & { ownerUserId?: string }>({
+    action: 'fetch_workspace',
+  });
+}
+
+export async function pushEntireWorkspaceViaServer(
+  payload: {
+    novels: Novel[];
+    glossary: GlossaryEntry[];
+    isDark: boolean;
+  },
+  onProgress?: (progress: WorkspacePushProgress) => void
+): Promise<{ novelsUploaded: number; chaptersUploaded: number; glossaryUploaded: number }> {
+  let resolvedOwnerId: string | undefined;
+  let totalChaptersUploaded = 0;
+  const totalNovels = payload.novels.length;
+
+  for (let idx = 0; idx < payload.novels.length; idx += 1) {
+    const novel = payload.novels[idx];
+    const res = await overwriteNovelViaAdminServer(novel, {
+      targetCloudNovelId: novel.id,
+      targetOwnerUserId: resolvedOwnerId,
+      onProgress: (p) => {
+        onProgress?.({
+          novelIndex: idx + 1,
+          totalNovels,
+          currentNovelTitle: novel.title,
+          stage: p.stage,
+          done: p.done,
+          total: p.total,
+        });
+      },
+    });
+    totalChaptersUploaded += res.chaptersUploaded;
+  }
+
+  onProgress?.({
+    novelIndex: totalNovels,
+    totalNovels,
+    currentNovelTitle: 'Từ điển & cấu hình',
+    stage: 'meta',
+    done: 0,
+    total: 1,
+  });
+
+  const localProfiles = safeReadLocal<Record<string, NovelTranslationProfile>>(
+    STORAGE_NOVEL_PROFILES_KEY,
+    {}
+  );
+  const validNovelIds = new Set(payload.novels.map((n) => n.id));
+  const filteredProfiles: Record<string, NovelTranslationProfile> = {};
+  for (const [novelId, profile] of Object.entries(localProfiles)) {
+    if (validNovelIds.has(novelId)) filteredProfiles[novelId] = profile;
+  }
+
+  const localProgress = safeReadLocal<Record<string, NovelReadingProgress>>(
+    STORAGE_READING_PROGRESS_KEY,
+    {}
+  );
+  const filteredProgress: Record<string, NovelReadingProgress> = {};
+  for (const [novelId, prog] of Object.entries(localProgress)) {
+    if (validNovelIds.has(novelId)) filteredProgress[novelId] = prog;
+  }
+
+  const readerSettings = safeReadLocal<ReaderSettings | null>(STORAGE_READER_SETTINGS_KEY, null);
+  const batchCheckpoint = safeReadLocal<BatchCheckpoint | null>(STORAGE_BATCH_CHECKPOINT_KEY, null);
+
+  await postAdminNovelSync<{ glossaryUploaded: number; syncedAt: number }>({
+    action: 'sync_workspace_meta',
+    ownerUserId: resolvedOwnerId,
+    glossary: payload.glossary.map((g) => ({
+      id: g.id,
+      novelId: g.novelId ?? null,
+      hanzi: g.hanzi,
+      vietnamese: g.vietnamese,
+      category: g.category || 'Khác',
+    })),
+    novelProfiles: filteredProfiles,
+    readingProgress: filteredProgress,
+    readerSettings,
+    batchCheckpoint,
+    isDark: payload.isDark,
+  });
+
+  return {
+    novelsUploaded: payload.novels.length,
+    chaptersUploaded: totalChaptersUploaded,
+    glossaryUploaded: payload.glossary.length,
+  };
+}
+
+export async function fetchWorkspaceUnified(
+  userId?: string
+): Promise<{
+  snapshot: CloudWorkspaceSnapshot;
+  channelMode: 'postgres' | 'service_role' | 'anon';
+}> {
+  const caps = await getServerSyncCapabilities();
+  if (caps.serverSyncAvailable) {
+    const snapshot = await fetchCloudWorkspaceViaServer();
+    return {
+      snapshot,
+      channelMode: caps.mode === 'postgres' ? 'postgres' : 'service_role',
+    };
+  }
+  const snapshot = await fetchCloudWorkspace(userId || DEFAULT_WORKSPACE_USER_ID);
+  return { snapshot, channelMode: 'anon' };
+}
+
+export async function pushWorkspaceUnified(
+  userId: string | undefined,
+  payload: {
+    novels: Novel[];
+    glossary: GlossaryEntry[];
+    isDark: boolean;
+  },
+  onProgress?: (progress: WorkspacePushProgress) => void
+): Promise<{
+  novelsUploaded: number;
+  chaptersUploaded: number;
+  glossaryUploaded: number;
+  channelMode: 'postgres' | 'service_role' | 'anon';
+}> {
+  const caps = await getServerSyncCapabilities();
+  if (caps.serverSyncAvailable) {
+    const res = await pushEntireWorkspaceViaServer(payload, onProgress);
+    return {
+      ...res,
+      channelMode: caps.mode === 'postgres' ? 'postgres' : 'service_role',
+    };
+  }
+  const res = await pushEntireWorkspaceToCloud(
+    userId || DEFAULT_WORKSPACE_USER_ID,
+    payload,
+    onProgress
+  );
+  return {
+    ...res,
+    channelMode: 'anon',
+  };
+}
+
+export async function syncGlossaryEntriesUnified(
+  userId: string | undefined,
+  entries: GlossaryEntry[]
+): Promise<void> {
+  if (entries.length === 0) return;
+  const caps = await getServerSyncCapabilities();
+  if (caps.serverSyncAvailable) {
+    await postAdminNovelSync({
+      action: 'sync_glossary',
+      glossary: entries.map((g) => ({
+        id: g.id,
+        novelId: g.novelId ?? null,
+        hanzi: g.hanzi,
+        vietnamese: g.vietnamese,
+        category: g.category || 'Khác',
+      })),
+    });
+    return;
+  }
+  if (isSupabaseConfigured) {
+    await syncGlossaryEntriesToCloud(userId || DEFAULT_WORKSPACE_USER_ID, entries);
+  }
+}
+
+export async function deleteNovelUnified(
+  userId: string | undefined,
+  novelId: string
+): Promise<void> {
+  const caps = await getServerSyncCapabilities();
+  if (caps.serverSyncAvailable) {
+    await postAdminNovelSync({ action: 'delete_novel', novelId });
+    return;
+  }
+  if (isSupabaseConfigured) {
+    await deleteNovelFromCloud(userId || DEFAULT_WORKSPACE_USER_ID, novelId);
+  }
+}
+
+export async function deleteGlossaryEntryUnified(
+  userId: string | undefined,
+  entryId: string
+): Promise<void> {
+  const caps = await getServerSyncCapabilities();
+  if (caps.serverSyncAvailable) {
+    await postAdminNovelSync({ action: 'delete_glossary', entryId });
+    return;
+  }
+  if (isSupabaseConfigured) {
+    await deleteGlossaryEntryFromCloud(userId || DEFAULT_WORKSPACE_USER_ID, entryId);
   }
 }
 

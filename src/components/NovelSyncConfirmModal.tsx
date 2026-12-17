@@ -6,7 +6,6 @@ import {
   CloudUpload,
   Database,
   Loader2,
-  LogIn,
   RefreshCw,
   X,
 } from 'lucide-react';
@@ -17,6 +16,7 @@ import {
   type CleanOverwriteProgress,
   type CleanOverwriteResult,
   type CloudNovelMatchInfo,
+  DEFAULT_WORKSPACE_USER_ID,
   inspectNovelOnCloud,
   inspectNovelViaAdminServer,
   overwriteNovelOnCloud,
@@ -32,7 +32,7 @@ interface NovelSyncConfirmModalProps {
   onSynced: (localNovelId: string, result: CleanOverwriteResult) => void;
 }
 
-type SyncChannelMode = 'checking' | 'client' | 'server' | 'needs_auth' | 'unconfigured';
+type SyncChannelMode = 'checking' | 'client' | 'server' | 'unconfigured';
 
 function getStatusLabel(novel: Novel): { text: string; toneClass: string } {
   if (novel.syncStatus === 'local_only') {
@@ -58,7 +58,6 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
   novel,
   supabaseUser,
   onClose,
-  onOpenCloudSync,
   onSynced,
 }) => {
   const [channelMode, setChannelMode] = useState<SyncChannelMode>('checking');
@@ -71,15 +70,17 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncResult, setSyncResult] = useState<CleanOverwriteResult | null>(null);
 
+  const effectiveWorkspaceUserId = supabaseUser?.id || DEFAULT_WORKSPACE_USER_ID;
+
   const runInspect = async (mode: 'client' | 'server', targetNovel: Novel) => {
     setInspectLoading(true);
     setInspectError(null);
     setInspectInfo(null);
     try {
       const info =
-        mode === 'client' && supabaseUser
-          ? await inspectNovelOnCloud(supabaseUser.id, targetNovel)
-          : await inspectNovelViaAdminServer(targetNovel);
+        mode === 'server'
+          ? await inspectNovelViaAdminServer(targetNovel)
+          : await inspectNovelOnCloud(effectiveWorkspaceUserId, targetNovel);
       setInspectInfo(info);
     } catch (err) {
       setInspectError(
@@ -100,26 +101,18 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
     setSyncResult(null);
     setInspectInfo(null);
     setInspectError(null);
-
-    if (!isSupabaseConfigured) {
-      setChannelMode('unconfigured');
-      return;
-    }
-
-    if (supabaseUser) {
-      setChannelMode('client');
-      void runInspect('client', novel);
-      return;
-    }
-
     setChannelMode('checking');
+
     void checkServerNovelSyncAvailable().then((serverReady) => {
       if (!active) return;
       if (serverReady) {
         setChannelMode('server');
         void runInspect('server', novel);
+      } else if (isSupabaseConfigured) {
+        setChannelMode('client');
+        void runInspect('client', novel);
       } else {
-        setChannelMode('needs_auth');
+        setChannelMode('unconfigured');
       }
     });
 
@@ -143,14 +136,14 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
 
     try {
       const result =
-        channelMode === 'client' && supabaseUser
-          ? await overwriteNovelOnCloud(supabaseUser.id, novel, {
-              targetCloudNovelId: inspectInfo?.cloudNovelId,
-              onProgress: setProgress,
-            })
-          : await overwriteNovelViaAdminServer(novel, {
+        channelMode === 'server'
+          ? await overwriteNovelViaAdminServer(novel, {
               targetCloudNovelId: inspectInfo?.cloudNovelId,
               targetOwnerUserId: inspectInfo?.cloudOwnerUserId,
+              onProgress: setProgress,
+            })
+          : await overwriteNovelOnCloud(effectiveWorkspaceUserId, novel, {
+              targetCloudNovelId: inspectInfo?.cloudNovelId,
               onProgress: setProgress,
             });
 
@@ -178,7 +171,7 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
-      <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-lg border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] shadow-2xl">
+      <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-[22px] border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] shadow-2xl">
         {/* Header */}
         <div className="px-6 py-4 border-b border-[#E3DDD1] dark:border-[#232725] flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
@@ -245,10 +238,11 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
           {/* Auth / Channel Check */}
           {channelMode === 'unconfigured' && (
             <div className="p-4 rounded-md border border-[#9A3412]/35 bg-[#9A3412]/5 text-xs text-[#9A3412] dark:text-[#FCA5A5] space-y-1.5">
-              <div className="font-semibold">Chưa cấu hình biến môi trường Supabase</div>
+              <div className="font-semibold">Chưa cấu hình biến môi trường Database</div>
               <p>
                 Vui lòng thêm <code className="font-mono-code">VITE_SUPABASE_URL</code> và{' '}
-                <code className="font-mono-code">VITE_SUPABASE_ANON_KEY</code> để đồng bộ truyện lên database.
+                <code className="font-mono-code">VITE_SUPABASE_ANON_KEY</code> (hoặc{' '}
+                <code className="font-mono-code">DATABASE_URL</code>) để đồng bộ truyện lên database.
               </p>
             </div>
           )}
@@ -256,35 +250,7 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
           {channelMode === 'checking' && (
             <div className="p-4 rounded-md border border-[#E3DDD1] dark:border-[#232725] flex items-center gap-2.5 text-xs text-[#666058] dark:text-[#9D978E]">
               <Loader2 className="w-4 h-4 animate-spin text-[#2C5E4F] dark:text-[#5B9A84]" />
-              <span>Đang kiểm tra kết nối Supabase...</span>
-            </div>
-          )}
-
-          {channelMode === 'needs_auth' && (
-            <div className="p-4 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#F5F1E8]/60 dark:bg-[#0D0F0E]/60 space-y-3">
-              <div className="flex items-start gap-2.5">
-                <Database className="w-4 h-4 text-[#9A3412] dark:text-[#E07A5F] shrink-0 mt-0.5" />
-                <div className="space-y-1 text-xs">
-                  <div className="font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
-                    Cần đăng nhập tài khoản Supabase để ghi dữ liệu
-                  </div>
-                  <p className="text-[#57524C] dark:text-[#A8A29B] leading-relaxed">
-                    Tiến độ truyện của bạn vẫn đang được tự động lưu an toàn trong trình duyệt. Để đẩy bộ truyện này lên bảng Supabase, hãy đăng nhập tài khoản ở mục Đám mây (hoặc cấu hình{' '}
-                    <code className="font-mono-code">SUPABASE_SERVICE_ROLE_KEY</code> trên máy chủ).
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenCloudSync();
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] dark:bg-[#5B9A84] dark:text-[#0D0F0E] cursor-pointer whitespace-nowrap"
-              >
-                <LogIn className="w-3.5 h-3.5" />
-                <span>Mở đăng nhập Supabase</span>
-              </button>
+              <span>Đang kiểm tra kết nối Database...</span>
             </div>
           )}
 
@@ -293,10 +259,12 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
             <div className="space-y-3">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium text-[#57524C] dark:text-[#A8A29B]">
-                  Đối chiếu bản trên Supabase
-                  {channelMode === 'client' && supabaseUser?.email
+                  Đối chiếu bản trên Database
+                  {channelMode === 'server'
+                    ? ' (Kết nối máy chủ)'
+                    : supabaseUser?.email
                     ? ` (${supabaseUser.email})`
-                    : ' (Quyền Admin máy chủ)'}
+                    : ' (Không cần đăng nhập)'}
                 </span>
                 <button
                   type="button"

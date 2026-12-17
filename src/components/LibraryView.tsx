@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
+  BookMarked,
   BookOpen,
+  CheckCircle2,
   Cloud,
   CloudUpload,
   Database,
@@ -9,7 +11,9 @@ import {
   FilePlus2,
   HardDriveDownload,
   ImagePlus,
+  Languages,
   LayoutGrid,
+  Library,
   List,
   Lock,
   Maximize2,
@@ -17,6 +21,7 @@ import {
   Scissors,
   Search,
   SearchCheck,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -28,7 +33,6 @@ import {
   formatOrientationLabel,
   getClampedAspectRatio,
 } from '../utils/imageProcessor';
-import { CloudDivider } from './CloudDivider';
 import { ImageLightboxModal } from './ImageLightboxModal';
 
 const STORAGE_LIBRARY_LAYOUT_KEY = 'vanmaccac_library_layout_v1';
@@ -176,8 +180,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     let grandTotalHanzi = 0;
     let grandTotalChapters = 0;
     let grandTotalUntranslated = 0;
+    let grandTotalTranslated = 0;
+    let unsyncedNovels = 0;
 
     for (const novel of novels) {
+      if (novel.syncStatus === 'local_only' || novel.syncStatus === 'dirty') {
+        unsyncedNovels += 1;
+      }
       let hanziCount = 0;
       let untranslatedCount = 0;
       let translatedCount = 0;
@@ -190,6 +199,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           grandTotalUntranslated += 1;
         } else {
           translatedCount += 1;
+          grandTotalTranslated += 1;
           const cnt = scanLeftoverHanzi(ch.translatedText, false).stats.hanziOccurrences;
           hanziCount += cnt;
           grandTotalHanzi += cnt;
@@ -205,8 +215,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       });
     }
 
-    return { map, grandTotalHanzi, grandTotalChapters, grandTotalUntranslated };
+    const overallProgress =
+      grandTotalChapters > 0 ? Math.round((grandTotalTranslated / grandTotalChapters) * 100) : 0;
+
+    return {
+      map,
+      grandTotalHanzi,
+      grandTotalChapters,
+      grandTotalUntranslated,
+      grandTotalTranslated,
+      overallProgress,
+      unsyncedNovels,
+    };
   }, [novels]);
+
+  const activeNovelMetrics = activeNovel ? novelMetrics.map.get(activeNovel.id) : undefined;
+  const activeNovelPct =
+    activeNovel && activeNovel.chapters.length > 0 && activeNovelMetrics
+      ? Math.round((activeNovelMetrics.translatedCount / activeNovel.chapters.length) * 100)
+      : 0;
 
   const realmCategories = useMemo(() => {
     const tags = new Set<string>();
@@ -224,7 +251,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       if (isAdmin && categoryFilter === 'has_hanzi' && (!metrics || metrics.hanziCount === 0)) {
         return false;
       }
-      if (isAdmin && categoryFilter === 'untranslated' && (!metrics || metrics.untranslatedCount === 0)) {
+      if (
+        isAdmin &&
+        categoryFilter === 'untranslated' &&
+        (!metrics || metrics.untranslatedCount === 0)
+      ) {
         return false;
       }
       if (
@@ -249,7 +280,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     });
   }, [isAdmin, novels, categoryFilter, searchQuery, novelMetrics]);
 
-  // Sidebar curated queue: admin sees auditing/translation queue; guests see reading chapters
   const sidebarQueue = useMemo(() => {
     const priority: Array<{
       novelId: string;
@@ -288,7 +318,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               isIssue: false,
             });
           }
+          if (priority.length >= 6) break;
         }
+        if (priority.length >= 6) break;
       }
     }
 
@@ -316,191 +348,262 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   }, [isAdmin, novels, novelMetrics]);
 
   return (
-    <div className="mx-auto max-w-[1360px] px-6 py-6 space-y-10">
-      {/* Blocksy Daily News Sub-Masthead Utility & Category Strip */}
-      <div className="border-y border-[#E3DDD1] dark:border-[#232725] py-3 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-2 text-xs text-[#666058] dark:text-[#9D978E]">
-          <span className="font-medium text-[#1C1917] dark:text-[#EAE6DF]">Kỳ Thư Tập</span>
-          <span aria-hidden="true">·</span>
-          <span className="tabular-nums">{novels.length} tác phẩm</span>
-          <span aria-hidden="true">·</span>
-          <span className="tabular-nums">{novelMetrics.grandTotalChapters} chương</span>
-          {isAdmin && novelMetrics.grandTotalHanzi > 0 && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="text-[#9A3412] dark:text-[#E07A5F] tabular-nums">
-                {novelMetrics.grandTotalHanzi} Hán tự sót
-              </span>
-            </>
-          )}
+    <div className="mx-auto max-w-[1440px] px-4 sm:px-7 py-6 sm:py-8 space-y-7">
+      {/* Tendly Page Header (.phead) */}
+      <section className="flex flex-wrap items-end justify-between gap-5">
+        <div className="space-y-1.5 min-w-0">
+          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.08em] text-[var(--accent-text)]">
+            <span>Văn Khố Tiên Hiệp</span>
+            <span aria-hidden="true">·</span>
+            <span className="tabular-nums text-[var(--muted)]">
+              {novels.length} tác phẩm · {novelMetrics.grandTotalChapters.toLocaleString('vi-VN')} chương
+            </span>
+          </div>
+          <h1 className="font-display text-4xl sm:text-[2.65rem] font-semibold tracking-tight leading-[1.06] text-[var(--ink)]">
+            Tàng Kinh Các
+          </h1>
+          <p className="text-[14.5px] text-[var(--muted)] max-w-2xl leading-relaxed">
+            {isAdmin
+              ? 'Quản lý thư tịch bản địa và đám mây, nhập liệu đa định dạng, dịch thuật AI hai tầng và hiệu đính thuần Việt.'
+              : 'Không gian đọc truyện tiên hiệp thanh tịnh. Chọn tác phẩm bên dưới hoặc tiếp tục hành trình tu tiên ngay.'}
+          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          {/* Category Filter Tabs */}
-          <div className="flex items-center gap-1 overflow-x-auto max-w-full">
+        {/* Top-Right Pill Actions */}
+        {isAdmin ? (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onOpenRawSource && (
+              <button
+                type="button"
+                onClick={onOpenRawSource}
+                title="Lấy truyện trực tiếp từ bảng chapter_raw trên Supabase"
+                className="inline-flex items-center gap-1.5 h-10 px-4 text-[13px] font-semibold rounded-full bg-[var(--card)] border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Database className="w-4 h-4 text-[var(--accent-text)]" />
+                <span>Kho Raw</span>
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={() => setCategoryFilter('all')}
-              className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                categoryFilter === 'all'
-                  ? 'bg-[#1C1917] text-[#FBF9F5] dark:bg-[#EAE6DF] dark:text-[#0D0F0E] font-medium'
-                  : 'text-[#666058] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF]'
-              }`}
+              onClick={onOpenCloudSync}
+              title="Đăng nhập & Đồng bộ đám mây Supabase"
+              className="inline-flex items-center gap-1.5 h-10 px-4 text-[13px] font-semibold rounded-full bg-[var(--card)] border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] transition-colors whitespace-nowrap cursor-pointer"
             >
-              Tất cả
+              <Cloud className="w-4 h-4 text-[var(--accent-text)]" />
+              <span>Đám mây</span>
             </button>
-            {realmCategories.map((tag) => (
-              <button
-                key={tag}
-                type="button"
-                onClick={() => setCategoryFilter(tag)}
-                className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  categoryFilter === tag
-                    ? 'bg-[#1C1917] text-[#FBF9F5] dark:bg-[#EAE6DF] dark:text-[#0D0F0E] font-medium'
-                    : 'text-[#666058] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF]'
-                }`}
-              >
-                {tag}
-              </button>
-            ))}
-            {isAdmin && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setCategoryFilter('has_hanzi')}
-                  className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    categoryFilter === 'has_hanzi'
-                      ? 'bg-[#9A3412] text-[#FBF9F5] dark:bg-[#E07A5F] dark:text-[#0D0F0E] font-medium'
-                      : 'text-[#666058] dark:text-[#9D978E] hover:text-[#9A3412] dark:hover:text-[#E07A5F]'
-                  }`}
-                >
-                  Sót Hán tự
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCategoryFilter('untranslated')}
-                  className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    categoryFilter === 'untranslated'
-                      ? 'bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#5B9A84] dark:text-[#0D0F0E] font-medium'
-                      : 'text-[#666058] dark:text-[#9D978E] hover:text-[#2C5E4F] dark:hover:text-[#5B9A84]'
-                  }`}
-                >
-                  Chờ dịch
-                </button>
-              </>
-            )}
+
+            <button
+              type="button"
+              onClick={onOpenBackup}
+              title="Sao lưu & Khôi phục toàn bộ dữ liệu (.json)"
+              className="inline-flex items-center gap-1.5 h-10 px-4 text-[13px] font-semibold rounded-full bg-[var(--card)] border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <HardDriveDownload className="w-4 h-4 text-[var(--accent-text)]" />
+              <span>Sao lưu</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenNewModal()}
+              className="inline-flex items-center gap-2 h-10 px-5 text-[13px] font-semibold rounded-full bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] shadow-sm transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Thêm Truyện</span>
+            </button>
           </div>
+        ) : (
+          <button
+            type="button"
+            onClick={onOpenAdminLogin}
+            className="inline-flex items-center gap-2 h-10 px-4 text-[13px] font-semibold rounded-full bg-[var(--card)] border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Lock className="w-4 h-4 text-[var(--accent-text)]" />
+            <span>Đăng nhập Quản trị</span>
+          </button>
+        )}
+      </section>
 
-          <div className="h-4 w-px bg-[#E3DDD1] dark:bg-[#232725] hidden sm:block" />
-
-          {/* Inline Broadsheet Search */}
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-[#78716C] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Tìm truyện, chương..."
-              className="w-44 sm:w-52 pl-8 pr-7 py-1.5 text-xs rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] placeholder:text-[#8C867E] focus:outline-none focus:border-[#2C5E4F] dark:focus:border-[#5B9A84]"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Xóa tìm kiếm"
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-[#78716C] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            )}
+      {/* Tendly 4-Card KPI Strip */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="tendly-card p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11.5px] font-semibold uppercase tracking-[0.07em] text-[var(--muted)]">
+              Tác Phẩm
+            </span>
+            <span className="w-9 h-9 rounded-full bg-[#e8e5d4] dark:bg-[#26321f] text-[#203924] dark:text-[#b9cf9a] flex items-center justify-center shrink-0">
+              <Library className="w-4 h-4" />
+            </span>
           </div>
-
-          {/* Cloud Sync, Backup & Add Novel Buttons (Admin only) */}
-          {isAdmin && (
-            <>
-              {onOpenRawSource && (
-                <button
-                  type="button"
-                  onClick={onOpenRawSource}
-                  title="Lấy truyện trực tiếp từ bảng chapter_raw trên Supabase"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Database className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#5B9A84]" />
-                  <span>Kho Raw</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={onOpenCloudSync}
-                title="Đăng nhập & Đồng bộ đám mây Supabase"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Cloud className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#5B9A84]" />
-                <span>Đám mây</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onOpenBackup}
-                title="Sao lưu & Khôi phục toàn bộ dữ liệu (.json)"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <HardDriveDownload className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#5B9A84]" />
-                <span>Sao lưu</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onOpenNewModal()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md bg-[#1C1917] text-[#FBF9F5] hover:bg-[#2C5E4F] dark:bg-[#EAE6DF] dark:text-[#0D0F0E] dark:hover:bg-[#5B9A84] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Thêm Truyện</span>
-              </button>
-            </>
-          )}
+          <div>
+            <div className="text-3xl font-bold tracking-tight text-[var(--ink)] tabular-nums">
+              {novels.length}
+            </div>
+            <div className="text-xs text-[var(--muted)] mt-1 tabular-nums">
+              {isAdmin
+                ? novelMetrics.unsyncedNovels > 0
+                  ? `${novelMetrics.unsyncedNovels} bộ chờ đồng bộ DB`
+                  : 'Tất cả đã đồng bộ sạch'
+                : `${realmCategories.length || 1} dòng truyện chọn lọc`}
+            </div>
+          </div>
         </div>
-      </div>
 
-      {/* Blocksy Daily News Featured Broadsheet Hero Grid (Lead Story + Stacked Spotlights) */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-        {/* Left Dominant Lead Feature (7 cols) */}
-        <article className="lg:col-span-7 flex flex-col justify-between space-y-5 lg:pr-8 lg:border-r lg:border-[#E3DDD1] dark:lg:border-[#232725]">
-          <div className="space-y-5">
-            <div className="aspect-[16/9] w-full overflow-hidden rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F3EFE6] dark:bg-[#141715]">
+        <div className="tendly-card p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11.5px] font-semibold uppercase tracking-[0.07em] text-[var(--muted)]">
+              Tổng Chương
+            </span>
+            <span className="w-9 h-9 rounded-full bg-[#f0e8db] dark:bg-[#2d281e] text-[#8f5508] dark:text-[#e6b866] flex items-center justify-center shrink-0">
+              <BookOpen className="w-4 h-4" />
+            </span>
+          </div>
+          <div>
+            <div className="text-3xl font-bold tracking-tight text-[var(--ink)] tabular-nums">
+              {novelMetrics.grandTotalChapters.toLocaleString('vi-VN')}
+            </div>
+            <div className="text-xs text-[var(--muted)] mt-1 tabular-nums">
+              {novelMetrics.grandTotalTranslated.toLocaleString('vi-VN')} chương đã Việt hóa
+            </div>
+          </div>
+        </div>
+
+        <div className="tendly-card p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11.5px] font-semibold uppercase tracking-[0.07em] text-[var(--muted)]">
+              Tiến Độ Việt Hóa
+            </span>
+            <span className="w-9 h-9 rounded-full bg-[#dce8d5] dark:bg-[#1e3121] text-[#3c6a2a] dark:text-[#8fcf86] flex items-center justify-center shrink-0">
+              <Sparkles className="w-4 h-4" />
+            </span>
+          </div>
+          <div className="space-y-2">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-3xl font-bold tracking-tight text-[var(--ink)] tabular-nums">
+                {novelMetrics.overallProgress}%
+              </span>
+              <span className="text-xs text-[var(--muted)] tabular-nums">
+                {novelMetrics.grandTotalUntranslated.toLocaleString('vi-VN')} chờ dịch
+              </span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-[var(--track)] overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[var(--accent)] transition-all duration-300"
+                style={{ width: `${Math.min(100, Math.max(0, novelMetrics.overallProgress))}%` }}
+              />
+            </div>
+          </div>
+        </div>
+
+        {isAdmin ? (
+          <button
+            type="button"
+            onClick={() => onNavigateView('auditor')}
+            className="tendly-card p-5 flex flex-col justify-between gap-3 text-left hover:border-[var(--line-2)] transition-colors cursor-pointer group"
+          >
+            <div className="flex items-center justify-between gap-2 w-full">
+              <span className="text-[11.5px] font-semibold uppercase tracking-[0.07em] text-[var(--muted)]">
+                Rà Soát &amp; Từ Điển
+              </span>
+              <span className="w-9 h-9 rounded-full bg-[#f3e1dc] dark:bg-[#32211e] text-[#b3342a] dark:text-[#f09a8a] flex items-center justify-center shrink-0">
+                <SearchCheck className="w-4 h-4" />
+              </span>
+            </div>
+            <div>
+              <div className="text-3xl font-bold tracking-tight text-[var(--ink)] tabular-nums">
+                {novelMetrics.grandTotalHanzi.toLocaleString('vi-VN')}
+              </div>
+              <div className="text-xs text-[var(--muted)] mt-1 flex items-center justify-between gap-2 tabular-nums">
+                <span>Hán tự sót · {glossaryCount} thuật ngữ</span>
+                <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform text-[var(--accent-text)]" />
+              </div>
+            </div>
+          </button>
+        ) : (
+          <div className="tendly-card p-5 flex flex-col justify-between gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11.5px] font-semibold uppercase tracking-[0.07em] text-[var(--muted)]">
+                Thuật Ngữ Chuẩn Hóa
+              </span>
+              <span className="w-9 h-9 rounded-full bg-[#e4ebf2] dark:bg-[#1e2a35] text-[#2d5b84] dark:text-[#92bde6] flex items-center justify-center shrink-0">
+                <BookMarked className="w-4 h-4" />
+              </span>
+            </div>
+            <div>
+              <div className="text-3xl font-bold tracking-tight text-[var(--ink)] tabular-nums">
+                {glossaryCount.toLocaleString('vi-VN')}
+              </div>
+              <div className="text-xs text-[var(--muted)] mt-1">
+                Cảnh giới, tông môn &amp; nhân danh
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Tendly Forest Spotlight Banner + Quick Studio Spotlights */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+        {/* Left Dominant Forest Green Spotlight (7 cols) */}
+        <article className="lg:col-span-7 tendly-forest-panel p-6 sm:p-8 flex flex-col justify-between gap-6 relative overflow-hidden">
+          <div className="flex flex-col sm:flex-row gap-6 items-start">
+            {/* Adaptive Active Novel Cover or Mist Peaks Artwork */}
+            <div className="w-full sm:w-44 aspect-[3/4] sm:aspect-[4/5] rounded-[16px] overflow-hidden bg-black/25 ring-1 ring-white/15 shrink-0">
               <img
-                src="/src/assets/images/xianxia_mist_peaks_hero_1797084422081.jpg"
-                alt="Thủy mặc sơn thủy tiên hiệp mờ sương trên giấy tuyên chỉ"
+                src={
+                  activeNovel?.coverImage ||
+                  '/src/assets/images/xianxia_mist_peaks_hero_1797084422081.jpg'
+                }
+                alt={activeNovel?.title || 'Thủy mặc sơn thủy tiên hiệp'}
                 referrerPolicy="no-referrer"
-                className="w-full h-full object-cover transition-transform duration-300 hover:scale-[1.015]"
+                className="w-full h-full object-cover"
               />
             </div>
 
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-[#666058] dark:text-[#9D978E]">
-                <span className="font-medium text-[#2C5E4F] dark:text-[#5B9A84]">
-                  Tàng Kinh Các
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>Tuyển Tập Tiên Hiệp Cổ Điển</span>
+            <div className="flex-1 min-w-0 space-y-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[#b9cf9a] font-medium">
+                <span>Tiêu Điểm Đang Đọc</span>
                 {activeNovel && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span>{activeNovel.title}</span>
+                    <span className="text-[#e9f3eb]/80">{activeNovel.realmTag}</span>
                   </>
                 )}
               </div>
 
-              <h1 className="font-display text-3xl sm:text-4xl lg:text-[2.75rem] font-semibold tracking-tight leading-[1.12] text-[#1C1917] dark:text-[#EAE6DF] text-balance">
-                Mỗi trang kinh quyển, một nét mực thanh thuần
-              </h1>
+              <h2 className="font-display text-3xl sm:text-[2.15rem] font-semibold tracking-tight leading-[1.12] text-[#faf5ef] text-balance">
+                {activeNovel ? activeNovel.title : 'Mỗi trang kinh quyển, một nét mực thanh thuần'}
+              </h2>
 
-              <p className="text-[15px] leading-relaxed text-[#57524C] dark:text-[#A8A29B] max-w-2xl">
-                {isAdmin
-                  ? 'Không gian đọc truyện tiên hiệp thanh tịnh trên nền giấy tuyên chỉ. Hỗ trợ chuyển ngữ bằng Gemini xoay vòng đa key hoặc XingchiAPI, đồng bộ đám mây Supabase và rà soát làm sạch từng Hán tự còn sót lại.'
-                  : 'Không gian đọc truyện tiên hiệp thanh tịnh trên nền giấy tuyên chỉ. Chọn bộ truyện và chương bạn yêu thích trong Tàng Kinh Các bên dưới để bắt đầu đọc ngay.'}
+              {activeNovel && activeChapter && (
+                <div className="text-[13.5px] font-medium text-[#e8e5d4]">
+                  {activeChapter.title}
+                </div>
+              )}
+
+              <p className="text-sm leading-relaxed text-[#d3e2d6]/85 line-clamp-3">
+                {activeNovel?.synopsis ||
+                  (isAdmin
+                    ? 'Không gian đọc truyện tiên hiệp thanh tịnh. Hỗ trợ chuyển ngữ AI đa nguồn, đồng bộ Supabase và rà soát Hán tự.'
+                    : 'Chọn bộ truyện và chương bạn yêu thích trong Tàng Kinh Các bên dưới để bắt đầu đọc ngay.')}
               </p>
+
+              {activeNovel && activeNovel.chapters.length > 0 && (
+                <div className="pt-1 space-y-1.5 max-w-md">
+                  <div className="flex items-center justify-between text-xs text-[#b9cf9a] tabular-nums">
+                    <span>
+                      Đã dịch {activeNovelMetrics?.translatedCount ?? 0}/{activeNovel.chapters.length} chương
+                    </span>
+                    <span className="font-semibold text-[#faf5ef]">{activeNovelPct}%</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-white/15 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[#e8e5d4] transition-all duration-300"
+                      style={{ width: `${activeNovelPct}%` }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
@@ -510,19 +613,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onSelectChapter(activeNovel.id, activeChapter.id, 'reader')}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] dark:bg-[#5B9A84] dark:text-[#0D0F0E] dark:hover:bg-[#6DAE97] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-2 h-11 px-6 text-sm font-semibold rounded-full bg-[#faf5ef] text-[#171310] hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
                 >
                   <BookOpen className="w-4 h-4" />
-                  <span>Đọc tiếp chương hiện tại</span>
+                  <span>Đọc tiếp chương {activeChapter.number}</span>
                 </button>
                 {isAdmin && (
                   <button
                     type="button"
                     onClick={() => onSelectChapter(activeNovel.id, activeChapter.id, 'auditor')}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-2 h-11 px-5 text-sm font-semibold rounded-full bg-white/[0.1] hover:bg-white/[0.18] ring-1 ring-white/20 text-[#faf5ef] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <SearchCheck className="w-4 h-4 text-[#9A3412] dark:text-[#E07A5F]" />
-                    <span>Rà soát Hán tự sót</span>
+                    <SearchCheck className="w-4 h-4 text-[#e8e5d4]" />
+                    <span>Rà soát Hán tự</span>
                   </button>
                 )}
               </>
@@ -530,7 +633,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenNewModal()}
-                className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] dark:bg-[#5B9A84] dark:text-[#0D0F0E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-2 h-11 px-6 text-sm font-semibold rounded-full bg-[#faf5ef] text-[#171310] hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 <span>Nhập bộ truyện đầu tiên</span>
@@ -539,223 +642,270 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </div>
         </article>
 
-        {/* Right Stacked Editorial Spotlights (5 cols) */}
-        <aside className="lg:col-span-5 flex flex-col justify-between">
-          <div className="editorial-rule-top pt-3 flex items-center justify-between">
-            <h2 className="font-display text-xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
-              Tiêu Điểm Thư Phòng
-            </h2>
-            <span className="text-xs text-[#666058] dark:text-[#9D978E]">Tuyển chọn hôm nay</span>
-          </div>
-
-          <div className="divide-y divide-[#E3DDD1] dark:divide-[#232725] flex-1 flex flex-col justify-between mt-3">
-            {/* Spotlight 1: Active Chapter Reading */}
-            <div className="py-4 first:pt-1 flex gap-4 items-start group">
-              <div className="relative w-28 sm:w-32 aspect-[4/3] shrink-0 rounded-md overflow-hidden border border-[#E3DDD1] dark:border-[#232725] bg-[#EFEAE0] dark:bg-[#181C1A]">
-                {activeNovel?.coverImage ? (
-                  <>
-                    <img
-                      src={activeNovel.coverImage}
-                      alt=""
-                      aria-hidden="true"
-                      referrerPolicy="no-referrer"
-                      className="absolute inset-0 w-full h-full object-cover blur-md scale-110 opacity-45"
-                    />
-                    <img
-                      src={activeNovel.coverImage}
-                      alt={activeNovel.title}
-                      referrerPolicy="no-referrer"
-                      className="relative w-full h-full object-contain transition-transform duration-200 group-hover:scale-[1.03]"
-                    />
-                  </>
-                ) : (
+        {/* Right 2 Stacked Tendly Feature Cards (5 cols) */}
+        <div className="lg:col-span-5 flex flex-col gap-5">
+          {isAdmin ? (
+            <>
+              <div className="tendly-card p-5 flex gap-4 items-center flex-1 group">
+                <div className="w-24 h-24 rounded-[14px] overflow-hidden border border-[var(--line)] bg-[var(--card-2)] shrink-0">
                   <img
                     src="/src/assets/images/xianxia_pavilion_scrolls_1797084423509.jpg"
-                    alt={activeNovel?.title || 'Đọc truyện tiên hiệp'}
+                    alt="Bàn thư phòng cổ điển"
                     referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
                   />
-                )}
-              </div>
-              <div className="min-w-0 flex-1 space-y-1.5">
-                <div className="flex items-center gap-1.5 text-xs text-[#666058] dark:text-[#9D978E]">
-                  <span className="text-[#2C5E4F] dark:text-[#5B9A84] font-medium">Đang đọc</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="truncate">{activeNovel?.realmTag || 'Tàng Kinh Các'}</span>
                 </div>
-                <h3 className="font-display text-xl font-semibold leading-snug text-[#1C1917] dark:text-[#EAE6DF] line-clamp-2">
-                  {activeChapter ? activeChapter.title : 'Khởi đầu hành trình tu tiên'}
-                </h3>
-                <p className="text-xs text-[#666058] dark:text-[#9D978E] line-clamp-2">
-                  {activeNovel
-                    ? activeNovel.synopsis
-                    : 'Nhập file .txt, .md, .epub hoặc dán văn bản nhiều chương để bắt đầu.'}
-                </p>
-                {activeNovel && activeChapter && (
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="text-xs font-medium text-[var(--bad)] tabular-nums">
+                    Hiệu Đính Thuần Việt ·{' '}
+                    {novelMetrics.grandTotalHanzi > 0
+                      ? `${novelMetrics.grandTotalHanzi} Hán tự sót`
+                      : 'Đã sạch'}
+                  </div>
+                  <h3 className="font-display text-xl font-semibold text-[var(--ink)] leading-snug">
+                    Rà soát Hán tự sót &amp; chữ ký
+                  </h3>
+                  <p className="text-xs text-[var(--muted)] line-clamp-2">
+                    Khoanh vùng dải chương, lược chú thích ngoặc và sửa theo ngữ cảnh AI.
+                  </p>
                   <button
                     type="button"
-                    onClick={() => onSelectChapter(activeNovel.id, activeChapter.id, 'reader')}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-[#2C5E4F] dark:text-[#5B9A84] hover:underline pt-0.5 cursor-pointer"
+                    onClick={() => onNavigateView('auditor')}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-text)] hover:underline pt-0.5 cursor-pointer"
                   >
-                    <span>Mở trang đọc</span>
-                    <ArrowRight className="w-3 h-3" />
+                    <span>Vào phòng rà soát</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
                   </button>
-                )}
-              </div>
-            </div>
-
-            {/* Spotlight 2 & 3: Admin only */}
-            {isAdmin && (
-              <>
-                {/* Spotlight 2: Hanzi Auditor */}
-                <div className="py-4 flex gap-4 items-start group">
-                  <div className="w-28 sm:w-32 aspect-[4/3] shrink-0 rounded-md overflow-hidden border border-[#E3DDD1] dark:border-[#232725] bg-[#EFEAE0] dark:bg-[#181C1A]">
-                    <img
-                      src="/src/assets/images/xianxia_pavilion_scrolls_1797084423509.jpg"
-                      alt="Bàn thư phòng cổ điển bên cửa sổ tròn nhìn ra mây núi"
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-                    />
-                  </div>
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="flex items-center gap-1.5 text-xs text-[#666058] dark:text-[#9D978E]">
-                      <span className="text-[#9A3412] dark:text-[#E07A5F] font-medium">
-                        Hiệu Đính Thuần Việt
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">
-                        {novelMetrics.grandTotalHanzi > 0
-                          ? `${novelMetrics.grandTotalHanzi} Hán tự sót`
-                          : 'Đã sạch Hán tự'}
-                      </span>
-                    </div>
-                    <h3 className="font-display text-xl font-semibold leading-snug text-[#1C1917] dark:text-[#EAE6DF]">
-                      Rà soát Hán tự sót &amp; lược ngoặc giải thích
-                    </h3>
-                    <p className="text-xs text-[#666058] dark:text-[#9D978E] line-clamp-2">
-                      Khoanh vùng dải chương liên tục, bỏ qua dấu câu thừa và sửa theo ngữ cảnh 3 đoạn bằng AI.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => onNavigateView('auditor')}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF] hover:text-[#9A3412] dark:hover:text-[#E07A5F] pt-0.5 cursor-pointer"
-                    >
-                      <span>Vào phòng rà soát</span>
-                      <ArrowRight className="w-3 h-3" />
-                    </button>
-                  </div>
                 </div>
+              </div>
 
-                {/* Spotlight 3: Batch AI & Glossary */}
-                <div className="py-4 last:pb-1 flex gap-4 items-start group">
-                  <div className="w-28 sm:w-32 aspect-[4/3] shrink-0 rounded-md overflow-hidden border border-[#E3DDD1] dark:border-[#232725] bg-[#EFEAE0] dark:bg-[#181C1A]">
-                    <img
-                      src="/src/assets/images/xianxia_crane_clouds_1797084423224.jpg"
-                      alt="Tiên hạc bay giữa mây trắng núi non phiêu miểu"
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-                    />
+              <div className="tendly-card p-5 flex gap-4 items-center flex-1 group">
+                <div className="w-24 h-24 rounded-[14px] overflow-hidden border border-[var(--line)] bg-[var(--card-2)] shrink-0">
+                  <img
+                    src="/src/assets/images/xianxia_crane_clouds_1797084423224.jpg"
+                    alt="Tiên hạc bay giữa mây trắng"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                  />
+                </div>
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="text-xs font-medium text-[var(--accent-text)] tabular-nums">
+                    Xưởng Dịch AI · {novelMetrics.grandTotalUntranslated} chương chờ
                   </div>
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="flex items-center gap-1.5 text-xs text-[#666058] dark:text-[#9D978E]">
-                      <span>Dịch Hàng Loạt</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">{glossaryCount} thuật ngữ từ điển</span>
-                    </div>
-                    <h3 className="font-display text-xl font-semibold leading-snug text-[#1C1917] dark:text-[#EAE6DF]">
-                      Chuyển ngữ văn phong cổ điển &amp; đồng bộ thuật ngữ
-                    </h3>
-                    <p className="text-xs text-[#666058] dark:text-[#9D978E] line-clamp-2">
-                      Tự động truyền ngữ cảnh chương trước, đồng bộ Tên Riêng và dự phòng hai tầng AI.
-                    </p>
+                  <h3 className="font-display text-xl font-semibold text-[var(--ink)] leading-snug">
+                    Dịch hàng loạt &amp; đồng bộ Từ điển
+                  </h3>
+                  <p className="text-xs text-[var(--muted)] line-clamp-2">
+                    Giữ ngữ cảnh chương trước, nhất quán nhân danh với {glossaryCount} mục từ điển.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-3 pt-0.5">
                     <button
                       type="button"
                       onClick={() => onNavigateView('batch')}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF] hover:text-[#2C5E4F] dark:hover:text-[#5B9A84] pt-0.5 cursor-pointer"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
                     >
-                      <span>Mở xưởng dịch AI</span>
-                      <ArrowRight className="w-3 h-3" />
+                      <Languages className="w-3.5 h-3.5" />
+                      <span>Mở xưởng dịch</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateView('glossary')}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+                    >
+                      <span>Xem từ điển</span>
                     </button>
                   </div>
                 </div>
-              </>
-            )}
-          </div>
-        </aside>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="tendly-card p-5 flex gap-4 items-center flex-1">
+                <div className="w-24 h-24 rounded-[14px] overflow-hidden border border-[var(--line)] bg-[var(--card-2)] shrink-0">
+                  <img
+                    src="/src/assets/images/xianxia_pavilion_scrolls_1797084423509.jpg"
+                    alt="Không gian đọc truyện"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="text-xs font-semibold text-[var(--accent-text)]">
+                    Trải Nghiệm Đọc Thanh Tịnh
+                  </div>
+                  <h3 className="font-display text-xl font-semibold text-[var(--ink)] leading-snug">
+                    Tùy biến khổ giấy, font chữ &amp; cuộn tự động
+                  </h3>
+                  <p className="text-xs text-[var(--muted)] line-clamp-2">
+                    Hỗ trợ chế độ Zen toàn màn hình, lưu vị trí đọc tự động và chuyển chương mượt mà.
+                  </p>
+                </div>
+              </div>
+
+              <div className="tendly-card p-5 flex flex-col justify-between gap-3 flex-1">
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-[var(--muted)]">
+                    Quyền Biên Tập
+                  </div>
+                  <h3 className="font-display text-xl font-semibold text-[var(--ink)]">
+                    Đăng nhập Quản trị viên
+                  </h3>
+                  <p className="text-xs text-[var(--muted)] leading-relaxed">
+                    Mở khóa Kho Raw, dịch AI hàng loạt, quản lý ảnh bìa, từ điển thuật ngữ và đồng bộ Supabase.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenAdminLogin}
+                  className="inline-flex items-center justify-center gap-2 h-10 px-4 text-xs font-semibold rounded-full bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] transition-colors cursor-pointer self-start"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Đăng nhập Admin</span>
+                </button>
+              </div>
+            </>
+          )}
+        </div>
       </section>
 
-      <CloudDivider />
-
-      {/* Blocksy Daily News Main Catalog Feed (8 Cols) + Sticky Editorial Sidebar (4 Cols) */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
-        {/* Main Archive Feed (8 cols) */}
-        <div className="lg:col-span-8 space-y-6">
-          <div className="editorial-rule-top pt-3 flex flex-wrap items-end justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2 text-xs text-[#666058] dark:text-[#9D978E]">
-                <span>Tàng Kinh Các</span>
-                <span aria-hidden="true">·</span>
-                <span className="tabular-nums">{filteredNovels.length} tác phẩm hiển thị</span>
+      {/* Main Catalog Workspace (8 cols) + Sticky Queue Sidebar (4 cols) */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
+        {/* Left Main Catalog Column (8 cols) */}
+        <div className="lg:col-span-8 space-y-5">
+          {/* Tendly Toolbar: Category Filters + Search + List/Feed Switcher */}
+          <div className="tendly-card p-4 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-baseline gap-2.5">
+                <h2 className="font-display text-2xl sm:text-[1.7rem] font-semibold text-[var(--ink)]">
+                  Thư Tịch Hiện Có
+                </h2>
+                <span className="text-xs font-medium text-[var(--muted)] tabular-nums">
+                  {filteredNovels.length} tác phẩm
+                </span>
               </div>
-              <h2 className="font-display text-3xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
-                Thư Tịch Hiện Có
-              </h2>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Inline Rounded Search */}
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[var(--muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Tìm truyện, chương..."
+                    className="w-44 sm:w-56 h-9 pl-8 pr-7 text-xs font-medium rounded-full border border-[var(--line)] bg-[var(--card-2)] text-[var(--ink)] placeholder:text-[var(--muted)] focus:outline-none focus:border-[var(--accent)]"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Xóa tìm kiếm"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Layout Switcher: List vs Masonry Visual Feed */}
+                <div
+                  className="inline-flex items-center p-1 rounded-full border border-[var(--line)] bg-[var(--card-2)]"
+                  role="group"
+                  aria-label="Kiểu hiển thị Tàng Kinh Các"
+                >
+                  <button
+                    type="button"
+                    onClick={() => changeLayoutMode('list')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded-full transition-colors whitespace-nowrap cursor-pointer ${
+                      layoutMode === 'list'
+                        ? 'bg-[var(--accent)] text-[var(--accent-ink)] shadow-xs'
+                        : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                    }`}
+                  >
+                    <List className="w-3.5 h-3.5" />
+                    <span>Danh sách</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => changeLayoutMode('feed')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded-full transition-colors whitespace-nowrap cursor-pointer ${
+                      layoutMode === 'feed'
+                        ? 'bg-[var(--accent)] text-[var(--accent-ink)] shadow-xs'
+                        : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                    }`}
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                    <span>Lưới Ảnh</span>
+                  </button>
+                </div>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
-              {/* View Switcher: Classical List vs Masonry Visual Feed */}
-              <div
-                className="inline-flex items-center p-0.5 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#F5F1E8] dark:bg-[#141715]"
-                role="group"
-                aria-label="Kiểu hiển thị Tàng Kinh Các"
+            {/* Filter Tabs Row */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              <button
+                type="button"
+                onClick={() => setCategoryFilter('all')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  categoryFilter === 'all'
+                    ? 'bg-[var(--ink)] text-[var(--page)]'
+                    : 'bg-[var(--card-2)] text-[var(--muted)] hover:text-[var(--ink)]'
+                }`}
               >
+                Tất cả
+              </button>
+              {realmCategories.map((tag) => (
                 <button
+                  key={tag}
                   type="button"
-                  onClick={() => changeLayoutMode('list')}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
-                    layoutMode === 'list'
-                      ? 'bg-[#1C1917] text-[#FBF9F5] dark:bg-[#EAE6DF] dark:text-[#0D0F0E]'
-                      : 'text-[#666058] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF]'
+                  onClick={() => setCategoryFilter(tag)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    categoryFilter === tag
+                      ? 'bg-[var(--ink)] text-[var(--page)]'
+                      : 'bg-[var(--card-2)] text-[var(--muted)] hover:text-[var(--ink)]'
                   }`}
                 >
-                  <List className="w-3.5 h-3.5" />
-                  <span>Danh sách</span>
+                  {tag}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => changeLayoutMode('feed')}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
-                    layoutMode === 'feed'
-                      ? 'bg-[#1C1917] text-[#FBF9F5] dark:bg-[#EAE6DF] dark:text-[#0D0F0E]'
-                      : 'text-[#666058] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF]'
-                  }`}
-                >
-                  <LayoutGrid className="w-3.5 h-3.5" />
-                  <span>Lưới Ảnh</span>
-                </button>
-              </div>
-
+              ))}
               {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => onOpenNewModal()}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Thêm truyện / chương mới</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setCategoryFilter('has_hanzi')}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      categoryFilter === 'has_hanzi'
+                        ? 'bg-[var(--bad)] text-white dark:text-[#141210]'
+                        : 'bg-[var(--card-2)] text-[var(--muted)] hover:text-[var(--bad)]'
+                    }`}
+                  >
+                    Sót Hán tự
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCategoryFilter('untranslated')}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      categoryFilter === 'untranslated'
+                        ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                        : 'bg-[var(--card-2)] text-[var(--muted)] hover:text-[var(--accent-text)]'
+                    }`}
+                  >
+                    Chờ dịch
+                  </button>
+                </>
               )}
             </div>
           </div>
 
+          {/* Empty / Filtered Empty States */}
           {novels.length === 0 ? (
-            <div className="p-12 rounded-md border border-dashed border-[#D6CFC2] dark:border-[#2B302E] bg-[#F5F1E8]/60 dark:bg-[#141715] text-center space-y-4">
-              <BookOpen className="w-10 h-10 mx-auto text-[#78716C] dark:text-[#8C867E] opacity-60" />
+            <div className="tendly-card p-12 border-dashed text-center space-y-4">
+              <BookOpen className="w-10 h-10 mx-auto text-[var(--muted)] opacity-60" />
               <div className="space-y-1">
-                <h3 className="font-display text-2xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                <h3 className="font-display text-2xl font-semibold text-[var(--ink)]">
                   Tàng Kinh Các hiện chưa có thư tịch
                 </h3>
-                <p className="text-sm text-[#666058] dark:text-[#9D978E] max-w-md mx-auto">
+                <p className="text-sm text-[var(--muted)] max-w-md mx-auto">
                   {isAdmin
                     ? 'Bạn có thể tải lên file .txt, .md, .epub hoặc dán văn bản nhiều chương để hệ thống tự động nhận diện và chia chương.'
                     : 'Hiện chưa có bộ truyện nào được mở trên Tàng Kinh Các. Đăng nhập Admin để nhập truyện mới.'}
@@ -765,7 +915,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenNewModal()}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] dark:bg-[#5B9A84] dark:text-[#0D0F0E] cursor-pointer"
+                  className="inline-flex items-center gap-2 h-10 px-5 text-sm font-semibold rounded-full bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
                   <span>Nhập truyện mới ngay</span>
@@ -774,7 +924,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <button
                   type="button"
                   onClick={onOpenAdminLogin}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] dark:bg-[#5B9A84] dark:text-[#0D0F0E] cursor-pointer"
+                  className="inline-flex items-center gap-2 h-10 px-5 text-sm font-semibold rounded-full bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] cursor-pointer"
                 >
                   <Lock className="w-4 h-4" />
                   <span>Đăng nhập Admin</span>
@@ -782,8 +932,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               )}
             </div>
           ) : filteredNovels.length === 0 ? (
-            <div className="p-10 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/50 dark:bg-[#141715] text-center space-y-3">
-              <p className="font-display text-xl text-[#1C1917] dark:text-[#EAE6DF]">
+            <div className="tendly-card p-10 text-center space-y-3">
+              <p className="font-display text-xl text-[var(--ink)]">
                 Không tìm thấy tác phẩm phù hợp với bộ lọc hiện tại
               </p>
               <button
@@ -792,14 +942,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   setCategoryFilter('all');
                   setSearchQuery('');
                 }}
-                className="px-4 py-1.5 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+                className="px-4 py-2 text-xs font-semibold rounded-full border border-[var(--line-2)] hover:bg-[var(--card-2)] cursor-pointer"
               >
                 Hiển thị tất cả thư tịch
               </button>
             </div>
           ) : layoutMode === 'feed' ? (
             /* Adaptive Masonry Visual Feed (Landscape, Portrait & Square Native Ratios) */
-            <div className="columns-1 sm:columns-2 lg:columns-3 gap-5 space-y-5 pt-2">
+            <div className="columns-1 sm:columns-2 xl:columns-3 gap-5 space-y-5">
               {filteredNovels.map((novel) => {
                 const dims = resolveNovelCoverDims(novel);
                 const ratio = getClampedAspectRatio(dims.width, dims.height, 0.78);
@@ -807,16 +957,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 const gallery = buildNovelGallery(novel);
                 const metrics = novelMetrics.map.get(novel.id);
                 const totalLeftover = metrics?.hanziCount ?? 0;
+                const translatedCount = metrics?.translatedCount ?? 0;
+                const pct =
+                  novel.chapters.length > 0
+                    ? Math.round((translatedCount / novel.chapters.length) * 100)
+                    : 0;
                 const firstChapter = novel.chapters[0];
 
                 return (
                   <article
                     key={novel.id}
-                    className="break-inside-avoid rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#141715] overflow-hidden flex flex-col group"
+                    className="break-inside-avoid tendly-card overflow-hidden flex flex-col group"
                   >
                     {novel.coverImage ? (
                       <div
-                        className="relative w-full bg-[#EFEAE0] dark:bg-[#181C1A] overflow-hidden cursor-zoom-in"
+                        className="relative w-full bg-[var(--card-2)] overflow-hidden cursor-zoom-in"
                         style={{ aspectRatio: String(ratio) }}
                         onClick={() => openNovelLightbox(novel)}
                       >
@@ -850,7 +1005,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         />
 
                         <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2 pointer-events-none">
-                          <span className="px-2 py-0.5 text-[11px] font-medium rounded-sm bg-[#141715]/78 text-[#EAE6DF] tabular-nums">
+                          <span className="px-2.5 py-0.5 text-[11px] font-medium rounded-full bg-[#141715]/75 text-[#f5fbf2] backdrop-blur-xs tabular-nums">
                             {orientation === 'landscape'
                               ? 'Khung ngang'
                               : orientation === 'square'
@@ -858,29 +1013,29 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                               : 'Khung dọc'}
                           </span>
                           {gallery.length > 1 && (
-                            <span className="px-2 py-0.5 text-[11px] font-medium rounded-sm bg-[#141715]/78 text-[#EAE6DF] tabular-nums">
+                            <span className="px-2.5 py-0.5 text-[11px] font-medium rounded-full bg-[#141715]/75 text-[#f5fbf2] backdrop-blur-xs tabular-nums">
                               {gallery.length} ảnh
                             </span>
                           )}
                         </div>
 
-                        <span className="absolute bottom-2.5 right-2.5 p-1.5 rounded-sm bg-[#141715]/78 text-[#EAE6DF] opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
+                        <span className="absolute bottom-2.5 right-2.5 p-1.5 rounded-full bg-[#141715]/75 text-[#f5fbf2] opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
                           <Maximize2 className="w-3.5 h-3.5" />
                         </span>
                       </div>
                     ) : (
-                      <div className="aspect-[4/5] w-full bg-[#F3EFE6] dark:bg-[#181C1A] border-b border-[#E3DDD1] dark:border-[#232725] p-6 flex flex-col items-center justify-center text-center gap-3">
-                        <span className="text-[11px] uppercase tracking-widest text-[#78716C] dark:text-[#8C867E]">
+                      <div className="aspect-[4/5] w-full bg-[var(--card-2)] border-b border-[var(--line)] p-6 flex flex-col items-center justify-center text-center gap-3">
+                        <span className="text-[11px] font-semibold uppercase tracking-widest text-[var(--muted)]">
                           {novel.realmTag}
                         </span>
-                        <h3 className="font-display text-2xl font-semibold text-[#1C1917] dark:text-[#EAE6DF] leading-snug text-balance">
+                        <h3 className="font-display text-2xl font-semibold text-[var(--ink)] leading-snug text-balance">
                           {novel.chineseTitle || novel.title}
                         </h3>
                         {isAdmin && onManageMedia && (
                           <button
                             type="button"
                             onClick={() => onManageMedia(novel.id)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#2C5E4F] dark:text-[#5B9A84] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer whitespace-nowrap"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-full border border-[var(--line-2)] bg-[var(--card)] text-[var(--accent-text)] hover:bg-[var(--card-3)] cursor-pointer whitespace-nowrap"
                           >
                             <ImagePlus className="w-3.5 h-3.5" />
                             <span>Tải ảnh bìa</span>
@@ -890,45 +1045,57 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     )}
 
                     <div className="p-4 space-y-3">
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#666058] dark:text-[#9D978E]">
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--muted)]">
                           <span className="truncate">{novel.author}</span>
                           <span aria-hidden="true">·</span>
                           <span className="tabular-nums">{novel.chapters.length} chương</span>
                           {isAdmin && totalLeftover > 0 && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="text-[#9A3412] dark:text-[#E07A5F] tabular-nums">
+                              <span className="text-[var(--bad)] font-medium tabular-nums">
                                 {totalLeftover} sót
                               </span>
                             </>
                           )}
                         </div>
 
-                        <h3 className="font-display text-xl font-semibold text-[#1C1917] dark:text-[#EAE6DF] leading-snug">
+                        <h3 className="font-display text-xl font-semibold text-[var(--ink)] leading-snug">
                           {novel.title}
                         </h3>
                         {novel.synopsis && (
-                          <p className="text-xs leading-relaxed text-[#57524C] dark:text-[#A8A29B] line-clamp-2">
+                          <p className="text-xs leading-relaxed text-[var(--muted)] line-clamp-2">
                             {novel.synopsis}
                           </p>
                         )}
                       </div>
 
-                      <div className="pt-2.5 border-t border-[#E3DDD1] dark:border-[#232725] flex flex-wrap items-center justify-between gap-2">
+                      {/* Subtle Progress Line */}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px] text-[var(--muted)] tabular-nums">
+                          <span>Tiến độ dịch</span>
+                          <span>{pct}%</span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-[var(--track)] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[var(--accent)]"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="pt-2.5 border-t border-[var(--line)] flex flex-wrap items-center justify-between gap-2">
                         {firstChapter ? (
                           <button
                             type="button"
                             onClick={() => onSelectChapter(novel.id, firstChapter.id, 'reader')}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-[#2C5E4F] dark:text-[#5B9A84] hover:underline cursor-pointer whitespace-nowrap"
+                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer whitespace-nowrap"
                           >
                             <BookOpen className="w-3.5 h-3.5" />
                             <span>Đọc ngay</span>
                           </button>
                         ) : (
-                          <span className="text-[11px] text-[#78716C] dark:text-[#8C867E]">
-                            Chưa có chương
-                          </span>
+                          <span className="text-[11px] text-[var(--muted)]">Chưa có chương</span>
                         )}
 
                         {isAdmin && (
@@ -938,7 +1105,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                 type="button"
                                 onClick={() => onManageMedia(novel.id)}
                                 title="Quản lý ảnh bìa & album minh họa"
-                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:text-[#2C5E4F] dark:hover:text-[#6EE7B7] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer whitespace-nowrap"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-full border border-[var(--line-2)] text-[var(--muted)] hover:text-[var(--accent-text)] hover:bg-[var(--card-2)] cursor-pointer whitespace-nowrap"
                               >
                                 <ImagePlus className="w-3 h-3" />
                                 <span>Ảnh</span>
@@ -949,11 +1116,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                 type="button"
                                 onClick={() => onSyncNovel(novel.id)}
                                 title="Đồng bộ truyện lên Supabase"
-                                className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border cursor-pointer whitespace-nowrap ${
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-full border cursor-pointer whitespace-nowrap ${
                                   novel.syncStatus === 'local_only' ||
                                   novel.syncStatus === 'dirty'
-                                    ? 'border-[#2C5E4F] dark:border-[#5B9A84] text-[#2C5E4F] dark:text-[#6EE7B7]'
-                                    : 'border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B]'
+                                    ? 'border-[var(--accent)] text-[var(--accent-text)] bg-[var(--accent-soft)]'
+                                    : 'border-[var(--line-2)] text-[var(--muted)]'
                                 }`}
                               >
                                 <CloudUpload className="w-3 h-3" />
@@ -965,7 +1132,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                               onClick={() => onOpenNewModal(novel.id)}
                               title="Thêm chương"
                               aria-label={`Thêm chương cho ${novel.title}`}
-                              className="p-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:text-[#2C5E4F] cursor-pointer"
+                              className="p-1.5 rounded-full border border-[var(--line-2)] text-[var(--muted)] hover:text-[var(--accent-text)] hover:bg-[var(--card-2)] cursor-pointer"
                             >
                               <FilePlus2 className="w-3 h-3" />
                             </button>
@@ -978,10 +1145,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               })}
             </div>
           ) : (
-            <div className="divide-y divide-[#E3DDD1] dark:divide-[#232725] border-y border-[#E3DDD1] dark:border-[#232725]">
+            /* Tendly Tactile Book Cards (List View) */
+            <div className="space-y-5">
               {filteredNovels.map((novel) => {
                 const metrics = novelMetrics.map.get(novel.id);
                 const totalLeftover = metrics?.hanziCount ?? 0;
+                const translatedCount = metrics?.translatedCount ?? 0;
+                const pct =
+                  novel.chapters.length > 0
+                    ? Math.round((translatedCount / novel.chapters.length) * 100)
+                    : 0;
                 const gapInfo = detectChapterNumberGaps(novel.chapters);
                 const isConfirmingNovel = confirmNovelId === novel.id;
                 const resplitMsg = resplitNotices[novel.id];
@@ -995,77 +1168,77 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 const galleryCount = buildNovelGallery(novel).length;
 
                 return (
-                  <article key={novel.id} className="py-7 first:pt-5 last:pb-5 flex flex-col sm:flex-row gap-6">
-                    {/* Smart Adaptive Cover Container (Landscape wide vs Portrait upright) */}
-                    <div
-                      className={`relative shrink-0 rounded-md overflow-hidden border border-[#E3DDD1] dark:border-[#232725] bg-[#EFEAE0] dark:bg-[#181C1A] flex items-center justify-center self-start group ${
-                        novel.coverImage && orientation === 'landscape'
-                          ? 'w-full sm:w-64'
-                          : 'w-36 sm:w-40'
-                      }`}
-                      style={{
-                        aspectRatio: novel.coverImage ? String(adaptiveRatio) : '0.75',
-                      }}
-                    >
-                      {novel.coverImage ? (
-                        <button
-                          type="button"
-                          onClick={() => openNovelLightbox(novel)}
-                          className="w-full h-full block cursor-zoom-in relative"
-                          title={formatOrientationLabel(dims.width, dims.height)}
-                        >
-                          <img
-                            src={novel.coverImage}
-                            alt={novel.title}
-                            referrerPolicy="no-referrer"
-                            onLoad={(e) => {
-                              const img = e.currentTarget;
-                              if (
-                                novel.coverImage &&
-                                (!dims.width || !dims.height) &&
-                                img.naturalWidth > 0 &&
-                                img.naturalHeight > 0
-                              ) {
-                                const srcKey = novel.coverImage;
-                                setMeasuredDims((prev) =>
-                                  prev[srcKey]
-                                    ? prev
-                                    : {
-                                        ...prev,
-                                        [srcKey]: {
-                                          width: img.naturalWidth,
-                                          height: img.naturalHeight,
-                                        },
-                                      }
-                                );
-                              }
-                            }}
-                            className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
-                          />
-                          {galleryCount > 1 && (
-                            <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 text-[10px] font-medium rounded-sm bg-[#141715]/80 text-[#EAE6DF] tabular-nums">
-                              {galleryCount} ảnh
+                  <article key={novel.id} className="tendly-card p-5 sm:p-6 space-y-5">
+                    <div className="flex flex-col sm:flex-row gap-5">
+                      {/* Smart Adaptive Cover Container */}
+                      <div
+                        className={`relative shrink-0 rounded-[14px] overflow-hidden border border-[var(--line)] bg-[var(--card-2)] flex items-center justify-center self-start group ${
+                          novel.coverImage && orientation === 'landscape'
+                            ? 'w-full sm:w-64'
+                            : 'w-32 sm:w-36'
+                        }`}
+                        style={{
+                          aspectRatio: novel.coverImage ? String(adaptiveRatio) : '0.75',
+                        }}
+                      >
+                        {novel.coverImage ? (
+                          <button
+                            type="button"
+                            onClick={() => openNovelLightbox(novel)}
+                            className="w-full h-full block cursor-zoom-in relative"
+                            title={formatOrientationLabel(dims.width, dims.height)}
+                          >
+                            <img
+                              src={novel.coverImage}
+                              alt={novel.title}
+                              referrerPolicy="no-referrer"
+                              onLoad={(e) => {
+                                const img = e.currentTarget;
+                                if (
+                                  novel.coverImage &&
+                                  (!dims.width || !dims.height) &&
+                                  img.naturalWidth > 0 &&
+                                  img.naturalHeight > 0
+                                ) {
+                                  const srcKey = novel.coverImage;
+                                  setMeasuredDims((prev) =>
+                                    prev[srcKey]
+                                      ? prev
+                                      : {
+                                          ...prev,
+                                          [srcKey]: {
+                                            width: img.naturalWidth,
+                                            height: img.naturalHeight,
+                                          },
+                                        }
+                                  );
+                                }
+                              }}
+                              className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                            />
+                            {galleryCount > 1 && (
+                              <span className="absolute bottom-2 right-2 px-2 py-0.5 text-[10.5px] font-semibold rounded-full bg-[#141715]/80 text-[#f5fbf2] tabular-nums">
+                                {galleryCount} ảnh
+                              </span>
+                            )}
+                          </button>
+                        ) : (
+                          <div className="p-4 text-center space-y-2">
+                            <span className="text-[10.5px] uppercase tracking-widest text-[var(--muted)] block">
+                              Kinh Quyển
                             </span>
-                          )}
-                        </button>
-                      ) : (
-                        <div className="p-4 text-center space-y-2">
-                          <span className="text-[11px] uppercase tracking-widest text-[#78716C] dark:text-[#8C867E] block">
-                            Kinh Quyển
-                          </span>
-                          <span className="font-display text-lg font-semibold text-[#1C1917] dark:text-[#EAE6DF] block leading-snug">
-                            {novel.chineseTitle || novel.title}
-                          </span>
-                        </div>
-                      )}
-                    </div>
+                            <span className="font-display text-lg font-semibold text-[var(--ink)] block leading-snug">
+                              {novel.chineseTitle || novel.title}
+                            </span>
+                          </div>
+                        )}
+                      </div>
 
-                    {/* Broadsheet Entry Details */}
-                    <div className="flex-1 min-w-0 space-y-4">
-                      <div className="space-y-2">
-                        {/* Unboxed Metadata Line */}
-                        <div className="flex items-center gap-2 text-xs text-[#666058] dark:text-[#9D978E] flex-wrap">
-                          <span>{novel.author}</span>
+                      {/* Novel Details & Progress */}
+                      <div className="flex-1 min-w-0 space-y-3.5">
+                        {/* Unboxed Metadata Line (Zero Pill Capsules) */}
+                        <div className="flex items-center gap-2 text-xs text-[var(--muted)] flex-wrap">
+                          <span className="font-medium text-[var(--ink-2)]">{novel.author}</span>
                           <span aria-hidden="true">·</span>
                           <span>{novel.realmTag}</span>
                           <span aria-hidden="true">·</span>
@@ -1075,7 +1248,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                               <span aria-hidden="true">·</span>
                               <span
                                 title={`Số chương bị thiếu trong dãy: ${gapInfo.missingNumbers.join(', ')}`}
-                                className="text-[#9A3412] dark:text-[#E07A5F] font-medium tabular-nums"
+                                className="text-[var(--bad)] font-semibold tabular-nums"
                               >
                                 Thiếu {gapInfo.missingNumbers.length} số (
                                 {gapInfo.missingNumbers.slice(0, 4).join(', ')}
@@ -1086,7 +1259,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           {isAdmin && totalLeftover > 0 && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="text-[#9A3412] dark:text-[#E07A5F] font-medium tabular-nums">
+                              <span className="text-[var(--bad)] font-semibold tabular-nums">
                                 {totalLeftover} Hán tự sót
                               </span>
                             </>
@@ -1095,12 +1268,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             <>
                               <span aria-hidden="true">·</span>
                               <span
-                                className={`font-medium ${
+                                className={`font-semibold ${
                                   novel.syncStatus === 'local_only'
-                                    ? 'text-[#9A3412] dark:text-[#E07A5F]'
+                                    ? 'text-[var(--bad)]'
                                     : novel.syncStatus === 'dirty'
-                                    ? 'text-[#B45309] dark:text-[#FBBF24]'
-                                    : 'text-[#2C5E4F] dark:text-[#5B9A84]'
+                                    ? 'text-[var(--warn)]'
+                                    : 'text-[var(--good)]'
                                 }`}
                               >
                                 {novel.syncStatus === 'local_only'
@@ -1113,12 +1286,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           )}
                         </div>
 
-                        {/* Title + Action Toolbar */}
+                        {/* Title + Admin Actions */}
                         <div className="flex flex-wrap items-start justify-between gap-3">
-                          <h3 className="font-display text-2xl sm:text-[1.7rem] font-semibold text-[#1C1917] dark:text-[#EAE6DF] leading-snug text-balance">
+                          <h3 className="font-display text-2xl sm:text-[1.75rem] font-semibold text-[var(--ink)] leading-snug text-balance">
                             {novel.title}
                             {novel.chineseTitle ? (
-                              <span className="ml-2 text-base font-normal text-[#78716C] dark:text-[#8C867E]">
+                              <span className="ml-2 text-base font-normal text-[var(--muted)]">
                                 {novel.chineseTitle}
                               </span>
                             ) : null}
@@ -1131,15 +1304,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                   type="button"
                                   onClick={() => onSyncNovel(novel.id)}
                                   title="Đồng bộ toàn bộ truyện và chương lên Supabase (có hỏi xác nhận ghi đè)"
-                                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border whitespace-nowrap cursor-pointer transition-colors ${
+                                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-full border whitespace-nowrap cursor-pointer transition-colors ${
                                     novel.syncStatus === 'local_only' ||
                                     novel.syncStatus === 'dirty'
-                                      ? 'border-[#2C5E4F] dark:border-[#5B9A84] bg-[#2C5E4F]/10 dark:bg-[#5B9A84]/15 text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#2C5E4F] hover:text-[#FBF9F5] dark:hover:bg-[#5B9A84] dark:hover:text-[#0D0F0E]'
-                                      : 'border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:text-[#2C5E4F] dark:hover:text-[#6EE7B7] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320]'
+                                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)] hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]'
+                                      : 'border-[var(--line-2)] text-[var(--muted)] hover:text-[var(--accent-text)] hover:bg-[var(--card-2)]'
                                   }`}
                                 >
                                   <CloudUpload className="w-3.5 h-3.5" />
-                                  <span>Đồng bộ truyện</span>
+                                  <span>Đồng bộ</span>
                                 </button>
                               )}
 
@@ -1147,8 +1320,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => onManageMedia(novel.id)}
-                                  title="Tải hoặc đổi ảnh bìa và album minh họa (hỗ trợ cả ảnh ngang & dọc)"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:text-[#2C5E4F] dark:hover:text-[#6EE7B7] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] whitespace-nowrap cursor-pointer"
+                                  title="Tải hoặc đổi ảnh bìa và album minh họa"
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-full border border-[var(--line-2)] text-[var(--muted)] hover:text-[var(--accent-text)] hover:bg-[var(--card-2)] whitespace-nowrap cursor-pointer"
                                 >
                                   <ImagePlus className="w-3.5 h-3.5" />
                                   <span>Ảnh bìa</span>
@@ -1159,7 +1332,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                 type="button"
                                 onClick={() => onOpenNewModal(novel.id)}
                                 title="Nhập thêm chương vào truyện này"
-                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:text-[#2C5E4F] dark:hover:text-[#6EE7B7] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] whitespace-nowrap cursor-pointer"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-full border border-[var(--line-2)] text-[var(--muted)] hover:text-[var(--accent-text)] hover:bg-[var(--card-2)] whitespace-nowrap cursor-pointer"
                               >
                                 <FilePlus2 className="w-3.5 h-3.5" />
                                 <span>Thêm chương</span>
@@ -1169,7 +1342,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                 type="button"
                                 onClick={() => onExportNovel(novel.id)}
                                 title="Xuất EPUB, Markdown hoặc TXT"
-                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:text-[#2C5E4F] dark:hover:text-[#6EE7B7] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] whitespace-nowrap cursor-pointer"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-full border border-[var(--line-2)] text-[var(--muted)] hover:text-[var(--accent-text)] hover:bg-[var(--card-2)] whitespace-nowrap cursor-pointer"
                               >
                                 <Download className="w-3.5 h-3.5" />
                                 <span>Xuất</span>
@@ -1182,7 +1355,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                 }
                                 title="Xóa đầu truyện này khỏi Tàng Kinh Các"
                                 aria-label={`Xóa truyện ${novel.title}`}
-                                className="inline-flex items-center justify-center p-1.5 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#78716C] dark:text-[#9D978E] hover:text-[#9A3412] dark:hover:text-[#E07A5F] hover:border-[#9A3412]/50 hover:bg-[#9A3412]/5 transition-colors cursor-pointer"
+                                className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-[var(--line-2)] text-[var(--muted)] hover:text-[var(--bad)] hover:border-[var(--bad)]/40 hover:bg-[var(--bad)]/5 transition-colors cursor-pointer"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -1190,9 +1363,29 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           )}
                         </div>
 
+                        <p className="text-sm leading-relaxed text-[var(--muted)] line-clamp-2">
+                          {novel.synopsis}
+                        </p>
+
+                        {/* Clean Translation Progress Bar */}
+                        <div className="space-y-1.5 pt-0.5">
+                          <div className="flex items-center justify-between text-xs text-[var(--muted)] tabular-nums">
+                            <span>
+                              Việt hóa: {translatedCount}/{novel.chapters.length} chương
+                            </span>
+                            <span className="font-semibold text-[var(--ink-2)]">{pct}%</span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-[var(--track)] overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[var(--accent)] transition-all duration-300"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+
                         {isAdmin && isConfirmingNovel && (
-                          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md border border-[#9A3412]/35 bg-[#9A3412]/5 text-xs">
-                            <span className="text-[#9A3412] dark:text-[#E07A5F] font-medium">
+                          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-[12px] border border-[var(--bad)]/35 bg-[var(--bad)]/8 text-xs">
+                            <span className="text-[var(--bad)] font-semibold">
                               Xóa truyện &ldquo;{novel.title}&rdquo; ({novel.chapters.length} chương)?
                             </span>
                             <div className="flex items-center gap-2">
@@ -1202,14 +1395,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                   onDeleteNovel(novel.id);
                                   setConfirmNovelId(null);
                                 }}
-                                className="px-2.5 py-1 rounded bg-[#9A3412] text-[#FBF9F5] hover:bg-[#7C2D12] font-medium cursor-pointer"
+                                className="px-3 py-1 rounded-full bg-[var(--bad)] text-white font-semibold cursor-pointer"
                               >
                                 Xác nhận xóa
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmNovelId(null)}
-                                className="px-2.5 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] cursor-pointer"
+                                className="px-3 py-1 rounded-full border border-[var(--line-2)] text-[var(--muted)] cursor-pointer"
                               >
                                 Hủy
                               </button>
@@ -1218,10 +1411,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         )}
 
                         {isAdmin && gapInfo.missingNumbers.length > 0 && onResplitNovel && (
-                          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md border border-[#9A3412]/25 bg-[#9A3412]/5 text-xs">
-                            <span className="text-[#9A3412] dark:text-[#E07A5F]">
+                          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-[12px] border border-[var(--warn)]/30 bg-[var(--warn)]/8 text-xs">
+                            <span className="text-[var(--warn)] font-medium">
                               Dãy số nhảy cóc ({gapInfo.missingNumbers.slice(0, 6).join(', ')}
-                              {gapInfo.missingNumbers.length > 6 ? '…' : ''}) — có thể còn chương gộp bên trong.
+                              {gapInfo.missingNumbers.length > 6 ? '…' : ''}) — có thể còn chương gộp.
                             </span>
                             <button
                               type="button"
@@ -1235,7 +1428,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                       : 'Không tìm thấy tiêu đề chương ẩn nào bên trong nội dung hiện tại.',
                                 }));
                               }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#2C5E4F]/40 bg-[#FBF9F5] dark:bg-[#141715] text-[#2C5E4F] dark:text-[#6EE7B7] font-medium hover:bg-[#2C5E4F]/10 cursor-pointer whitespace-nowrap"
+                              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-[var(--accent)]/40 bg-[var(--card)] text-[var(--accent-text)] font-semibold hover:bg-[var(--accent-soft)] cursor-pointer whitespace-nowrap"
                             >
                               <Scissors className="w-3 h-3" />
                               <span>Tách lại chương sót</span>
@@ -1244,125 +1437,122 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         )}
 
                         {isAdmin && resplitMsg && (
-                          <div className="px-3 py-1.5 rounded-md border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-xs text-[#2C5E4F] dark:text-[#6EE7B7]">
+                          <div className="px-3.5 py-2 rounded-[12px] border border-[var(--good)]/30 bg-[var(--good)]/8 text-xs text-[var(--good)] font-medium">
                             {resplitMsg}
                           </div>
                         )}
-
-                        <p className="text-sm leading-relaxed text-[#57524C] dark:text-[#A8A29B] line-clamp-2">
-                          {novel.synopsis}
-                        </p>
                       </div>
+                    </div>
 
-                      {/* Chapters List */}
-                      <div className="pt-3 border-t border-[#E3DDD1] dark:border-[#232725]">
-                        {novel.chapters.length === 0 ? (
-                          <div className="py-2 flex items-center justify-between text-xs text-[#78716C] dark:text-[#8C867E]">
-                            <span>Chưa có chương nào trong bộ truyện này.</span>
-                            {isAdmin && (
-                              <button
-                                type="button"
-                                onClick={() => onOpenNewModal(novel.id)}
-                                className="text-[#2C5E4F] dark:text-[#5B9A84] hover:underline cursor-pointer"
+                    {/* Chapters Drawer / Scrollable Well */}
+                    <div className="rounded-[14px] bg-[var(--card-2)]/75 border border-[var(--line)] overflow-hidden">
+                      {novel.chapters.length === 0 ? (
+                        <div className="px-4 py-3 flex items-center justify-between text-xs text-[var(--muted)]">
+                          <span>Chưa có chương nào trong bộ truyện này.</span>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenNewModal(novel.id)}
+                              className="font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
+                            >
+                              Nhập chương ngay
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="max-h-60 overflow-y-auto divide-y divide-[var(--line)]">
+                          {novel.chapters.map((ch) => {
+                            const hasTrans = ch.translatedText.trim().length > 0;
+                            const leftover = metrics?.chapterHanziMap.get(ch.id) ?? 0;
+                            const rowKey = `${novel.id}:${ch.id}`;
+                            const isConfirmingChapter = confirmChapterKey === rowKey;
+
+                            return (
+                              <div
+                                key={ch.id}
+                                className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-[var(--card)] transition-colors"
                               >
-                                Nhập chương ngay
-                              </button>
-                            )}
-                          </div>
-                        ) : (
-                          <div className="max-h-60 overflow-y-auto pr-1 divide-y divide-[#E3DDD1]/60 dark:divide-[#232725]/60">
-                            {novel.chapters.map((ch) => {
-                              const hasTrans = ch.translatedText.trim().length > 0;
-                              const leftover = metrics?.chapterHanziMap.get(ch.id) ?? 0;
-                              const rowKey = `${novel.id}:${ch.id}`;
-                              const isConfirmingChapter = confirmChapterKey === rowKey;
-
-                              return (
-                                <div
-                                  key={ch.id}
-                                  className="flex items-center justify-between gap-3 py-2 px-1.5 hover:bg-[#EFEAE0]/70 dark:hover:bg-[#171B19] transition-colors"
+                                <button
+                                  type="button"
+                                  onClick={() => onSelectChapter(novel.id, ch.id, 'reader')}
+                                  className="text-left min-w-0 flex-1 flex items-center gap-2.5 cursor-pointer"
                                 >
-                                  <button
-                                    type="button"
-                                    onClick={() => onSelectChapter(novel.id, ch.id, 'reader')}
-                                    className="text-left min-w-0 flex-1 flex items-center gap-2.5 cursor-pointer"
-                                  >
-                                    <span className="text-sm font-medium text-[#1C1917] dark:text-[#EAE6DF] truncate">
-                                      {ch.title}
+                                  <span className="text-[13.5px] font-medium text-[var(--ink)] truncate">
+                                    {ch.title}
+                                  </span>
+                                  {!hasTrans ? (
+                                    <span className="text-xs text-[var(--muted)] shrink-0">
+                                      {isAdmin ? 'Chưa dịch' : 'Bản gốc'}
                                     </span>
-                                    {!hasTrans ? (
-                                      <span className="text-xs text-[#78716C] dark:text-[#8C867E] shrink-0">
-                                        {isAdmin ? 'Chưa dịch' : 'Bản gốc'}
-                                      </span>
-                                    ) : isAdmin && leftover > 0 ? (
-                                      <span className="text-xs text-[#9A3412] dark:text-[#E07A5F] tabular-nums shrink-0">
-                                        {leftover} sót
-                                      </span>
-                                    ) : (
-                                      <span className="text-xs text-[#2C5E4F] dark:text-[#5B9A84] shrink-0">
-                                        {isAdmin ? 'Thuần Việt' : 'Đã dịch'}
-                                      </span>
-                                    )}
-                                  </button>
-
-                                  {isAdmin && isConfirmingChapter ? (
-                                    <div className="flex items-center gap-1.5 shrink-0 text-[11px]">
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          onDeleteChapter(novel.id, ch.id);
-                                          setConfirmChapterKey(null);
-                                        }}
-                                        className="px-2 py-0.5 rounded bg-[#9A3412] text-[#FBF9F5] font-medium cursor-pointer"
-                                      >
-                                        Xóa
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => setConfirmChapterKey(null)}
-                                        className="px-2 py-0.5 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#666058] dark:text-[#9D978E] cursor-pointer"
-                                      >
-                                        Hủy
-                                      </button>
-                                    </div>
+                                  ) : isAdmin && leftover > 0 ? (
+                                    <span className="text-xs font-medium text-[var(--bad)] tabular-nums shrink-0">
+                                      {leftover} sót
+                                    </span>
                                   ) : (
-                                    <div className="flex items-center gap-3 shrink-0">
-                                      {isAdmin && (
-                                        <button
-                                          type="button"
-                                          onClick={() => onSelectChapter(novel.id, ch.id, 'auditor')}
-                                          className="text-xs font-medium text-[#666058] dark:text-[#A8A29B] hover:text-[#9A3412] dark:hover:text-[#E07A5F] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                                        >
-                                          Rà soát
-                                        </button>
-                                      )}
+                                    <span className="text-xs font-medium text-[var(--good)] shrink-0 inline-flex items-center gap-1">
+                                      <CheckCircle2 className="w-3 h-3" />
+                                      <span>{isAdmin ? 'Thuần Việt' : 'Đã dịch'}</span>
+                                    </span>
+                                  )}
+                                </button>
+
+                                {isAdmin && isConfirmingChapter ? (
+                                  <div className="flex items-center gap-1.5 shrink-0 text-[11px]">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onDeleteChapter(novel.id, ch.id);
+                                        setConfirmChapterKey(null);
+                                      }}
+                                      className="px-2.5 py-0.5 rounded-full bg-[var(--bad)] text-white font-semibold cursor-pointer"
+                                    >
+                                      Xóa
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmChapterKey(null)}
+                                      className="px-2.5 py-0.5 rounded-full border border-[var(--line-2)] text-[var(--muted)] cursor-pointer"
+                                    >
+                                      Hủy
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="flex items-center gap-3 shrink-0">
+                                    {isAdmin && (
                                       <button
                                         type="button"
-                                        onClick={() => onSelectChapter(novel.id, ch.id, 'reader')}
-                                        className="inline-flex items-center gap-1 text-xs font-medium text-[#2C5E4F] dark:text-[#5B9A84] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                                        onClick={() => onSelectChapter(novel.id, ch.id, 'auditor')}
+                                        className="text-xs font-semibold text-[var(--muted)] hover:text-[var(--bad)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                                       >
-                                        <span>Đọc</span>
-                                        <ArrowRight className="w-3 h-3" />
+                                        Rà soát
                                       </button>
-                                      {isAdmin && (
-                                        <button
-                                          type="button"
-                                          onClick={() => setConfirmChapterKey(rowKey)}
-                                          title="Xóa chương này"
-                                          aria-label={`Xóa ${ch.title}`}
-                                          className="p-1 rounded text-[#8C867E] hover:text-[#9A3412] dark:hover:text-[#E07A5F] transition-colors cursor-pointer"
-                                        >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                        </button>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => onSelectChapter(novel.id, ch.id, 'reader')}
+                                      className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-text)] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                                    >
+                                      <span>Đọc</span>
+                                      <ArrowRight className="w-3 h-3" />
+                                    </button>
+                                    {isAdmin && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmChapterKey(rowKey)}
+                                        title="Xóa chương này"
+                                        aria-label={`Xóa ${ch.title}`}
+                                        className="p-1 rounded-full text-[var(--muted)] hover:text-[var(--bad)] transition-colors cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   </article>
                 );
@@ -1371,99 +1561,97 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           )}
         </div>
 
-        {/* Sticky Blocksy Daily News Editorial Sidebar (4 cols) */}
-        <aside className="lg:col-span-4 lg:sticky lg:top-24 space-y-8">
-          {/* Sidebar Widget 1: Active Reading Desk */}
+        {/* Sticky Right Column (4 cols) */}
+        <aside className="lg:col-span-4 lg:sticky lg:top-24 space-y-5">
+          {/* Widget 1: Active Reading Desk */}
           {activeNovel && activeChapter && (
-            <div className="editorial-rule-top pt-3 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="font-display text-xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
-                  Kinh Quyển Đang Đọc
+            <div className="tendly-card p-5 space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-xl font-semibold text-[var(--ink)]">
+                  Kinh Quyển Đang Mở
                 </h3>
-                <span className="text-xs text-[#666058] dark:text-[#9D978E] tabular-nums">
-                  Chương {activeChapter.number}/{activeNovel.chapters.length}
+                <span className="text-xs font-semibold text-[var(--muted)] tabular-nums">
+                  Ch.{activeChapter.number}/{activeNovel.chapters.length}
                 </span>
               </div>
-              <div className="p-4 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/70 dark:bg-[#141715] space-y-3">
-                <div className="space-y-1">
-                  <div className="text-xs text-[#666058] dark:text-[#9D978E]">
-                    {activeNovel.title} · {activeNovel.author}
-                  </div>
-                  <div className="font-display text-lg font-semibold text-[#1C1917] dark:text-[#EAE6DF] leading-snug">
-                    {activeChapter.title}
-                  </div>
+
+              <div className="tendly-well p-4 space-y-2">
+                <div className="text-xs text-[var(--muted)] truncate">
+                  {activeNovel.title} · {activeNovel.author}
                 </div>
-                <div className="flex flex-wrap items-center gap-2 pt-1">
+                <div className="font-display text-lg font-semibold text-[var(--ink)] leading-snug">
+                  {activeChapter.title}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onSelectChapter(activeNovel.id, activeChapter.id, 'reader')}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 h-10 px-4 text-xs font-semibold rounded-full bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] cursor-pointer whitespace-nowrap"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Đọc ngay</span>
+                </button>
+                {isAdmin && (
                   <button
                     type="button"
-                    onClick={() => onSelectChapter(activeNovel.id, activeChapter.id, 'reader')}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] dark:bg-[#5B9A84] dark:text-[#0D0F0E] cursor-pointer whitespace-nowrap"
+                    onClick={() => onSelectChapter(activeNovel.id, activeChapter.id, 'auditor')}
+                    className="inline-flex items-center justify-center gap-1.5 h-10 px-4 text-xs font-semibold rounded-full border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] cursor-pointer whitespace-nowrap"
                   >
-                    <BookOpen className="w-3.5 h-3.5" />
-                    <span>Đọc ngay</span>
+                    <SearchCheck className="w-3.5 h-3.5 text-[var(--bad)]" />
+                    <span>Rà soát</span>
                   </button>
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => onSelectChapter(activeNovel.id, activeChapter.id, 'auditor')}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1B1F1D] cursor-pointer whitespace-nowrap"
-                    >
-                      <SearchCheck className="w-3.5 h-3.5 text-[#9A3412] dark:text-[#E07A5F]" />
-                      <span>Rà soát</span>
-                    </button>
-                  )}
-                  {isAdmin && onSyncNovel && (
-                    <button
-                      type="button"
-                      onClick={() => onSyncNovel(activeNovel.id)}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1B1F1D] cursor-pointer whitespace-nowrap"
-                    >
-                      <CloudUpload className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#5B9A84]" />
-                      <span>Đồng bộ truyện đang mở</span>
-                    </button>
-                  )}
-                </div>
+                )}
+                {isAdmin && onSyncNovel && (
+                  <button
+                    type="button"
+                    onClick={() => onSyncNovel(activeNovel.id)}
+                    className="w-full inline-flex items-center justify-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-full border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] cursor-pointer whitespace-nowrap"
+                  >
+                    <CloudUpload className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+                    <span>Đồng bộ truyện đang mở</span>
+                  </button>
+                )}
               </div>
             </div>
           )}
 
-          {/* Sidebar Widget 2: Numbered Broadsheet Priority Queue */}
-          <div className="editorial-rule-top pt-3 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="font-display text-xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+          {/* Widget 2: Numbered Priority Queue */}
+          <div className="tendly-card p-5 space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display text-xl font-semibold text-[var(--ink)]">
                 {isAdmin ? 'Mục Lục Cần Chú Ý' : 'Đọc Nhanh Theo Chương'}
               </h3>
-              <span className="text-xs text-[#666058] dark:text-[#9D978E]">Mở nhanh</span>
+              <span className="text-xs font-medium text-[var(--muted)]">Mở nhanh</span>
             </div>
 
             {sidebarQueue.length === 0 ? (
-              <p className="text-xs text-[#666058] dark:text-[#9D978E] py-3">
+              <p className="text-xs text-[var(--muted)] py-2">
                 Chưa có chương nào trong thư viện.
               </p>
             ) : (
-              <ol className="divide-y divide-[#E3DDD1] dark:divide-[#232725]">
+              <ol className="divide-y divide-[var(--line)]">
                 {sidebarQueue.map((item, idx) => (
-                  <li key={`${item.novelId}-${item.chapterId}`} className="py-3 first:pt-1">
+                  <li key={`${item.novelId}-${item.chapterId}`} className="py-3 first:pt-1 last:pb-1">
                     <button
                       type="button"
                       onClick={() => onSelectChapter(item.novelId, item.chapterId, item.targetView)}
                       className="w-full text-left flex items-start gap-3 group cursor-pointer"
                     >
-                      <span className="font-display text-2xl font-semibold text-[#8C867E] dark:text-[#666058] group-hover:text-[#2C5E4F] dark:group-hover:text-[#5B9A84] tabular-nums leading-none pt-0.5 shrink-0">
+                      <span className="w-7 h-7 rounded-full bg-[var(--card-2)] text-[var(--muted)] group-hover:bg-[var(--accent-soft)] group-hover:text-[var(--accent-text)] text-xs font-bold tabular-nums flex items-center justify-center shrink-0 mt-0.5 transition-colors">
                         {String(idx + 1).padStart(2, '0')}
                       </span>
                       <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="text-sm font-medium text-[#1C1917] dark:text-[#EAE6DF] group-hover:text-[#2C5E4F] dark:group-hover:text-[#5B9A84] truncate">
+                        <div className="text-sm font-semibold text-[var(--ink)] group-hover:text-[var(--accent-text)] truncate transition-colors">
                           {item.chapterTitle}
                         </div>
-                        <div className="flex items-center gap-1.5 text-xs text-[#666058] dark:text-[#9D978E]">
+                        <div className="flex items-center gap-1.5 text-xs text-[var(--muted)]">
                           <span className="truncate">{item.novelTitle}</span>
                           <span aria-hidden="true">·</span>
                           <span
                             className={`shrink-0 tabular-nums ${
-                              item.isIssue
-                                ? 'text-[#9A3412] dark:text-[#E07A5F] font-medium'
-                                : ''
+                              item.isIssue ? 'text-[var(--bad)] font-semibold' : ''
                             }`}
                           >
                             {item.statusText}
@@ -1477,84 +1665,80 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             )}
           </div>
 
-          {/* Sidebar Widget 3: Studio Directory (Admin) OR Guest Reading Notice */}
+          {/* Widget 3: Studio Directory (Admin) OR Guest Notice */}
           {isAdmin ? (
-            <div className="editorial-rule-top pt-3 space-y-3">
-              <h3 className="font-display text-xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+            <div className="tendly-card p-5 space-y-3">
+              <h3 className="font-display text-xl font-semibold text-[var(--ink)]">
                 Công Cụ Thư Phòng
               </h3>
-              <div className="divide-y divide-[#E3DDD1] dark:divide-[#232725] text-sm">
+              <div className="divide-y divide-[var(--line)] text-sm">
                 <button
                   type="button"
                   onClick={() => onNavigateView('glossary')}
-                  className="w-full py-2.5 flex items-center justify-between text-[#1C1917] dark:text-[#EAE6DF] hover:text-[#2C5E4F] dark:hover:text-[#5B9A84] cursor-pointer"
+                  className="w-full py-2.5 flex items-center justify-between text-[var(--ink)] hover:text-[var(--accent-text)] cursor-pointer"
                 >
-                  <span>Từ Điển Thuật Ngữ</span>
-                  <span className="text-xs text-[#666058] dark:text-[#9D978E] tabular-nums">
+                  <span className="font-medium">Từ Điển Thuật Ngữ</span>
+                  <span className="text-xs text-[var(--muted)] tabular-nums">
                     {glossaryCount} mục
                   </span>
                 </button>
                 <button
                   type="button"
                   onClick={() => onNavigateView('batch')}
-                  className="w-full py-2.5 flex items-center justify-between text-[#1C1917] dark:text-[#EAE6DF] hover:text-[#2C5E4F] dark:hover:text-[#5B9A84] cursor-pointer"
+                  className="w-full py-2.5 flex items-center justify-between text-[var(--ink)] hover:text-[var(--accent-text)] cursor-pointer"
                 >
-                  <span>Dịch Hàng Loạt AI</span>
-                  <span className="text-xs text-[#666058] dark:text-[#9D978E] tabular-nums">
+                  <span className="font-medium">Dịch Hàng Loạt AI</span>
+                  <span className="text-xs text-[var(--muted)] tabular-nums">
                     {novelMetrics.grandTotalUntranslated} chương chờ
                   </span>
                 </button>
                 <button
                   type="button"
                   onClick={() => onNavigateView('settings')}
-                  className="w-full py-2.5 flex items-center justify-between gap-3 text-[#1C1917] dark:text-[#EAE6DF] hover:text-[#2C5E4F] dark:hover:text-[#5B9A84] cursor-pointer"
+                  className="w-full py-2.5 flex items-center justify-between gap-3 text-[var(--ink)] hover:text-[var(--accent-text)] cursor-pointer"
                 >
-                  <span className="shrink-0">Cấu Hình Nguồn AI</span>
-                  <span className="text-xs text-[#666058] dark:text-[#9D978E] truncate">
-                    {aiSummary}
-                  </span>
+                  <span className="font-medium shrink-0">Cấu Hình Nguồn AI</span>
+                  <span className="text-xs text-[var(--muted)] truncate">{aiSummary}</span>
                 </button>
                 <button
                   type="button"
                   onClick={onOpenCloudSync}
-                  className="w-full py-2.5 flex items-center justify-between gap-3 text-[#1C1917] dark:text-[#EAE6DF] hover:text-[#2C5E4F] dark:hover:text-[#5B9A84] cursor-pointer"
+                  className="w-full py-2.5 flex items-center justify-between gap-3 text-[var(--ink)] hover:text-[var(--accent-text)] cursor-pointer"
                 >
-                  <span className="inline-flex items-center gap-1.5 shrink-0">
-                    <Cloud className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#5B9A84]" />
+                  <span className="inline-flex items-center gap-1.5 font-medium shrink-0">
+                    <Cloud className="w-3.5 h-3.5 text-[var(--accent-text)]" />
                     <span>Đồng Bộ Đám Mây</span>
                   </span>
-                  <span className="text-xs text-[#666058] dark:text-[#9D978E] truncate">
-                    {cloudStatusText}
-                  </span>
+                  <span className="text-xs text-[var(--muted)] truncate">{cloudStatusText}</span>
                 </button>
                 <button
                   type="button"
                   onClick={onOpenBackup}
-                  className="w-full py-2.5 flex items-center justify-between gap-3 text-[#1C1917] dark:text-[#EAE6DF] hover:text-[#2C5E4F] dark:hover:text-[#5B9A84] cursor-pointer"
+                  className="w-full py-2.5 flex items-center justify-between gap-3 text-[var(--ink)] hover:text-[var(--accent-text)] cursor-pointer"
                 >
-                  <span className="inline-flex items-center gap-1.5 shrink-0">
-                    <HardDriveDownload className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#5B9A84]" />
+                  <span className="inline-flex items-center gap-1.5 font-medium shrink-0">
+                    <HardDriveDownload className="w-3.5 h-3.5 text-[var(--accent-text)]" />
                     <span>Sao Lưu &amp; Khôi Phục</span>
                   </span>
-                  <span className="text-xs text-[#666058] dark:text-[#9D978E]">.json</span>
+                  <span className="text-xs text-[var(--muted)]">.json</span>
                 </button>
               </div>
             </div>
           ) : (
-            <div className="editorial-rule-top pt-3 space-y-3">
-              <h3 className="font-display text-xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+            <div className="tendly-card p-5 space-y-3">
+              <h3 className="font-display text-xl font-semibold text-[var(--ink)]">
                 Chế Độ Đọc Truyện
               </h3>
-              <div className="p-4 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/70 dark:bg-[#141715] space-y-3">
-                <p className="text-xs leading-relaxed text-[#57524C] dark:text-[#A8A29B]">
+              <div className="tendly-well p-4 space-y-3">
+                <p className="text-xs leading-relaxed text-[var(--muted)]">
                   Bạn đang truy cập với quyền đọc truyện. Các chức năng dịch AI, thêm/xóa truyện và rà soát chỉ mở sau khi đăng nhập Admin.
                 </p>
                 <button
                   type="button"
                   onClick={onOpenAdminLogin}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E] cursor-pointer"
+                  className="w-full inline-flex items-center justify-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-full border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] hover:bg-[var(--card-3)] cursor-pointer"
                 >
-                  <Lock className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#5B9A84]" />
+                  <Lock className="w-3.5 h-3.5 text-[var(--accent-text)]" />
                   <span>Đăng nhập Admin</span>
                 </button>
               </div>

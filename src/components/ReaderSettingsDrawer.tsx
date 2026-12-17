@@ -616,6 +616,10 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                 <span className="font-mono-code text-[11px]">M</span>
               </div>
               <div className="flex items-center justify-between py-1">
+                <span>Cuộn trang tự động</span>
+                <span className="font-mono-code text-[11px]">A</span>
+              </div>
+              <div className="flex items-center justify-between py-1">
                 <span>Thoát toàn màn hình</span>
                 <span className="font-mono-code text-[11px]">Esc</span>
               </div>

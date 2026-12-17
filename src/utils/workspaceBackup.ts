@@ -56,7 +56,16 @@ function safeReadJson<T>(key: string, fallback: T): T {
 
 export function sanitizeAIConfigForBackup(config: AIConfig, includeApiKeys: boolean): AIConfig {
   if (includeApiKeys) {
-    return config;
+    return {
+      ...config,
+      geminiKeys: config.geminiKeys.filter((k) => k.source !== 'db' && Boolean(k.key?.trim())),
+      xingchi: {
+        ...config.xingchi,
+        apiKeys: (config.xingchi.apiKeys || []).filter(
+          (k) => k.source !== 'db' && Boolean(k.key?.trim())
+        ),
+      },
+    };
   }
   return {
     ...config,
@@ -137,8 +146,9 @@ export function parseWorkspaceBackupJson(rawText: string): ParsedBackupPreview {
 
   const hasApiKeys = Boolean(
     obj.includeApiKeys ||
-      (data.aiConfig?.geminiKeys && data.aiConfig.geminiKeys.length > 0) ||
-      (data.aiConfig?.xingchi?.apiKeys && data.aiConfig.xingchi.apiKeys.length > 0) ||
+      (data.aiConfig?.geminiKeys && data.aiConfig.geminiKeys.some((k) => Boolean(k?.key?.trim()))) ||
+      (data.aiConfig?.xingchi?.apiKeys &&
+        data.aiConfig.xingchi.apiKeys.some((k) => Boolean(k?.key?.trim()))) ||
       data.aiConfig?.xingchi?.bearerToken
   );
 

@@ -77,6 +77,9 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
   const [openTarget, setOpenTarget] = useState<RawPostImportTarget>('batch');
 
   const [importing, setImporting] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<{ loaded: number; total?: number } | null>(
+    null
+  );
   const [importError, setImportError] = useState<string | null>(null);
 
   const loadRawNovels = async () => {
@@ -119,11 +122,20 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
     if (linkedExisting) {
       setMode('add_chapter');
       setExistingNovelId(linkedExisting.id);
+      setNovelTitle(linkedExisting.title || selectedRawNovel.suggestedTitle);
+      setChineseTitle(linkedExisting.chineseTitle || selectedRawNovel.firstTitleZh || '');
+      setAuthor(linkedExisting.author || '');
+      setSynopsis(
+        linkedExisting.synopsis ||
+          (selectedRawNovel.sampleSourceUrl
+            ? `Nhập từ bảng chapter_raw (${selectedRawNovel.novelSlug}).`
+            : `Nhập từ nguồn Supabase chapter_raw.`)
+      );
       const maxLocalNum =
         linkedExisting.chapters.reduce((max, c) => (c.number > max ? c.number : max), 0) || 0;
       const nextFrom = maxLocalNum >= minIdx && maxLocalNum < maxIdx ? maxLocalNum + 1 : minIdx;
       setFromChapter(nextFrom);
-      setToChapter(Math.min(maxIdx, nextFrom + 49));
+      setToChapter(maxIdx);
     } else {
       setMode('new_novel');
       setNovelTitle(selectedRawNovel.suggestedTitle);
@@ -135,7 +147,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
           : `Nhập từ nguồn Supabase chapter_raw.`
       );
       setFromChapter(minIdx);
-      setToChapter(Math.min(maxIdx, minIdx + 49));
+      setToChapter(maxIdx);
     }
     setImportError(null);
   }, [selectedSlug, rawNovels]);
@@ -153,8 +165,21 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
 
   if (!isOpen) return null;
 
+  const isFullNovelRange = Boolean(
+    selectedRawNovel &&
+      Math.min(fromChapter, toChapter) <= selectedRawNovel.minChapterIndex &&
+      Math.max(fromChapter, toChapter) >= selectedRawNovel.maxChapterIndex
+  );
+
   const estimatedSelectedCount = selectedRawNovel
-    ? Math.max(0, Math.min(toChapter, selectedRawNovel.maxChapterIndex) - Math.max(fromChapter, selectedRawNovel.minChapterIndex) + 1)
+    ? isFullNovelRange
+      ? selectedRawNovel.chapterCount
+      : Math.max(
+          0,
+          Math.min(toChapter, selectedRawNovel.maxChapterIndex) -
+            Math.max(fromChapter, selectedRawNovel.minChapterIndex) +
+            1
+        )
     : 0;
 
   const totalRawChaptersCount = rawNovels.reduce((acc, n) => acc + n.chapterCount, 0);
@@ -174,15 +199,23 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
     }
 
     setImporting(true);
+    setDownloadProgress({
+      loaded: 0,
+      total: isFullNovelRange ? selectedRawNovel.chapterCount : estimatedSelectedCount,
+    });
     setImportError(null);
     try {
       const chapters = await fetchChapterRawChapters(selectedRawNovel.novelSlug, {
-        fromChapter: min,
-        toChapter: max,
+        ...(isFullNovelRange ? {} : { fromChapter: min, toChapter: max }),
+        onProgress: setDownloadProgress,
       });
 
       if (chapters.length === 0) {
-        setImportError(`Không tìm thấy chương nào trong khoảng ${min} – ${max}.`);
+        setImportError(
+          isFullNovelRange
+            ? 'Không tìm thấy chương nào cho bộ truyện này trong chapter_raw.'
+            : `Không tìm thấy chương nào trong khoảng ${min} – ${max}.`
+        );
         setImporting(false);
         return;
       }
@@ -208,6 +241,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
       );
     } finally {
       setImporting(false);
+      setDownloadProgress(null);
     }
   };
 
@@ -218,7 +252,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
       aria-modal="true"
       aria-labelledby="chapter-raw-modal-title"
     >
-      <div className="w-full max-w-5xl max-h-[90vh] flex flex-col rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] shadow-xl overflow-hidden">
+      <div className="w-full max-w-5xl max-h-[90vh] flex flex-col rounded-[22px] border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="px-6 py-4 border-b border-[#E3DDD1] dark:border-[#232725] flex items-center justify-between gap-4 shrink-0">
           <div className="min-w-0">
@@ -575,13 +609,16 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        const start = selectedRawNovel.minChapterIndex;
-                        setFromChapter(start);
-                        setToChapter(Math.min(selectedRawNovel.maxChapterIndex, start + 49));
+                        setFromChapter(selectedRawNovel.minChapterIndex);
+                        setToChapter(selectedRawNovel.maxChapterIndex);
                       }}
-                      className="px-2.5 py-1 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E] cursor-pointer"
+                      className={`px-2.5 py-1 text-xs rounded-md border cursor-pointer tabular-nums ${
+                        isFullNovelRange
+                          ? 'border-[#2C5E4F] dark:border-[#5B9A84] bg-[#2C5E4F]/10 dark:bg-[#5B9A84]/15 text-[#2C5E4F] dark:text-[#6EE7B7] font-medium'
+                          : 'border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E]'
+                      }`}
                     >
-                      50 chương đầu
+                      Toàn bộ ({selectedRawNovel.chapterCount} chương)
                     </button>
                     <button
                       type="button"
@@ -597,18 +634,19 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        setFromChapter(selectedRawNovel.minChapterIndex);
-                        setToChapter(selectedRawNovel.maxChapterIndex);
+                        const start = selectedRawNovel.minChapterIndex;
+                        setFromChapter(start);
+                        setToChapter(Math.min(selectedRawNovel.maxChapterIndex, start + 49));
                       }}
-                      className="px-2.5 py-1 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E] cursor-pointer tabular-nums"
+                      className="px-2.5 py-1 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E] cursor-pointer"
                     >
-                      Toàn bộ ({selectedRawNovel.chapterCount} chương)
+                      50 chương đầu
                     </button>
                   </div>
 
                   {estimatedSelectedCount > 300 && (
-                    <p className="text-xs text-[#9A3412] dark:text-[#E07A5F]">
-                      Lưu ý: Nên nhập từng đợt 50–200 chương để tránh đầy bộ nhớ trình duyệt khi chưa đồng bộ lên Supabase.
+                    <p className="text-xs text-[#666058] dark:text-[#9D978E]">
+                      Mẹo: Truyện dài được tự động tải theo từng lô và lưu an toàn trong IndexedDB trên máy cho tới khi bạn nhấn Đồng bộ truyện lên Supabase.
                     </p>
                   )}
                 </div>
@@ -676,7 +714,13 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
               {importing ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Đang tải chương...</span>
+                  <span className="tabular-nums">
+                    {downloadProgress && downloadProgress.total
+                      ? `Đang tải ${downloadProgress.loaded}/${downloadProgress.total} chương...`
+                      : downloadProgress && downloadProgress.loaded > 0
+                      ? `Đang tải ${downloadProgress.loaded} chương...`
+                      : 'Đang tải chương...'}
+                  </span>
                 </>
               ) : (
                 <>

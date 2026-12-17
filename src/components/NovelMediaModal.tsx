@@ -205,7 +205,7 @@ export const NovelMediaModal: React.FC<NovelMediaModalProps> = ({
   return (
     <>
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs">
-        <div className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] shadow-2xl overflow-hidden">
+        <div className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-[22px] border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] shadow-2xl overflow-hidden">
           {/* Header */}
           <div className="px-6 py-4 border-b border-[#E3DDD1] dark:border-[#232725] flex items-center justify-between gap-4 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">

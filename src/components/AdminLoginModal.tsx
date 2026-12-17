@@ -145,7 +145,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       aria-modal="true"
       aria-labelledby="admin-modal-title"
     >
-      <div className="w-full max-w-md rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#111412] text-[#1C1917] dark:text-[#EAE6DF] shadow-xl overflow-hidden">
+      <div className="w-full max-w-md rounded-[22px] border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="px-6 py-5 border-b border-[#E3DDD1] dark:border-[#232725] flex items-start justify-between gap-4">
           <div className="space-y-1">

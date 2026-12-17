@@ -4,34 +4,104 @@
 @layer base {
   :root {
     --font-display: "Cormorant Garamond", Georgia, serif;
-    --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-sans: "Urbanist", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, monospace;
-    --paper-bg: #fbf9f5;
-    --paper-surface: #f5f1e8;
-    --paper-hairline: #e3ddd1;
-    --ink-primary: #1c1917;
-    --ink-muted: #666058;
-    --jade-accent: #2c5e4f;
-    --cinnabar-accent: #9a3412;
+
+    /* Tendly Forest & Warm Cream Design Tokens */
+    --page: #fffbf8;
+    --card: #fdf8f4;
+    --card-2: #f6f2e7;
+    --card-3: #e8e5d4;
+    --raised: #fffdfa;
+
+    --side: #203924;
+    --side-ink: #e9f3eb;
+    --side-muted: #a3b9a8;
+    --side-hover: rgba(255, 255, 255, 0.08);
+    --side-pill: #faf5ef;
+    --side-pill-ink: #171310;
+
+    --ink: #141210;
+    --ink-2: #3e3d3b;
+    --muted: #6d6b6c;
+    --line: rgba(84, 70, 44, 0.11);
+    --line-2: rgba(84, 70, 44, 0.2);
+    --track: #f0e8db;
+
+    --accent: #2a4226;
+    --accent-hi: #34502f;
+    --accent-ink: #f5fbf2;
+    --accent-soft: #e8e5d4;
+    --accent-text: #2a4226;
+
+    --good: #3c6a2a;
+    --warn: #8f5508;
+    --bad: #b3342a;
+    --info: #2d5b84;
+
+    /* Backward-compatible semantic aliases */
+    --paper-bg: var(--page);
+    --paper-surface: var(--card-2);
+    --paper-hairline: rgba(84, 70, 44, 0.15);
+    --ink-primary: var(--ink);
+    --ink-muted: var(--muted);
+    --jade-accent: var(--accent);
+    --cinnabar-accent: var(--bad);
+
+    --tendly-shadow: 0 1px 2px rgba(60, 50, 30, 0.04), 0 12px 30px -20px rgba(60, 50, 30, 0.26);
   }
 
   html {
     font-family: var(--font-sans);
-    background-color: #fbf9f5;
-    color: #1c1917;
+    background-color: var(--page);
+    color: var(--ink);
     scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
   }
 
   html.dark {
-    --paper-bg: #0d0f0e;
-    --paper-surface: #141715;
-    --paper-hairline: #232725;
-    --ink-primary: #eae6df;
-    --ink-muted: #9d978e;
-    --jade-accent: #5b9a84;
-    --cinnabar-accent: #e07a5f;
-    background-color: #0d0f0e;
-    color: #eae6df;
+    --page: #0e130f;
+    --card: #161d17;
+    --card-2: #1c241d;
+    --card-3: #27312a;
+    --raised: #1d2620;
+
+    --side: #12261a;
+    --side-ink: #e2ede4;
+    --side-muted: #93a998;
+    --side-hover: rgba(255, 255, 255, 0.06);
+    --side-pill: #e8e5d4;
+    --side-pill-ink: #141210;
+
+    --ink: #eef1ea;
+    --ink-2: #cdd3c8;
+    --muted: #9da698;
+    --line: rgba(225, 235, 215, 0.09);
+    --line-2: rgba(225, 235, 215, 0.18);
+    --track: #283126;
+
+    --accent: #b9cf9a;
+    --accent-hi: #c9dcae;
+    --accent-ink: #13200f;
+    --accent-soft: #26321f;
+    --accent-text: #b9cf9a;
+
+    --good: #8fcf86;
+    --warn: #e6b866;
+    --bad: #f09a8a;
+    --info: #92bde6;
+
+    --paper-bg: var(--page);
+    --paper-surface: var(--card-2);
+    --paper-hairline: rgba(225, 235, 215, 0.13);
+    --ink-primary: var(--ink);
+    --ink-muted: var(--muted);
+    --jade-accent: var(--accent);
+    --cinnabar-accent: var(--bad);
+
+    --tendly-shadow: 0 1px 2px rgba(0, 0, 0, 0.32), 0 14px 34px -20px rgba(0, 0, 0, 0.78);
+    background-color: var(--page);
+    color: var(--ink);
   }
 }
 
@@ -56,26 +126,50 @@
   text-wrap: balance;
 }
 
-/* Ethereal mountain-mist ambient wash (subtle Xuan-paper atmospheric depth) */
+/* Soft botanical cream & forest atmospheric wash */
 .xianxia-mist-canvas {
+  background-color: var(--page);
   background-image:
-    radial-gradient(ellipse 80% 45% at 15% -5%, rgba(44, 94, 79, 0.045), transparent 70%),
-    radial-gradient(ellipse 65% 40% at 88% 8%, rgba(180, 165, 138, 0.08), transparent 68%);
+    radial-gradient(ellipse 75% 42% at 12% -4%, rgba(32, 57, 36, 0.045), transparent 70%),
+    radial-gradient(ellipse 60% 38% at 92% 4%, rgba(232, 229, 212, 0.35), transparent 70%);
 }
 
 html.dark .xianxia-mist-canvas {
+  background-color: var(--page);
   background-image:
-    radial-gradient(ellipse 80% 45% at 15% -5%, rgba(91, 154, 132, 0.07), transparent 70%),
-    radial-gradient(ellipse 65% 40% at 88% 8%, rgba(214, 207, 194, 0.03), transparent 68%);
+    radial-gradient(ellipse 75% 42% at 12% -4%, rgba(185, 207, 154, 0.055), transparent 70%),
+    radial-gradient(ellipse 60% 38% at 92% 4%, rgba(18, 38, 26, 0.35), transparent 70%);
 }
 
-/* Broadsheet double editorial rule */
+.tendly-card {
+  background-color: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: var(--tendly-shadow);
+  border-radius: 18px;
+}
+
+.tendly-well {
+  background-color: var(--card-2);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+.tendly-forest-panel {
+  background: linear-gradient(145deg, #203924 0%, #2a482e 100%);
+  color: #e9f3eb;
+  border-radius: 22px;
+  box-shadow: 0 18px 40px -22px rgba(20, 42, 24, 0.65);
+}
+
+html.dark .tendly-forest-panel {
+  background: linear-gradient(145deg, #12261a 0%, #1a3323 100%);
+  color: #e9f3eb;
+  border: 1px solid rgba(185, 207, 154, 0.16);
+  box-shadow: 0 20px 44px -22px rgba(0, 0, 0, 0.85);
+}
+
 .editorial-rule-top {
-  border-top: 2px solid #1c1917;
-}
-
-html.dark .editorial-rule-top {
-  border-top-color: #eae6df;
+  border-top: 1px solid var(--line-2);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -89,7 +183,6 @@ html.dark .editorial-rule-top {
   }
 }
 
-/* Subtle Xuan paper scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -100,10 +193,14 @@ html.dark .editorial-rule-top {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(120, 113, 108, 0.25);
-  border-radius: 3px;
+  background: rgba(84, 70, 44, 0.22);
+  border-radius: 99px;
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: rgba(225, 235, 215, 0.18);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(120, 113, 108, 0.45);
+  background: rgba(84, 70, 44, 0.4);
 }
