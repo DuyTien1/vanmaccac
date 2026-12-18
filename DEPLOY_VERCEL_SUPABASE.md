@@ -1,31 +1,23 @@
-# Hướng Dẫn Triển Khai Vân Mặc Các lên Vercel & Supabase (Miễn Phí)
+# Hướng Dẫn Triển Khai Vân Mặc Các (1 Database Supabase Dùng Chung)
 
-## Bước 1: Khởi tạo Database trên Supabase (Free Tier)
-1. Đăng nhập [Supabase](https://supabase.com/) và bấm **New Project**.
-2. Vào **SQL Editor → New Query**, dán toàn bộ nội dung file `supabase/schema.sql` và bấm **Run** để tạo 6 bảng (`novels`, `chapters`, `glossary_entries`, `novel_profiles`, `reading_progress`, `user_preferences`), bucket `novel-covers` và bật bảo mật **Row Level Security (RLS)**.
-3. Vào **Authentication → Providers** để bật **Email** (và **Google** nếu muốn đăng nhập bằng Google).
-4. Vào **Project Settings → API** và sao chép:
-   - `Project URL` → dùng cho `VITE_SUPABASE_URL`
-   - `anon public` key → dùng cho `VITE_SUPABASE_ANON_KEY`
+## Bước 1: Khởi tạo bảng trên Supabase (dùng chung 1 project với web lấy nguồn)
+1. Mở [Supabase](https://supabase.com/) và chọn **cùng 1 Project** đang chứa bảng `chapter_raw`.
+2. Vào **SQL Editor → New Query**, dán toàn bộ nội dung file `supabase/shared_schema.sql` và bấm **Run** (nếu dùng database mới hoàn toàn chưa có `chapter_raw` thì dùng `supabase/schema.sql`).
+3. Vào **Project Settings → Data API** & **API Keys** để lấy:
+   - `Project URL` → `VITE_SUPABASE_URL`
+   - `anon public` (hoặc Publishable key) → `VITE_SUPABASE_ANON_KEY`
+   - `service_role` (hoặc Secret key) → `SUPABASE_SERVICE_ROLE_KEY`
 
-## Bước 2: Triển khai lên Vercel (Free Hobby Plan)
-1. Đẩy mã nguồn lên **GitHub** (đã có sẵn `vercel.json` và thư mục `api/`).
-2. Vào [Vercel](https://vercel.com/) → **Add New Project** → chọn repository của bạn.
-3. Giữ nguyên cấu hình Build (`Framework: Vite`, `Build Command: npm run build`, `Output Directory: dist`).
-4. Trong mục **Environment Variables**, thêm các biến sau:
-   - `VITE_SUPABASE_URL` = URL project Supabase của bạn
-   - `VITE_SUPABASE_ANON_KEY` = `anon public` key của Supabase
-   - `GEMINI_API_KEY` = *(tùy chọn)* API Key Gemini dùng chung trên server
-   - `XINGCHI_API_KEY` = *(tùy chọn)* API Key XingchiAPI dùng chung trên server
-5. Bấm **Deploy**.
+## Bước 2: Biến môi trường trên Vercel / Server
+Trong mục **Environment Variables**, chỉ cần khai báo các biến cho đúng 1 database duy nhất:
+- `VITE_SUPABASE_URL` = Project URL của Supabase
+- `VITE_SUPABASE_ANON_KEY` = `anon public` key của Supabase
+- `SUPABASE_SERVICE_ROLE_KEY` = `service_role` key (lưu API Key AI mã hóa & đồng bộ qua server)
+- `API_KEY_ENCRYPTION_SECRET` = chuỗi bí mật tự tạo ≥ 16 ký tự (mã hóa AES-256-GCM cho API Key AI)
+- `ADMIN_PASSWORD` = mật khẩu đăng nhập Admin của website
+- *(Tùy chọn)* `DATABASE_URL` = PostgreSQL Connection String nếu muốn server ghi truyện trực tiếp qua PostgreSQL
 
-## Bước 3: Cấu hình Redirect URL sau khi Deploy
-1. Lấy domain Vercel vừa deploy (ví dụ `https://van-mac-cac.vercel.app`).
-2. Quay lại **Supabase → Authentication → URL Configuration**:
-   - Đặt **Site URL** là `https://van-mac-cac.vercel.app`
-   - Thêm `https://van-mac-cac.vercel.app/**` vào **Redirect URLs**
-
-## Bước 4: Đưa truyện & từ điển hiện có từ máy lên Cloud
-1. Mở website đã deploy trên Vercel → vào tab **Tàng Kinh Các** → bấm nút **Đám mây**.
-2. Đăng nhập tài khoản Supabase.
-3. Bấm **Đẩy lên Supabase** (hoặc khôi phục từ file sao lưu `.json` rồi đẩy lên Cloud) để đồng bộ toàn bộ truyện, chương đã dịch và từ điển.
+## Bước 3: Sử dụng không cần đăng nhập Supabase
+1. Mở website → đăng nhập **Admin** (`ADMIN_PASSWORD`) để mở khóa dịch AI và quản lý truyện.
+2. Vào **Tàng Kinh Các → Đồng Bộ Đám Mây**: hệ thống tự kết nối tới database duy nhất đó mà không cần đăng nhập tài khoản Supabase.
+3. Vào **Cấu Hình AI**: các API Key Gemini / XingchiAPI bạn thêm vào sẽ được mã hóa và lưu trực tiếp vào bảng `public.ai_provider_keys` trên database.

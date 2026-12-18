@@ -133,11 +133,7 @@ function decodeImageDataUrl(dataUrl: string): { buffer: Buffer; mimeType: string
 }
 
 function getPgConnectionString(): string {
-  return (
-    process.env.DATABASE_URL?.trim() ||
-    process.env.SUPABASE_DB_URL?.trim() ||
-    ''
-  );
+  return process.env.DATABASE_URL?.trim() || '';
 }
 
 function shouldUseSslForPg(connectionString: string): boolean | { rejectUnauthorized: boolean } {
@@ -332,10 +328,7 @@ async function ensureWorkspaceSchemaPg(pool: Pool): Promise<void> {
 }
 
 function getServerSupabaseUrl(): string {
-  const raw =
-    process.env.SUPABASE_URL?.trim() ||
-    process.env.VITE_SUPABASE_URL?.trim() ||
-    '';
+  const raw = process.env.VITE_SUPABASE_URL?.trim() || '';
   if (!raw) return '';
   try {
     return new URL(raw).origin;
@@ -369,9 +362,6 @@ function parseBody(req: ApiRequestLike): NovelSyncBody {
 }
 
 async function resolveDefaultOwnerPg(pool: Pool): Promise<string> {
-  const explicitUid = process.env.ADMIN_SUPABASE_USER_ID?.trim();
-  if (explicitUid) return explicitUid;
-
   const existingNovel = await pool.query<{ user_id: string }>(
     `select user_id from public.novels order by updated_at desc limit 1`
   );
@@ -383,9 +373,6 @@ async function resolveDefaultOwnerPg(pool: Pool): Promise<string> {
 }
 
 async function resolveDefaultOwnerSupabase(client: SupabaseClient): Promise<string> {
-  const explicitUid = process.env.ADMIN_SUPABASE_USER_ID?.trim();
-  if (explicitUid) return explicitUid;
-
   const { data: existingNovel } = await client
     .from('novels')
     .select('user_id')
@@ -394,14 +381,6 @@ async function resolveDefaultOwnerSupabase(client: SupabaseClient): Promise<stri
     .maybeSingle();
   if (existingNovel?.user_id) {
     return String(existingNovel.user_id);
-  }
-
-  const { data: usersPage, error } = await client.auth.admin.listUsers({
-    page: 1,
-    perPage: 1,
-  });
-  if (!error && usersPage?.users?.[0]?.id) {
-    return usersPage.users[0].id;
   }
 
   return DEFAULT_WORKSPACE_USER_ID;

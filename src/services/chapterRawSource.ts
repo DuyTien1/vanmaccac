@@ -1,7 +1,5 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
   isSupabaseConfigured,
-  normalizeSupabaseUrl,
   supabase,
   supabaseUrlOrigin,
 } from '../lib/supabase';
@@ -74,32 +72,16 @@ export function formatNovelSlugTitle(slug: string): string {
     .join(' ');
 }
 
-const env = (import.meta as { env?: Record<string, string | undefined> }).env;
-const rawSourceUrl = normalizeSupabaseUrl(env?.VITE_RAW_SOURCE_SUPABASE_URL?.trim() || '');
-const rawSourceAnonKey = env?.VITE_RAW_SOURCE_SUPABASE_ANON_KEY?.trim() || '';
-
-const dedicatedRawClient: SupabaseClient | null =
-  rawSourceUrl && rawSourceAnonKey
-    ? createClient(rawSourceUrl, rawSourceAnonKey, {
-        auth: {
-          persistSession: false,
-          autoRefreshToken: false,
-        },
-      })
-    : null;
-
 export function getRawSourceSupabaseHost(): string {
-  const origin = dedicatedRawClient ? rawSourceUrl : supabaseUrlOrigin;
-  if (!origin) return '';
+  if (!supabaseUrlOrigin) return '';
   try {
-    return new URL(origin).host;
+    return new URL(supabaseUrlOrigin).host;
   } catch {
-    return origin;
+    return supabaseUrlOrigin;
   }
 }
 
 function getSupabaseOrThrow() {
-  if (dedicatedRawClient) return dedicatedRawClient;
   if (!isSupabaseConfigured || !supabase) {
     throw new Error('Chưa kết nối Supabase (thiếu VITE_SUPABASE_URL hoặc VITE_SUPABASE_ANON_KEY).');
   }

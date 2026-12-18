@@ -322,3 +322,22 @@ create policy "covers_owner_delete"
       or (storage.foldername(name))[1] = '00000000-0000-0000-0000-000000000000'
     )
   );
+
+-- ============================================================
+-- Cấp quyền PostgREST & khóa cứng 2 bảng API Key
+-- ============================================================
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete
+  on public.novels,
+     public.novel_media,
+     public.chapters,
+     public.glossary_entries,
+     public.novel_profiles,
+     public.reading_progress,
+     public.user_preferences
+  to anon, authenticated;
+
+revoke all on public.ai_provider_keys, public.ai_settings from anon, authenticated;
+
+notify pgrst, 'reload schema';
+

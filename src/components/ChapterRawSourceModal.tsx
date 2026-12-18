@@ -340,16 +340,12 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                     <ul className="list-disc pl-4 space-y-1 text-[11px] text-[#57524C] dark:text-[#D5CFC6]">
                       <li>
                         Kiểm tra biến môi trường <code className="font-mono-code">VITE_SUPABASE_URL</code> và{' '}
-                        <code className="font-mono-code">VITE_SUPABASE_ANON_KEY</code> xem đã trỏ đúng tới project Supabase chứa bảng{' '}
+                        <code className="font-mono-code">VITE_SUPABASE_ANON_KEY</code> xem đã trỏ đúng tới project Supabase dùng chung chứa bảng{' '}
                         <code className="font-mono-code">chapter_raw</code> chưa.
                       </li>
                       <li>
-                        Nếu muốn giữ 2 Supabase riêng, có thể thêm{' '}
-                        <code className="font-mono-code">VITE_RAW_SOURCE_SUPABASE_URL</code> và{' '}
-                        <code className="font-mono-code">VITE_RAW_SOURCE_SUPABASE_ANON_KEY</code> trỏ tới Supabase nguồn.
-                      </li>
-                      <li>
-                        Nếu bảng <code className="font-mono-code">chapter_raw</code> mới tạo trên cùng project, chạy{' '}
+                        Nếu bảng <code className="font-mono-code">chapter_raw</code> mới tạo hoặc vừa chạy{' '}
+                        <code className="font-mono-code">supabase/shared_schema.sql</code>, chạy{' '}
                         <code className="font-mono-code">NOTIFY pgrst, &apos;reload schema&apos;;</code> trong SQL Editor.
                       </li>
                     </ul>
