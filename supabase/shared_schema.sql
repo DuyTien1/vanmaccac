@@ -471,7 +471,7 @@ create policy "covers_owner_delete"
 -- ============================================================================
 -- 14. CẤP QUYỀN POSTREST & LÀM MỚI SCHEMA CACHE
 -- ============================================================================
-grant usage on schema public to anon, authenticated;
+grant usage on schema public to anon, authenticated, service_role;
 grant select, insert, update, delete
   on public.novels,
      public.novel_media,
@@ -481,5 +481,26 @@ grant select, insert, update, delete
      public.reading_progress,
      public.user_preferences
   to anon, authenticated;
+
+-- Bắt buộc cấp quyền đầy đủ cho service_role (dùng cho backend / API Key Vault / Sync server)
+grant select, insert, update, delete
+  on public.chapter_raw,
+     public.novels,
+     public.novel_media,
+     public.chapters,
+     public.glossary_entries,
+     public.novel_profiles,
+     public.reading_progress,
+     public.user_preferences,
+     public.ai_provider_keys,
+     public.ai_settings
+  to service_role;
+
+grant select
+  on public.chapter_raw_novels,
+     public.shared_novel_chapters
+  to service_role;
+
+grant usage, select on all sequences in schema public to service_role;
 
 notify pgrst, 'reload schema';

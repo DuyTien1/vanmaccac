@@ -339,5 +339,19 @@ grant select, insert, update, delete
 
 revoke all on public.ai_provider_keys, public.ai_settings from anon, authenticated;
 
+grant usage on schema public to service_role;
+grant select, insert, update, delete
+  on public.novels,
+     public.novel_media,
+     public.chapters,
+     public.glossary_entries,
+     public.novel_profiles,
+     public.reading_progress,
+     public.user_preferences,
+     public.ai_provider_keys,
+     public.ai_settings
+  to service_role;
+grant usage, select on all sequences in schema public to service_role;
+
 notify pgrst, 'reload schema';
 
