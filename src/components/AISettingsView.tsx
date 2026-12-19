@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Database,
+  Download,
   FileCode2,
   KeyRound,
   Loader2,
@@ -17,12 +18,16 @@ import {
 import type { AIConfig, AIModelSlot, AIProviderType, GeminiKeyItem } from '../types/xianxia';
 import { maskKeyString, parseBulkApiKeys, parseCodexToml } from '../utils/hanziScanner';
 import {
+  clearLocalKeyCache,
   type DbKeyVaultState,
   DEFAULT_XINGCHI_MODELS,
   deleteDbKeys,
   discoverXingchiModels,
+  exportDbKeysToLocalCache,
+  getLocalKeyCache,
   importKeysToDbVault,
   type KeyAttemptLog,
+  type LocalKeyCacheState,
   resetAllDbKeys,
   runAICompletion,
   runSlotCompletion,
@@ -68,8 +73,37 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
   const [testingProvider, setTestingProvider] = useState<AIProviderType | null>(null);
   const [vaultBusy, setVaultBusy] = useState(false);
   const [migratingLegacy, setMigratingLegacy] = useState(false);
+  const [pullingLocalCache, setPullingLocalCache] = useState(false);
+  const [localCache, setLocalCache] = useState<LocalKeyCacheState | null>(() => getLocalKeyCache());
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handlePullKeysToLocalStorage = async () => {
+    setPullingLocalCache(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const next = await exportDbKeysToLocalCache();
+      setLocalCache(next.geminiKeys.length > 0 || next.xingchiKeys.length > 0 ? next : null);
+      if (next.geminiKeys.length === 0 && next.xingchiKeys.length === 0) {
+        setStatusMsg('Kho Database hiện chưa có API Key khả dụng nào để kéo về localStorage.');
+      } else {
+        setStatusMsg(
+          `Đã kéo ${next.geminiKeys.length} key Gemini và ${next.xingchiKeys.length} key XingchiAPI về localStorage. Từ giờ khi gọi AI sẽ bỏ qua truy vấn Database để phản hồi nhanh hơn.`
+        );
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Không thể kéo API Key về localStorage.');
+    } finally {
+      setPullingLocalCache(false);
+    }
+  };
+
+  const handleClearLocalKeyCache = () => {
+    clearLocalKeyCache();
+    setLocalCache(null);
+    setStatusMsg('Đã xóa bản lưu API Key trên localStorage. Hệ thống quay lại lấy key trực tiếp từ Database.');
+  };
   const [healthInfo, setHealthInfo] = useState<{
     hasServerGeminiKey: boolean;
     hasServerXingchiKey: boolean;
@@ -885,21 +919,64 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
             </div>
           </div>
 
-          {onRefreshDbVault && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isDbVaultReady && (
+              <button
+                type="button"
+                onClick={() => void handlePullKeysToLocalStorage()}
+                disabled={pullingLocalCache}
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 text-xs font-semibold rounded-full bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] disabled:opacity-60 cursor-pointer shrink-0 transition-colors"
+                title="Kéo toàn bộ API key từ Database về localStorage trên trình duyệt này để gọi AI nhanh, bỏ qua truy vấn DB"
+              >
+                {pullingLocalCache ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>Kéo key về localStorage</span>
+              </button>
+            )}
+            {onRefreshDbVault && (
+              <button
+                type="button"
+                onClick={() => {
+                  loadHealthInfo();
+                  void onRefreshDbVault();
+                }}
+                disabled={dbVaultLoading}
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 text-xs font-medium rounded-full border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] cursor-pointer shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${dbVaultLoading ? 'animate-spin' : ''}`} />
+                <span>Làm mới kho</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {localCache && (localCache.geminiKeys.length > 0 || localCache.xingchiKeys.length > 0) && (
+          <div className="p-3.5 rounded-xl border border-[var(--accent)]/35 bg-[var(--accent-soft)]/60 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-[var(--ink)] space-y-0.5">
+              <div className="font-semibold text-[var(--accent-text)] flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  Chế độ gọi nhanh (localStorage) đang bật — {localCache.geminiKeys.length} Gemini ·{' '}
+                  {localCache.xingchiKeys.length} XingchiAPI
+                </span>
+              </div>
+              <div className="text-[11px] text-[var(--muted)]">
+                Lưu lúc {new Date(localCache.syncedAt).toLocaleString('vi-VN')} · Bỏ qua truy vấn Database khi gọi AI. Chỉ dùng trên thiết bị cá nhân tin cậy.
+              </div>
+            </div>
             <button
               type="button"
-              onClick={() => {
-                loadHealthInfo();
-                void onRefreshDbVault();
-              }}
-              disabled={dbVaultLoading}
-              className="inline-flex items-center gap-1.5 h-8 px-3.5 text-xs font-medium rounded-full border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] cursor-pointer shrink-0"
+              onClick={handleClearLocalKeyCache}
+              className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium rounded-full border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] hover:text-[#9A3412] hover:border-[#9A3412]/40 cursor-pointer shrink-0"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${dbVaultLoading ? 'animate-spin' : ''}`} />
-              <span>Làm mới kho</span>
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Xóa bản lưu máy</span>
             </button>
-          )}
-        </div>
+          </div>
+        )}
 
         {isDbVaultReady && totalLegacyKeys > 0 && (
           <div className="p-3.5 rounded-xl border border-[#9A3412]/30 bg-[#9A3412]/5 flex flex-wrap items-center justify-between gap-3">

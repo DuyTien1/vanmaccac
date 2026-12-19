@@ -310,3 +310,174 @@ export async function fetchChapterRawChapters(
 
   return results;
 }
+
+export interface RawNovelUpdateInfo {
+  novelId: string;
+  novelSlug: string;
+  rawChapterCount: number;
+  rawMaxIndex: number;
+  localChapterCount: number;
+  localMaxIndex: number;
+  newCount: number;
+  lastRawUpdatedAt: string | null;
+}
+
+/**
+ * Computes how many new chapters exist in `chapter_raw` compared to a local novel.
+ * Prefers checking max index & count without downloading full chapter bodies.
+ */
+export function computeRawNovelUpdateInfo(
+  novel: {
+    id: string;
+    novelSlug?: string;
+    chapters: Array<{ number: number; rawChapterId?: number }>;
+  },
+  summary: ChapterRawNovelSummary
+): RawNovelUpdateInfo {
+  const localMaxIndex = novel.chapters.reduce((m, c) => Math.max(m, Number(c.number) || 0), 0);
+  const rawMaxIndex = Number(summary.maxChapterIndex) || 0;
+  const rawCount = Number(summary.chapterCount) || 0;
+  const localCount = novel.chapters.length;
+  const newByIndex = Math.max(0, rawMaxIndex - localMaxIndex);
+  const newByCount = Math.max(0, rawCount - localCount);
+  return {
+    novelId: novel.id,
+    novelSlug: summary.novelSlug,
+    rawChapterCount: rawCount,
+    rawMaxIndex,
+    localChapterCount: localCount,
+    localMaxIndex,
+    newCount: Math.max(newByIndex, newByCount),
+    lastRawUpdatedAt: summary.lastUpdatedAt,
+  };
+}
+
+/**
+ * Lightweight 1-request check across all novels linked to `novel_slug` using `chapter_raw_novels`.
+ */
+export async function fetchChapterRawUpdateMap(
+  novels: Array<{
+    id: string;
+    novelSlug?: string;
+    chapters: Array<{ number: number; rawChapterId?: number }>;
+  }>
+): Promise<Record<string, RawNovelUpdateInfo>> {
+  const linked = novels.filter((n) => Boolean(n.novelSlug?.trim()));
+  if (linked.length === 0) return {};
+
+  const { novels: summaries } = await fetchChapterRawNovels();
+  const bySlug = new Map(summaries.map((s) => [s.novelSlug, s]));
+  const result: Record<string, RawNovelUpdateInfo> = {};
+
+  for (const novel of linked) {
+    const slug = novel.novelSlug!.trim();
+    const summary = bySlug.get(slug);
+    if (!summary) continue;
+    result[novel.id] = computeRawNovelUpdateInfo(novel, summary);
+  }
+  return result;
+}
+
+/**
+ * Downloads only chapters missing from `novel` (matching by `rawChapterId` or `chapterIndex/number`).
+ */
+export async function fetchNewChaptersForNovel(
+  novel: {
+    id: string;
+    novelSlug?: string;
+    chapters: Array<{ number: number; rawChapterId?: number }>;
+  },
+  options?: {
+    onProgress?: (progress: { loaded: number; total?: number }) => void;
+  }
+): Promise<ChapterRawItem[]> {
+  const slug = novel.novelSlug?.trim();
+  if (!slug) {
+    throw new Error('Truyện này chưa liên kết với novel_slug trong bảng chapter_raw.');
+  }
+
+  const client = getSupabaseOrThrow();
+  const existingRawIds = new Set<number>();
+  const existingNumbers = new Set<number>();
+  let localMax = 0;
+
+  for (const ch of novel.chapters) {
+    if (typeof ch.rawChapterId === 'number' && Number.isFinite(ch.rawChapterId)) {
+      existingRawIds.add(ch.rawChapterId);
+    }
+    const num = Number(ch.number) || 0;
+    if (num > 0) {
+      existingNumbers.add(num);
+      if (num > localMax) localMax = num;
+    }
+  }
+
+  // Fast check: fetch only lightweight index & id metadata first to identify exact gaps/new indices
+  const pageSize = 1000;
+  let from = 0;
+  const missingIndices: number[] = [];
+
+  while (true) {
+    const { data, error } = await client
+      .from('chapter_raw')
+      .select('id, chapter_index')
+      .eq('novel_slug', slug)
+      .order('chapter_index', { ascending: true })
+      .range(from, from + pageSize - 1);
+
+    if (error) {
+      throw new Error(formatChapterRawError('Không thể kiểm tra chương mới từ chapter_raw', error));
+    }
+
+    const batch = (data || []) as Array<{ id: number; chapter_index: number | null }>;
+    if (batch.length === 0) break;
+
+    for (const row of batch) {
+      const id = Number(row.id);
+      const idx = Number(row.chapter_index) || 0;
+      if (!existingRawIds.has(id) && !existingNumbers.has(idx) && idx > 0) {
+        missingIndices.push(idx);
+      }
+    }
+
+    if (batch.length < pageSize) break;
+    from += batch.length;
+  }
+
+  if (missingIndices.length === 0) return [];
+
+  // Fetch full content in chunks of 100 indices
+  const results: ChapterRawItem[] = [];
+  for (let i = 0; i < missingIndices.length; i += 100) {
+    const chunk = missingIndices.slice(i, i + 100);
+    const { data, error } = await client
+      .from('chapter_raw')
+      .select('id, novel_slug, chapter_index, title_zh, content_zh, source_url, word_count, updated_at')
+      .eq('novel_slug', slug)
+      .in('chapter_index', chunk)
+      .order('chapter_index', { ascending: true });
+
+    if (error) {
+      throw new Error(formatChapterRawError('Không thể tải chương mới từ chapter_raw', error));
+    }
+
+    const batch = (data || []) as ChapterRawFullRow[];
+    for (const row of batch) {
+      results.push({
+        id: Number(row.id),
+        novelSlug: row.novel_slug,
+        chapterIndex: Number(row.chapter_index) || localMax + results.length + 1,
+        titleZh: row.title_zh?.trim() || `第${Number(row.chapter_index) || localMax + results.length + 1}章`,
+        contentZh: row.content_zh || '',
+        sourceUrl: row.source_url?.trim() || '',
+        wordCount: Number(row.word_count) || (row.content_zh?.length ?? 0),
+        updatedAt: row.updated_at || null,
+      });
+    }
+
+    options?.onProgress?.({ loaded: results.length, total: missingIndices.length });
+  }
+
+  return results.sort((a, b) => a.chapterIndex - b.chapterIndex);
+}
+

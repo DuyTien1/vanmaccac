@@ -42,6 +42,44 @@ function maskApiKey(key: string): string {
   return `${trimmed.slice(0, 6)}...${trimmed.slice(-4)}`;
 }
 
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, fallbackMessage: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(fallbackMessage)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function recordVaultAttemptsSafe(provider: 'gemini' | 'xingchi', attempts: KeyAttempt[]): Promise<void> {
+  if (attempts.length === 0) return;
+  try {
+    await withTimeout(
+      recordVaultExecutionAttempts(provider, attempts),
+      3500,
+      'recordVaultExecutionAttempts timeout'
+    );
+  } catch {
+    // Non-fatal: never block or crash API response if DB status logging is slow
+  }
+}
+
+function isModelNotFoundError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('model not found') ||
+    lower.includes('is not found for api version') ||
+    lower.includes('not supported for generatecontent') ||
+    (lower.includes('404') && lower.includes('model'))
+  );
+}
+
 function isQuotaError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   const lower = msg.toLowerCase();
@@ -395,21 +433,24 @@ interface ExecutionCandidateKey {
 async function buildOrderedXingchiKeys(
   apiKeys: unknown,
   bearerToken: unknown,
-  startIndex: unknown
+  startIndex: unknown,
+  skipDbVault = false
 ): Promise<ExecutionCandidateKey[]> {
-  const dbKeys = await loadVaultExecutionKeys('xingchi');
   const ordered: ExecutionCandidateKey[] = [];
 
-  dbKeys.forEach((item, idx) => {
-    if (!ordered.some((k) => k.key === item.key)) {
-      ordered.push({
-        keyId: item.id,
-        key: item.key,
-        vaultIndex: idx,
-        source: 'db',
-      });
-    }
-  });
+  if (!skipDbVault) {
+    const dbKeys = await loadVaultExecutionKeys('xingchi');
+    dbKeys.forEach((item, idx) => {
+      if (!ordered.some((k) => k.key === item.key)) {
+        ordered.push({
+          keyId: item.id,
+          key: item.key,
+          vaultIndex: idx,
+          source: 'db',
+        });
+      }
+    });
+  }
 
   const legacyKeys: ExecutionCandidateKey[] = [];
   if (Array.isArray(apiKeys)) {
@@ -515,16 +556,41 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
       model?: string;
       apiKeys?: string[];
       startIndex?: number;
+      skipDbVault?: boolean;
     }>(req);
 
-    const { prompt, systemInstruction, model = 'gemini-4-hydrogen', apiKeys = [], startIndex = 0 } = body;
+    const {
+      prompt,
+      systemInstruction,
+      model = 'gemini-4-hydrogen',
+      apiKeys = [],
+      startIndex = 0,
+      skipDbVault = false,
+    } = body;
 
     if (!prompt || typeof prompt !== 'string') {
       res.status(400).json({ error: 'Thiếu nội dung prompt gửi tới Gemini.' });
       return;
     }
 
-    const dbKeys = await loadVaultExecutionKeys('gemini');
+    const deadline = Date.now() + 48000;
+    const hasClientKeys =
+      Array.isArray(apiKeys) && apiKeys.some((raw) => typeof raw === 'string' && raw.trim().length > 0);
+    const bypassDb = Boolean(skipDbVault && hasClientKeys);
+
+    let dbKeys: Awaited<ReturnType<typeof loadVaultExecutionKeys>> = [];
+    if (!bypassDb) {
+      try {
+        dbKeys = await withTimeout(
+          loadVaultExecutionKeys('gemini'),
+          7000,
+          'Tải Gemini key từ Database quá thời gian.'
+        );
+      } catch {
+        dbKeys = [];
+      }
+    }
+
     const orderedKeys: ExecutionCandidateKey[] = [];
 
     dbKeys.forEach((item, idx) => {
@@ -568,23 +634,53 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
     }
 
     const attempts: KeyAttempt[] = [];
+    let lastErrorMessage = 'Tất cả Gemini API Key trong danh sách đều đã hết quota hoặc gặp lỗi.';
+    let lastStatus = 429;
+    let modelNotFound = false;
 
     for (const candidate of orderedKeys) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs < 3500) {
+        lastStatus = 504;
+        lastErrorMessage = `Hết thời gian chờ máy chủ (timeout) khi gọi Gemini model "${model}". Hãy chia nhỏ đoạn văn hoặc kiểm tra model/key.`;
+        attempts.push({
+          keyId: candidate.keyId,
+          index: candidate.vaultIndex,
+          maskedKey: maskApiKey(candidate.key),
+          source: candidate.source,
+          status: 'error',
+          message: 'Hết ngân sách thời gian request (Vercel 60s limit).',
+        });
+        break;
+      }
+
+      const perAttemptTimeoutMs = Math.min(28000, Math.max(5000, remainingMs - 2000));
+      const controller = new AbortController();
+      const abortTimer = setTimeout(() => controller.abort(), perAttemptTimeoutMs);
+
       try {
         const ai = new GoogleGenAI({
           apiKey: candidate.key,
           httpOptions: {
+            timeout: perAttemptTimeoutMs,
             headers: {
               'User-Agent': 'vanmaccac-app',
             },
           },
         });
 
-        const response = await ai.models.generateContent({
-          model,
-          contents: prompt,
-          config: systemInstruction ? { systemInstruction } : undefined,
-        });
+        const response = await withTimeout(
+          ai.models.generateContent({
+            model,
+            contents: prompt,
+            config: {
+              ...(systemInstruction ? { systemInstruction } : {}),
+              abortSignal: controller.signal,
+            },
+          }),
+          perAttemptTimeoutMs + 1500,
+          `Gemini (${model}) phản hồi quá lâu (>${Math.round(perAttemptTimeoutMs / 1000)}s).`
+        );
 
         const text = response.text ?? '';
         attempts.push({
@@ -595,7 +691,9 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
           status: 'success',
         });
 
-        await recordVaultExecutionAttempts('gemini', attempts);
+        if (!bypassDb) {
+          await recordVaultAttemptsSafe('gemini', attempts);
+        }
 
         res.status(200).json({
           text,
@@ -607,8 +705,15 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
         });
         return;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const msg =
+          rawMsg.includes('abort') || rawMsg.toLowerCase().includes('aborted')
+            ? `Gemini (${model}) quá thời gian chờ (${Math.round(perAttemptTimeoutMs / 1000)}s).`
+            : rawMsg;
+        lastErrorMessage = msg;
+
         if (isQuotaError(err)) {
+          lastStatus = 429;
           attempts.push({
             keyId: candidate.keyId,
             index: candidate.vaultIndex,
@@ -620,6 +725,7 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
           continue;
         }
         if (isInvalidKeyError(err)) {
+          lastStatus = 401;
           attempts.push({
             keyId: candidate.keyId,
             index: candidate.vaultIndex,
@@ -630,6 +736,20 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
           });
           continue;
         }
+        if (isModelNotFoundError(err)) {
+          lastStatus = 404;
+          modelNotFound = true;
+          attempts.push({
+            keyId: candidate.keyId,
+            index: candidate.vaultIndex,
+            maskedKey: maskApiKey(candidate.key),
+            source: candidate.source,
+            status: 'error',
+            message: `Model "${model}" không tồn tại hoặc không hỗ trợ generateContent.`,
+          });
+          break;
+        }
+        lastStatus = msg.includes('quá thời gian') || msg.includes('quá lâu') ? 504 : 502;
         attempts.push({
           keyId: candidate.keyId,
           index: candidate.vaultIndex,
@@ -638,13 +758,23 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
           status: 'error',
           message: msg.slice(0, 180),
         });
+      } finally {
+        clearTimeout(abortTimer);
       }
     }
 
-    await recordVaultExecutionAttempts('gemini', attempts);
+    if (!bypassDb) {
+      await recordVaultAttemptsSafe('gemini', attempts);
+    }
 
-    res.status(429).json({
-      error: 'Tất cả Gemini API Key trong danh sách đều đã hết quota hoặc gặp lỗi.',
+    const lastDetail =
+      attempts[attempts.length - 1]?.message || lastErrorMessage;
+    res.status(lastStatus).json({
+      error: modelNotFound
+        ? `Gemini model "${model}" không khả dụng (${lastDetail}). Hãy đổi sang model Gemini hợp lệ trong Cài đặt AI.`
+        : attempts.length > 1
+        ? `Tất cả ${attempts.length} Gemini API Key đều gặp lỗi (${lastDetail}).`
+        : lastDetail,
       keyAttempts: attempts,
     });
   } catch (err) {
@@ -671,6 +801,7 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
       apiKeys?: string[];
       startIndex?: number;
       httpHeaders?: Record<string, string>;
+      skipDbVault?: boolean;
     }>(req);
 
     const {
@@ -683,6 +814,7 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
       apiKeys = [],
       startIndex = 0,
       httpHeaders = { 'x-openai-actor-authorization': 'local-image-extension' },
+      skipDbVault = false,
     } = body;
 
     if (!prompt || typeof prompt !== 'string') {
@@ -690,7 +822,21 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
       return;
     }
 
-    const orderedKeys = await buildOrderedXingchiKeys(apiKeys, bearerToken, startIndex);
+    const deadline = Date.now() + 48000;
+    const hasClientKeys =
+      (Array.isArray(apiKeys) && apiKeys.some((raw) => typeof raw === 'string' && raw.trim().length > 0)) ||
+      (typeof bearerToken === 'string' && bearerToken.trim().length > 0);
+    const bypassDb = Boolean(skipDbVault && hasClientKeys);
+    let orderedKeys: ExecutionCandidateKey[] = [];
+    try {
+      orderedKeys = await withTimeout(
+        buildOrderedXingchiKeys(apiKeys, bearerToken, startIndex, bypassDb),
+        7000,
+        'Tải XingchiAPI key từ Database quá thời gian.'
+      );
+    } catch {
+      orderedKeys = await buildOrderedXingchiKeys(apiKeys, bearerToken, startIndex, true).catch(() => []);
+    }
     if (orderedKeys.length === 0) {
       res.status(400).json({
         error: 'Chưa có XingchiAPI Key nào khả dụng. Hãy import danh sách key vào Kho Key XingchiAPI hoặc cấu hình XINGCHI_API_KEY.',
@@ -721,6 +867,13 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
     let lastErrorMessage = 'Tất cả XingchiAPI Key trong danh sách đều đã hết quota hoặc gặp lỗi.';
 
     for (const candidate of orderedKeys) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs < 4000) {
+        lastStatus = 504;
+        lastErrorMessage = `Hết thời gian chờ khi gọi XingchiAPI (${model}).`;
+        break;
+      }
+      const perAttemptTimeoutMs = Math.max(8000, Math.min(26000, remainingMs - 2000));
       const headers = buildXingchiHeaders(candidate.key, httpHeaders, true);
 
       const tryResponsesEndpoint = async (useListInput: boolean, stream: boolean) => {
@@ -744,7 +897,7 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
             store: false,
             ...(stream ? { stream: true } : {}),
           }),
-          timeoutMs: 50000,
+          timeoutMs: perAttemptTimeoutMs,
         });
       };
 
@@ -760,7 +913,7 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
             model,
             messages,
           }),
-          timeoutMs: 50000,
+          timeoutMs: perAttemptTimeoutMs,
         });
       };
 
@@ -811,7 +964,7 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
           status: 'error',
           message: msg.slice(0, 180),
         });
-        await recordVaultExecutionAttempts('xingchi', attempts);
+        if (!bypassDb) await recordVaultAttemptsSafe('xingchi', attempts);
         res.status(502).json({
           error: msg,
           keyAttempts: attempts,
@@ -847,7 +1000,7 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
           source: candidate.source,
           status: 'success',
         });
-        await recordVaultExecutionAttempts('xingchi', attempts);
+        if (!bypassDb) await recordVaultAttemptsSafe('xingchi', attempts);
         res.status(200).json({
           text: sse.text,
           model,
@@ -896,7 +1049,7 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
         source: candidate.source,
         status: 'success',
       });
-      await recordVaultExecutionAttempts('xingchi', attempts);
+      if (!bypassDb) await recordVaultAttemptsSafe('xingchi', attempts);
       res.status(200).json({
         text,
         model,
@@ -908,15 +1061,19 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
       return;
     }
 
-    await recordVaultExecutionAttempts('xingchi', attempts);
+    if (!bypassDb) await recordVaultAttemptsSafe('xingchi', attempts);
 
     const vaultAttempts = attempts.filter((a) => a.source === 'vault' || a.source === 'db');
     const primaryErr =
       (vaultAttempts.length > 0 ? vaultAttempts[vaultAttempts.length - 1]?.message : undefined) ||
       lastErrorMessage;
     const isDedicatedGroupBalance = /insufficient dedicated balance for this group/i.test(primaryErr);
+    const isServiceUnavailable =
+      lastStatus === 503 || /service temporarily unavailable|overloaded|bad gateway/i.test(primaryErr);
     const errHint = isDedicatedGroupBalance
       ? `${primaryErr} — Nhóm token hoặc model đang chọn đã hết số dư riêng trên XingchiAPI; hãy thử đổi model (gpt-6.1-sol / gpt-6.3-astra), kiểm tra Group của key trên XingchiAPI hoặc bật Model phụ dự phòng`
+      : isServiceUnavailable
+      ? `${primaryErr} — Máy chủ XingchiAPI đang tạm thời gián đoạn/quá tải với model "${model}". Hãy thử chuyển sang model khác (ví dụ gpt-6.1-sol) hoặc dùng Model phụ Gemini.`
       : primaryErr;
     const displayCount = vaultAttempts.length > 0 ? vaultAttempts.length : orderedKeys.length;
 
@@ -947,6 +1104,7 @@ export async function handleXingchiModelsRequest(req: ApiRequestLike, res: ApiRe
       apiKeys?: string[];
       startIndex?: number;
       httpHeaders?: Record<string, string>;
+      skipDbVault?: boolean;
     }>(req);
 
     const {
@@ -955,9 +1113,18 @@ export async function handleXingchiModelsRequest(req: ApiRequestLike, res: ApiRe
       apiKeys = [],
       startIndex = 0,
       httpHeaders = { 'x-openai-actor-authorization': 'local-image-extension' },
+      skipDbVault = false,
     } = body;
 
-    const orderedKeys = await buildOrderedXingchiKeys(apiKeys, bearerToken, startIndex);
+    const hasClientKeys =
+      (Array.isArray(apiKeys) && apiKeys.some((raw) => typeof raw === 'string' && raw.trim().length > 0)) ||
+      (typeof bearerToken === 'string' && bearerToken.trim().length > 0);
+    const orderedKeys = await buildOrderedXingchiKeys(
+      apiKeys,
+      bearerToken,
+      startIndex,
+      Boolean(skipDbVault && hasClientKeys)
+    );
     if (orderedKeys.length === 0) {
       res.status(400).json({ error: 'Cần ít nhất 1 XingchiAPI Key để tải danh sách model.' });
       return;

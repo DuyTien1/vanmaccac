@@ -1338,6 +1338,32 @@ export async function handleAiKeysRequest(
         return;
       }
 
+      if (action === 'export_local_cache') {
+        const [geminiKeys, xingchiKeys] = await Promise.all([
+          loadVaultExecutionKeys('gemini'),
+          loadVaultExecutionKeys('xingchi'),
+        ]);
+        res.status(200).json({
+          ok: true,
+          syncedAt: Date.now(),
+          geminiKeys: geminiKeys.map((k) => ({
+            id: k.id,
+            key: k.key,
+            masked: k.masked,
+            status: k.status,
+            usageCount: k.usageCount,
+          })),
+          xingchiKeys: xingchiKeys.map((k) => ({
+            id: k.id,
+            key: k.key,
+            masked: k.masked,
+            status: k.status,
+            usageCount: k.usageCount,
+          })),
+        });
+        return;
+      }
+
       res.status(400).json({ error: 'Hành động không được hỗ trợ.' });
       return;
     }

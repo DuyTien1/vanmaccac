@@ -102,12 +102,129 @@ export function buildAdminJsonHeaders(): Record<string, string> {
   };
 }
 
+export const LOCAL_KEY_CACHE_STORAGE_KEY = 'vanmaccac_local_key_cache_v1';
+
+export interface LocalCachedApiKey {
+  id: string;
+  key: string;
+  masked: string;
+  status: GeminiKeyItem['status'];
+  usageCount: number;
+  lastError?: string;
+}
+
+export interface LocalKeyCacheState {
+  geminiKeys: LocalCachedApiKey[];
+  xingchiKeys: LocalCachedApiKey[];
+  syncedAt: number;
+}
+
+export function getLocalKeyCache(): LocalKeyCacheState | null {
+  try {
+    const raw = localStorage.getItem(LOCAL_KEY_CACHE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LocalKeyCacheState>;
+    const geminiKeys = Array.isArray(parsed.geminiKeys)
+      ? parsed.geminiKeys.filter((k) => k && typeof k.key === 'string' && k.key.trim().length > 0)
+      : [];
+    const xingchiKeys = Array.isArray(parsed.xingchiKeys)
+      ? parsed.xingchiKeys.filter((k) => k && typeof k.key === 'string' && k.key.trim().length > 0)
+      : [];
+    if (geminiKeys.length === 0 && xingchiKeys.length === 0) return null;
+    return {
+      geminiKeys,
+      xingchiKeys,
+      syncedAt: typeof parsed.syncedAt === 'number' ? parsed.syncedAt : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveLocalKeyCache(cache: LocalKeyCacheState): void {
+  try {
+    localStorage.setItem(LOCAL_KEY_CACHE_STORAGE_KEY, JSON.stringify(cache));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function clearLocalKeyCache(): void {
+  try {
+    localStorage.removeItem(LOCAL_KEY_CACHE_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function updateLocalCacheFromAttempts(
+  provider: 'gemini' | 'xingchi',
+  attempts?: KeyAttemptLog[]
+): void {
+  if (!attempts || attempts.length === 0) return;
+  const cache = getLocalKeyCache();
+  if (!cache) return;
+  const list = provider === 'gemini' ? cache.geminiKeys : cache.xingchiKeys;
+  let changed = false;
+  for (const a of attempts) {
+    if (a.source !== 'vault') continue;
+    const target = list.find((k) => k.masked === a.maskedKey);
+    if (!target) continue;
+    if (a.status === 'success') {
+      target.status = 'active';
+      target.usageCount = (target.usageCount || 0) + 1;
+      target.lastError = undefined;
+      changed = true;
+    } else if (a.status === 'quota_exhausted') {
+      target.status = 'quota_exhausted';
+      target.lastError = a.message;
+      changed = true;
+    } else if (a.status === 'invalid') {
+      target.status = 'invalid';
+      target.lastError = a.message;
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveLocalKeyCache(cache);
+  }
+}
+
+async function safeReadJson<T extends { error?: string }>(
+  res: Response,
+  contextLabel: string
+): Promise<T> {
+  const raw = await res.text();
+  if (!raw.trim()) {
+    if (!res.ok) {
+      throw new Error(`${contextLabel} (HTTP ${res.status}: máy chủ không trả dữ liệu).`);
+    }
+    return {} as T;
+  }
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    const preview = raw.replace(/\s+/g, ' ').trim().slice(0, 180);
+    if (res.status === 504 || /timeout|timed out/i.test(preview)) {
+      throw new Error(
+        `${contextLabel} — Hết thời gian chờ máy chủ (HTTP ${res.status}). Hãy thử lại hoặc chia nhỏ đoạn văn.`
+      );
+    }
+    throw new Error(
+      `${contextLabel} — Máy chủ trả phản hồi không phải JSON (HTTP ${res.status}): ${preview}`
+    );
+  }
+}
+
 export async function fetchDbKeyVault(): Promise<DbKeyVaultState> {
   const res = await fetch('/api/ai/keys', {
     method: 'GET',
     headers: buildAdminJsonHeaders(),
   });
-  const data = (await res.json()) as DbKeyVaultState & { error?: string };
+  const data = await safeReadJson<DbKeyVaultState & { error?: string }>(
+    res,
+    'Không thể tải Kho Key Database'
+  );
   if (!res.ok) {
     if (res.status === 401) {
       adminUnauthorizedHandler?.();
@@ -133,12 +250,12 @@ export async function importKeysToDbVault(
       activateFirst: options?.activateFirst,
     }),
   });
-  const data = (await res.json()) as {
+  const data = await safeReadJson<{
     addedCount?: number;
     skippedCount?: number;
     keys?: GeminiKeyItem[];
     error?: string;
-  };
+  }>(res, 'Không thể lưu API Key lên Database');
   if (!res.ok) {
     if (res.status === 401) {
       adminUnauthorizedHandler?.();
@@ -167,7 +284,10 @@ export async function updateDbKeyStatus(
       status,
     }),
   });
-  const data = (await res.json()) as { keys?: GeminiKeyItem[]; error?: string };
+  const data = await safeReadJson<{ keys?: GeminiKeyItem[]; error?: string }>(
+    res,
+    'Không thể cập nhật trạng thái Key'
+  );
   if (!res.ok) {
     if (res.status === 401) {
       adminUnauthorizedHandler?.();
@@ -186,7 +306,10 @@ export async function resetAllDbKeys(provider: 'gemini' | 'xingchi'): Promise<Ge
       provider,
     }),
   });
-  const data = (await res.json()) as { keys?: GeminiKeyItem[]; error?: string };
+  const data = await safeReadJson<{ keys?: GeminiKeyItem[]; error?: string }>(
+    res,
+    'Không thể khôi phục kho Key'
+  );
   if (!res.ok) {
     if (res.status === 401) {
       adminUnauthorizedHandler?.();
@@ -210,7 +333,10 @@ export async function deleteDbKeys(
       id,
     }),
   });
-  const data = (await res.json()) as { keys?: GeminiKeyItem[]; error?: string };
+  const data = await safeReadJson<{ keys?: GeminiKeyItem[]; error?: string }>(
+    res,
+    'Không thể xóa Key trong Database'
+  );
   if (!res.ok) {
     if (res.status === 401) {
       adminUnauthorizedHandler?.();
@@ -218,6 +344,35 @@ export async function deleteDbKeys(
     throw new Error(data.error || `Không thể xóa Key trong Database (HTTP ${res.status}).`);
   }
   return data.keys || [];
+}
+
+export async function exportDbKeysToLocalCache(): Promise<LocalKeyCacheState> {
+  const res = await fetch('/api/ai/keys', {
+    method: 'POST',
+    headers: buildAdminJsonHeaders(),
+    body: JSON.stringify({
+      action: 'export_local_cache',
+    }),
+  });
+  const data = await safeReadJson<{
+    geminiKeys?: LocalCachedApiKey[];
+    xingchiKeys?: LocalCachedApiKey[];
+    syncedAt?: number;
+    error?: string;
+  }>(res, 'Không thể kéo toàn bộ API Key về localStorage');
+  if (!res.ok) {
+    if (res.status === 401) {
+      adminUnauthorizedHandler?.();
+    }
+    throw new Error(data.error || `Không thể kéo API Key từ Database (HTTP ${res.status}).`);
+  }
+  const cache: LocalKeyCacheState = {
+    geminiKeys: Array.isArray(data.geminiKeys) ? data.geminiKeys : [],
+    xingchiKeys: Array.isArray(data.xingchiKeys) ? data.xingchiKeys : [],
+    syncedAt: typeof data.syncedAt === 'number' ? data.syncedAt : Date.now(),
+  };
+  saveLocalKeyCache(cache);
+  return cache;
 }
 
 export async function saveDbAiSettings(config: AIConfig): Promise<void> {
@@ -625,7 +780,21 @@ async function callGeminiWithModel(
   config: AIConfig,
   modelName: string
 ): Promise<AICompletionResult> {
-  const dispatch = prepareVaultDispatch(config.geminiKeys, 'gemini');
+  const localCache = getLocalKeyCache();
+  const cachedGemini = (localCache?.geminiKeys || []).filter(
+    (k) => k.status !== 'invalid' && k.key.trim().length > 0
+  );
+  const useLocalFastPath = cachedGemini.length > 0;
+  const dispatch = useLocalFastPath
+    ? {
+        keys: cachedGemini.map((k) => k.key.trim()),
+        startIndex: Math.max(
+          0,
+          cachedGemini.findIndex((k) => k.status === 'active' || k.status === 'ready')
+        ),
+        mapAttempts: (attempts?: KeyAttemptLog[]) => attempts,
+      }
+    : prepareVaultDispatch(config.geminiKeys, 'gemini');
 
   const res = await fetch('/api/ai/gemini', {
     method: 'POST',
@@ -636,18 +805,22 @@ async function callGeminiWithModel(
       model: modelName,
       apiKeys: dispatch.keys,
       startIndex: dispatch.startIndex,
+      skipDbVault: useLocalFastPath,
     }),
   });
 
-  const data = (await res.json()) as {
+  const data = await safeReadJson<{
     text?: string;
     error?: string;
     model?: string;
     usedKeyIndex?: number;
     keyAttempts?: KeyAttemptLog[];
-  };
+  }>(res, `Gemini (${modelName})`);
 
   const mappedAttempts = dispatch.mapAttempts(data.keyAttempts);
+  if (useLocalFastPath) {
+    updateLocalCacheFromAttempts('gemini', data.keyAttempts);
+  }
 
   if (!res.ok) {
     if (res.status === 401) {
@@ -675,9 +848,24 @@ async function callXingchiWithModel(
   config: AIConfig,
   modelName: string
 ): Promise<AICompletionResult> {
-  const dispatch = prepareVaultDispatch(config.xingchi.apiKeys || [], 'xingchi');
+  const localCache = getLocalKeyCache();
+  const cachedXingchi = (localCache?.xingchiKeys || []).filter(
+    (k) => k.status !== 'invalid' && k.key.trim().length > 0
+  );
+  const useLocalFastPath = cachedXingchi.length > 0;
+  const dispatch = useLocalFastPath
+    ? {
+        keys: cachedXingchi.map((k) => k.key.trim()),
+        startIndex: Math.max(
+          0,
+          cachedXingchi.findIndex((k) => k.status === 'active' || k.status === 'ready')
+        ),
+        mapAttempts: (attempts?: KeyAttemptLog[]) => attempts,
+      }
+    : prepareVaultDispatch(config.xingchi.apiKeys || [], 'xingchi');
 
-  const hasDbXingchiKeys = (config.xingchi.apiKeys || []).some((k) => k.source === 'db');
+  const hasDbXingchiKeys =
+    !useLocalFastPath && (config.xingchi.apiKeys || []).some((k) => k.source === 'db');
 
   const res = await fetch('/api/ai/xingchi', {
     method: 'POST',
@@ -688,22 +876,29 @@ async function callXingchiWithModel(
       baseUrl: config.xingchi.baseUrl,
       model: modelName,
       wireApi: config.xingchi.wireApi,
-      bearerToken: !hasDbXingchiKeys && dispatch.keys.length === 0 ? config.xingchi.bearerToken : '',
+      bearerToken:
+        !useLocalFastPath && !hasDbXingchiKeys && dispatch.keys.length === 0
+          ? config.xingchi.bearerToken
+          : '',
       apiKeys: dispatch.keys,
       startIndex: dispatch.startIndex,
       httpHeaders: config.xingchi.httpHeaders,
+      skipDbVault: useLocalFastPath,
     }),
   });
 
-  const data = (await res.json()) as {
+  const data = await safeReadJson<{
     text?: string;
     error?: string;
     model?: string;
     usedKeyIndex?: number;
     keyAttempts?: KeyAttemptLog[];
-  };
+  }>(res, `XingchiAPI (${modelName})`);
 
   const mappedAttempts = dispatch.mapAttempts(data.keyAttempts);
+  if (useLocalFastPath) {
+    updateLocalCacheFromAttempts('xingchi', data.keyAttempts);
+  }
 
   if (!res.ok) {
     if (res.status === 401) {
@@ -814,20 +1009,41 @@ export async function runAICompletion(
 }
 
 export async function discoverXingchiModels(config: XingchiConfig): Promise<string[]> {
-  const dispatch = prepareVaultDispatch(config.apiKeys || [], 'xingchi');
-  const hasDbXingchiKeys = (config.apiKeys || []).some((k) => k.source === 'db');
+  const localCache = getLocalKeyCache();
+  const cachedXingchi = (localCache?.xingchiKeys || []).filter(
+    (k) => k.status !== 'invalid' && k.key.trim().length > 0
+  );
+  const useLocalFastPath = cachedXingchi.length > 0;
+  const dispatch = useLocalFastPath
+    ? {
+        keys: cachedXingchi.map((k) => k.key.trim()),
+        startIndex: Math.max(
+          0,
+          cachedXingchi.findIndex((k) => k.status === 'active' || k.status === 'ready')
+        ),
+      }
+    : prepareVaultDispatch(config.apiKeys || [], 'xingchi');
+  const hasDbXingchiKeys =
+    !useLocalFastPath && (config.apiKeys || []).some((k) => k.source === 'db');
   const res = await fetch('/api/ai/xingchi/models', {
     method: 'POST',
     headers: buildAdminJsonHeaders(),
     body: JSON.stringify({
       modelCatalogUrl: config.modelCatalogUrl,
-      bearerToken: !hasDbXingchiKeys && dispatch.keys.length === 0 ? config.bearerToken : '',
+      bearerToken:
+        !useLocalFastPath && !hasDbXingchiKeys && dispatch.keys.length === 0
+          ? config.bearerToken
+          : '',
       apiKeys: dispatch.keys,
       startIndex: dispatch.startIndex,
       httpHeaders: config.httpHeaders,
+      skipDbVault: useLocalFastPath,
     }),
   });
-  const data = (await res.json()) as { models?: string[]; error?: string };
+  const data = await safeReadJson<{ models?: string[]; error?: string }>(
+    res,
+    'Không thể tải danh mục model từ XingchiAPI'
+  );
   if (!res.ok) {
     if (res.status === 401) {
       adminUnauthorizedHandler?.();

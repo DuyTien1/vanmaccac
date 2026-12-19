@@ -86,9 +86,21 @@ interface BatchTranslateViewProps {
   ) => void;
   onOpenChapter: (novelId: string, chapterId: string, target: 'reader' | 'auditor') => void;
   onOpenGlossary: () => void;
+  onAddGlossaryEntry?: (
+    hanzi: string,
+    vietnamese: string,
+    category: GlossaryEntry['category'],
+    novelId?: string
+  ) => void;
   onExportNovel: (novelId: string) => void;
   onSyncNovel?: (novelId: string) => void;
   onKeyAttempts: (attempts: KeyAttemptLog[]) => void;
+  pendingBatchQueue?: {
+    novelId: string;
+    chapterIds: string[];
+    nonce: number;
+  } | null;
+  onConsumePendingBatchQueue?: () => void;
 }
 
 type StudioTab = 'reference' | 'characters' | 'pipeline';
@@ -103,9 +115,12 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
   onAppendBulkChapters,
   onOpenChapter,
   onOpenGlossary,
+  onAddGlossaryEntry,
   onExportNovel,
   onSyncNovel,
   onKeyAttempts,
+  pendingBatchQueue,
+  onConsumePendingBatchQueue,
 }) => {
   const [selectedNovelId, setSelectedNovelId] = useState<string>(
     activeNovelId || novels[0]?.id || ''
@@ -165,6 +180,20 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
 
   const [activeStudioTab, setActiveStudioTab] = useState<StudioTab>('reference');
   const [showPromptPreview, setShowPromptPreview] = useState(false);
+
+  const consumedQueueNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!pendingBatchQueue || pendingBatchQueue.chapterIds.length === 0) return;
+    if (consumedQueueNonceRef.current === pendingBatchQueue.nonce) return;
+    consumedQueueNonceRef.current = pendingBatchQueue.nonce;
+    setSelectedNovelId(pendingBatchQueue.novelId);
+    setSelectedChapterIds(new Set(pendingBatchQueue.chapterIds));
+    setActiveStudioTab('pipeline');
+    setNotice(
+      `Đã xếp sẵn ${pendingBatchQueue.chapterIds.length} chương mới vừa kéo từ chapter_raw vào hàng đợi. Nhấn "Dịch Hàng Loạt" để bắt đầu.`
+    );
+    onConsumePendingBatchQueue?.();
+  }, [pendingBatchQueue, onConsumePendingBatchQueue]);
   const [useContinuity, setUseContinuity] = useState(true);
   const [autoPostClean, setAutoPostClean] = useState(true);
   const [chunkLongChapters, setChunkLongChapters] = useState(true);
@@ -238,14 +267,114 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
   const [elapsedMs, setElapsedMs] = useState(0);
   const [chapterErrors, setChapterErrors] = useState<Record<string, string>>({});
   const [lastPreview, setLastPreview] = useState<{
+    chapterId?: string;
     title: string;
     rawText: string;
     translatedText: string;
     leftoverCount: number;
   } | null>(null);
+  const [batchTokenStats, setBatchTokenStats] = useState<{
+    inputTokens: number;
+    outputTokens: number;
+    calls: number;
+  }>({ inputTokens: 0, outputTokens: 0, calls: 0 });
+  const [keyRotationLogs, setKeyRotationLogs] = useState<KeyAttemptLog[]>([]);
+  const [suggestingTerms, setSuggestingTerms] = useState(false);
+  const [suggestedTerms, setSuggestedTerms] = useState<
+    Array<{
+      hanzi: string;
+      vietnamese: string;
+      category: GlossaryEntry['category'];
+      added?: boolean;
+    }>
+  >([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const cancelRef = useRef(false);
+
+  const forwardKeyAttempts = (attempts: KeyAttemptLog[]) => {
+    onKeyAttempts(attempts);
+    if (attempts.length > 0) {
+      setKeyRotationLogs((prev) => [...attempts, ...prev].slice(0, 14));
+    }
+  };
+
+  const estimateTokens = (text: string, isSource = false): number => {
+    const clean = text.trim();
+    if (!clean) return 0;
+    return Math.max(1, Math.round(clean.length / (isSource ? 1.55 : 3.2)));
+  };
+
+  const handleSuggestGlossaryTerms = async () => {
+    if (!lastPreview || !novel) return;
+    setSuggestingTerms(true);
+    setErrorMsg(null);
+    setSuggestedTerms([]);
+    try {
+      const existingHanzi = new Set(scopedGlossary.map((g) => g.hanzi.trim()));
+      const sysPrompt =
+        'Bạn là biên tập viên thuật ngữ truyện tiên hiệp/huyền huyễn Trung-Việt. Chỉ trả về đúng mảng JSON hợp lệ, không giải thích thêm.';
+      const usrPrompt = `Hãy trích xuất tối đa 10 danh từ riêng hoặc thuật ngữ quan trọng (Nhân Vật, Cảnh Giới, Tông Môn, Công Pháp, Khác) xuất hiện trong cặp gốc/bản dịch sau để giữ nhất quán xưng hô & thuật ngữ cho các chương sau. Bỏ qua các từ đã có.\n\nĐã có (bỏ qua): ${Array.from(existingHanzi).slice(0, 80).join(', ')}\n\nFormat JSON bắt buộc:\n[{"hanzi":"林尘","vietnamese":"Lâm Trần","category":"Nhân Vật"}]\n\n[BẢN GỐC]:\n${lastPreview.rawText.slice(0, 2600)}\n\n[BẢN DỊCH]:\n${lastPreview.translatedText.slice(0, 3200)}`;
+      const res = await runAICompletion(usrPrompt, sysPrompt, aiConfig, forwardKeyAttempts);
+      setBatchTokenStats((prev) => ({
+        inputTokens: prev.inputTokens + estimateTokens(usrPrompt + sysPrompt, true),
+        outputTokens: prev.outputTokens + estimateTokens(res.text, false),
+        calls: prev.calls + 1,
+      }));
+      const match = res.text.match(/\[[\s\S]*\]/);
+      if (!match) {
+        throw new Error('AI không trả về danh sách JSON hợp lệ.');
+      }
+      const parsed = JSON.parse(match[0]) as Array<{
+        hanzi?: string;
+        vietnamese?: string;
+        category?: string;
+      }>;
+      const validCategories: GlossaryEntry['category'][] = [
+        'Cảnh Giới',
+        'Nhân Vật',
+        'Tông Môn',
+        'Công Pháp',
+        'Khác',
+      ];
+      const cleaned = parsed
+        .filter((item) => item?.hanzi?.trim() && item?.vietnamese?.trim())
+        .filter((item) => !existingHanzi.has(item.hanzi!.trim()))
+        .slice(0, 12)
+        .map((item) => ({
+          hanzi: item.hanzi!.trim(),
+          vietnamese: item.vietnamese!.trim(),
+          category: validCategories.includes(item.category as GlossaryEntry['category'])
+            ? (item.category as GlossaryEntry['category'])
+            : 'Khác',
+        }));
+      setSuggestedTerms(cleaned);
+      if (cleaned.length === 0) {
+        setNotice('Không tìm thấy thuật ngữ mới nổi bật nào ngoài từ điển hiện có.');
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Không thể gợi ý thuật ngữ từ chương này.'
+      );
+    } finally {
+      setSuggestingTerms(false);
+    }
+  };
+
+  const handleQuickStripHanziPreview = () => {
+    if (!lastPreview?.chapterId || !novel) return;
+    const cleaned = normalizeCjkPunctuation(stripParentheticalHanziNotes(lastPreview.translatedText));
+    const nextLeftover = scanLeftoverHanzi(cleaned, false).stats.hanziOccurrences;
+    onUpdateChapterTranslation(novel.id, lastPreview.chapterId, cleaned);
+    setLastPreview((prev) =>
+      prev ? { ...prev, translatedText: cleaned, leftoverCount: nextLeftover } : prev
+    );
+    setNotice(
+      nextLeftover === 0
+        ? `Đã lọc sạch Hán tự trong ngoặc cho "${lastPreview.title}".`
+        : `Đã lọc ngoặc Hán tự (còn lại ${nextLeftover} Hán tự ngoài ngoặc).`
+    );
+  };
 
   const isBatchRunning =
     batchProgress?.phase === 'translating' || batchProgress?.phase === 'cleaning';
@@ -540,7 +669,12 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
         glossary: scopedGlossary,
       });
 
-      const res = await runAICompletion(prompt, systemInstruction, aiConfig, onKeyAttempts);
+      const res = await runAICompletion(prompt, systemInstruction, aiConfig, forwardKeyAttempts);
+      setBatchTokenStats((prev) => ({
+        inputTokens: prev.inputTokens + estimateTokens(prompt + systemInstruction, true),
+        outputTokens: prev.outputTokens + estimateTokens(res.text, false),
+        calls: prev.calls + 1,
+      }));
       let cleanedPara = res.text
         .trim()
         .replace(/^\[ĐOẠN CẦN SỬA\]\s*/i, '')
@@ -570,6 +704,8 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
     setErrorMsg(null);
     setNotice(null);
     setChapterErrors({});
+    setBatchTokenStats({ inputTokens: 0, outputTokens: 0, calls: 0 });
+    setKeyRotationLogs([]);
 
     const startedAt = Date.now();
     let successCount = 0;
@@ -687,7 +823,12 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
             }
           );
 
-          const res = await runAICompletion(prompt, systemInstruction, aiConfig, onKeyAttempts);
+          const res = await runAICompletion(prompt, systemInstruction, aiConfig, forwardKeyAttempts);
+          setBatchTokenStats((prev) => ({
+            inputTokens: prev.inputTokens + estimateTokens(prompt + systemInstruction, true),
+            outputTokens: prev.outputTokens + estimateTokens(res.text, false),
+            calls: prev.calls + 1,
+          }));
           let output = res.text.trim();
 
           const usedLabel = `${res.provider.toUpperCase()} (${res.model}${
@@ -758,11 +899,13 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
         onUpdateChapterTranslation(novel.id, ch.id, fullTranslated);
         latestTranslatedMap.set(ch.id, fullTranslated);
         setLastPreview({
+          chapterId: ch.id,
           title: ch.title,
           rawText: ch.rawText,
           translatedText: fullTranslated,
           leftoverCount: finalLeftover,
         });
+        setSuggestedTerms([]);
         successCount++;
         cpPending = cpPending.filter((id) => id !== ch.id);
         cpCompleted.push(ch.id);
@@ -1827,6 +1970,61 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
                     })}
                   </div>
                 )}
+
+                {/* Token estimate & Key Rotation Log */}
+                {(batchTokenStats.calls > 0 || keyRotationLogs.length > 0) && (
+                  <div className="pt-2 border-t border-[#E3DDD1] dark:border-[#232725] space-y-2 text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[#57524C] dark:text-[#A8A29B] tabular-nums">
+                      <span>
+                        Ước tính token:{' '}
+                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                          ~{batchTokenStats.inputTokens.toLocaleString()} vào / ~
+                          {batchTokenStats.outputTokens.toLocaleString()} ra
+                        </strong>{' '}
+                        ({batchTokenStats.calls} lượt gọi)
+                      </span>
+                      <span>
+                        Chi phí ước tính:{' '}
+                        <strong className="text-[#2C5E4F] dark:text-[#6EE7B7]">
+                          ~$
+                          {(
+                            (batchTokenStats.inputTokens * 0.15 +
+                              batchTokenStats.outputTokens * 0.6) /
+                            1_000_000
+                          ).toFixed(4)}
+                        </strong>
+                      </span>
+                    </div>
+
+                    {keyRotationLogs.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {keyRotationLogs.slice(0, 8).map((log, lIdx) => (
+                          <span
+                            key={`${log.maskedKey}-${log.index}-${lIdx}`}
+                            title={log.message || log.status}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono-code text-[10px] border ${
+                              log.status === 'success'
+                                ? 'border-[#2C5E4F]/30 bg-[#2C5E4F]/8 text-[#2C5E4F] dark:text-[#6EE7B7]'
+                                : 'border-[#9A3412]/35 bg-[#9A3412]/10 text-[#9A3412] dark:text-[#FCA5A5]'
+                            }`}
+                          >
+                            <span>{log.maskedKey}</span>
+                            <span className="font-sans">
+                              ·{' '}
+                              {log.status === 'success'
+                                ? 'OK'
+                                : log.status === 'quota_exhausted'
+                                ? 'Hết quota'
+                                : log.status === 'invalid'
+                                ? 'Key lỗi'
+                                : 'Lỗi'}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </section>
           );
@@ -2232,32 +2430,123 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
             </div>
 
             {lastPreview && (
-              <div className="inline-flex items-center p-0.5 rounded bg-[#EAE4D7] dark:bg-[#1F2421]">
-                <button
-                  type="button"
-                  onClick={() => setPreviewMode('translated')}
-                  className={`px-2 py-0.5 text-[11px] font-medium rounded cursor-pointer ${
-                    previewMode === 'translated'
-                      ? 'bg-[#FBF9F5] dark:bg-[#2A302C] text-[#1C1917] dark:text-[#EAE6DF]'
-                      : 'text-[#666058] dark:text-[#9D978E]'
-                  }`}
-                >
-                  Bản dịch
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewMode('compare')}
-                  className={`px-2 py-0.5 text-[11px] font-medium rounded cursor-pointer ${
-                    previewMode === 'compare'
-                      ? 'bg-[#FBF9F5] dark:bg-[#2A302C] text-[#1C1917] dark:text-[#EAE6DF]'
-                      : 'text-[#666058] dark:text-[#9D978E]'
-                  }`}
-                >
-                  Đối chiếu Gốc
-                </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {onAddGlossaryEntry && (
+                  <button
+                    type="button"
+                    disabled={suggestingTerms}
+                    onClick={() => void handleSuggestGlossaryTerms()}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-[#2C5E4F]/35 text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/10 disabled:opacity-50 cursor-pointer"
+                  >
+                    {suggestingTerms ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3 h-3" />
+                    )}
+                    <span>Gợi ý từ điển</span>
+                  </button>
+                )}
+                {lastPreview.leftoverCount > 0 && lastPreview.chapterId && (
+                  <button
+                    type="button"
+                    onClick={handleQuickStripHanziPreview}
+                    className="px-2 py-1 text-[11px] font-medium rounded border border-[#9A3412]/35 text-[#9A3412] dark:text-[#FCA5A5] hover:bg-[#9A3412]/10 cursor-pointer"
+                  >
+                    Lọc ngoặc Hán tự
+                  </button>
+                )}
+                {lastPreview.chapterId && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenChapter(
+                        novel.id,
+                        lastPreview.chapterId!,
+                        lastPreview.leftoverCount > 0 ? 'auditor' : 'reader'
+                      )
+                    }
+                    className="px-2 py-1 text-[11px] font-medium rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1F2421] cursor-pointer"
+                  >
+                    {lastPreview.leftoverCount > 0 ? 'Mở Rà soát' : 'Đọc ngay'}
+                  </button>
+                )}
+                <div className="inline-flex items-center p-0.5 rounded bg-[#EAE4D7] dark:bg-[#1F2421]">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewMode('translated')}
+                    className={`px-2 py-0.5 text-[11px] font-medium rounded cursor-pointer ${
+                      previewMode === 'translated'
+                        ? 'bg-[#FBF9F5] dark:bg-[#2A302C] text-[#1C1917] dark:text-[#EAE6DF]'
+                        : 'text-[#666058] dark:text-[#9D978E]'
+                    }`}
+                  >
+                    Bản dịch
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewMode('compare')}
+                    className={`px-2 py-0.5 text-[11px] font-medium rounded cursor-pointer ${
+                      previewMode === 'compare'
+                        ? 'bg-[#FBF9F5] dark:bg-[#2A302C] text-[#1C1917] dark:text-[#EAE6DF]'
+                        : 'text-[#666058] dark:text-[#9D978E]'
+                    }`}
+                  >
+                    Đối chiếu Gốc
+                  </button>
+                </div>
               </div>
             )}
           </div>
+
+          {suggestedTerms.length > 0 && onAddGlossaryEntry && (
+            <div className="px-5 py-3 border-b border-[#E3DDD1] dark:border-[#232725] bg-[#2C5E4F]/5 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-[#2C5E4F] dark:text-[#6EE7B7]">
+                  Thuật ngữ AI gợi ý ({suggestedTerms.filter((t) => !t.added).length} mới)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    suggestedTerms.forEach((term) => {
+                      if (!term.added) {
+                        onAddGlossaryEntry(term.hanzi, term.vietnamese, term.category, novel.id);
+                      }
+                    });
+                    setSuggestedTerms((prev) => prev.map((t) => ({ ...t, added: true })));
+                    setNotice(`Đã thêm ${suggestedTerms.length} thuật ngữ vào từ điển của "${novel.title}".`);
+                  }}
+                  className="px-2.5 py-1 text-[11px] font-semibold rounded bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#5B9A84] dark:text-[#0D0F0E] cursor-pointer"
+                >
+                  Thêm tất cả
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {suggestedTerms.map((term, idx) => (
+                  <button
+                    key={`${term.hanzi}-${idx}`}
+                    type="button"
+                    disabled={term.added}
+                    onClick={() => {
+                      onAddGlossaryEntry(term.hanzi, term.vietnamese, term.category, novel.id);
+                      setSuggestedTerms((prev) =>
+                        prev.map((t, i) => (i === idx ? { ...t, added: true } : t))
+                      );
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] rounded-full border cursor-pointer disabled:opacity-55 ${
+                      term.added
+                        ? 'border-[#2C5E4F]/25 bg-[#2C5E4F]/10 text-[#2C5E4F] dark:text-[#6EE7B7]'
+                        : 'border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#161A18] hover:border-[#2C5E4F]'
+                    }`}
+                  >
+                    <span className="font-medium">{term.hanzi}</span>
+                    <span>→</span>
+                    <span>{term.vietnamese}</span>
+                    <span className="opacity-65">({term.category})</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="p-6 max-h-[560px] overflow-y-auto">
             {lastPreview ? (

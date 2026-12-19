@@ -104,10 +104,10 @@ function formatDbErrorMessage(err: unknown, fallback: string): string {
   const msg = err instanceof Error ? err.message : String(err || fallback);
   const lower = msg.toLowerCase();
   if (lower.includes('row-level security')) {
-    return `${msg} — Hãy chạy lại file supabase/schema.sql mới nhất trong SQL Editor hoặc cấu hình DATABASE_URL / SUPABASE_SERVICE_ROLE_KEY.`;
+    return `${msg} — Hãy chạy lại file supabase/shared_schema.sql mới nhất trong SQL Editor hoặc cấu hình DATABASE_URL / SUPABASE_SERVICE_ROLE_KEY.`;
   }
   if (lower.includes('user_id_fkey') || lower.includes('auth.users')) {
-    return `${msg} — Bảng trên Supabase vẫn đang gắn khóa ngoại auth.users. Hãy chạy lại file supabase/schema.sql (hoặc dùng DATABASE_URL để tự gỡ khóa ngoại).`;
+    return `${msg} — Bảng trên Supabase vẫn đang gắn khóa ngoại auth.users. Hãy chạy lại file supabase/shared_schema.sql (hoặc dùng DATABASE_URL để tự gỡ khóa ngoại).`;
   }
   return msg || fallback;
 }

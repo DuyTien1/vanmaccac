@@ -10,6 +10,7 @@ import {
   Edit3,
   Headphones,
   Languages,
+  Link2,
   ListOrdered,
   Loader2,
   Maximize2,
@@ -154,6 +155,83 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [isBookmarksOpen, setIsBookmarksOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [showTranslateBar, setShowTranslateBar] = useState(false);
+  const [mobileChromeHidden, setMobileChromeHidden] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
+  const touchStartRef = useRef<{ x: number; y: number; time: number; ignored: boolean } | null>(null);
+
+  const handleCopyChapterLink = () => {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('view', 'reader');
+      url.searchParams.set('novel', novel.id);
+      url.searchParams.set('chapter', chapter.id);
+      const shareUrl = url.toString();
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        void navigator.clipboard.writeText(shareUrl);
+      } else {
+        const input = document.createElement('input');
+        input.value = shareUrl;
+        document.body.appendChild(input);
+        input.select();
+        document.execCommand('copy');
+        document.body.removeChild(input);
+      }
+      setLinkCopied(true);
+      window.setTimeout(() => setLinkCopied(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleReadingTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1) return;
+    const target = e.target as HTMLElement | null;
+    const ignored = Boolean(
+      target?.closest('button, a, input, select, textarea, label, [role="region"], .overflow-x-auto')
+    );
+    touchStartRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+      time: Date.now(),
+      ignored,
+    };
+  };
+
+  const handleReadingTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start || start.ignored || e.changedTouches.length !== 1) return;
+    const selection = window.getSelection?.();
+    if (selection && selection.toString().trim().length > 0) return;
+
+    const endX = e.changedTouches[0].clientX;
+    const endY = e.changedTouches[0].clientY;
+    const dx = endX - start.x;
+    const dy = endY - start.y;
+    const dt = Date.now() - start.time;
+
+    // Horizontal swipe to flip chapter (requires >= 72px horizontal, mostly horizontal, quick gesture)
+    if (dt < 600 && Math.abs(dx) >= 72 && Math.abs(dx) > Math.abs(dy) * 1.8) {
+      if (dx < 0 && nextChapter) {
+        onSelectChapter(novel.id, nextChapter.id);
+        setStatusMsg(`Đã chuyển sang ${nextChapter.title}`);
+        window.setTimeout(() => setStatusMsg(null), 1600);
+      } else if (dx > 0 && prevChapter) {
+        onSelectChapter(novel.id, prevChapter.id);
+        setStatusMsg(`Đã quay lại ${prevChapter.title}`);
+        window.setTimeout(() => setStatusMsg(null), 1600);
+      }
+    }
+  };
+
+  const handleReadingBodyClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (window.innerWidth >= 768) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, a, input, select, textarea, label, img, [role="region"]')) return;
+    const selection = window.getSelection?.();
+    if (selection && selection.toString().trim().length > 0) return;
+    setMobileChromeHidden((prev) => !prev);
+  };
   const [showTypographyBar, setShowTypographyBar] = useState(false);
   const [showTtsBar, setShowTtsBar] = useState(false);
   const [showAutoScrollBar, setShowAutoScrollBar] = useState(false);
@@ -1419,6 +1497,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const readingBody = (
     <div
+      onTouchStart={handleReadingTouchStart}
+      onTouchEnd={handleReadingTouchEnd}
+      onClick={handleReadingBodyClick}
       style={
         settings.zenMode
           ? { backgroundColor: theme.pageBg, color: theme.text }
@@ -1426,8 +1507,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       }
       className={
         settings.zenMode
-          ? 'min-h-full transition-colors duration-200'
-          : 'rounded-md border transition-colors duration-200 px-5 sm:px-10 lg:px-14 py-8 sm:py-12'
+          ? 'min-h-full pb-24 md:pb-8 transition-colors duration-200'
+          : 'rounded-md border transition-colors duration-200 px-4 sm:px-10 lg:px-14 py-6 sm:py-12'
       }
     >
       <article
@@ -1442,7 +1523,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               ? '100%'
               : `${settings.maxWidth}px`,
         }}
-        className={`mx-auto ${settings.zenMode ? 'px-5 sm:px-10 py-10 sm:py-14' : ''} space-y-8`}
+        className={`mx-auto ${settings.zenMode ? 'px-4 sm:px-10 py-8 sm:py-14' : ''} space-y-6 sm:space-y-8`}
       >
         {/* Chapter Header */}
         <header
@@ -1479,12 +1560,33 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             )}
           </div>
 
-          <h1
-            style={{ color: theme.heading }}
-            className="font-display text-3xl sm:text-4xl font-semibold leading-tight text-balance"
+          <div className="flex items-start justify-between gap-3">
+            <h1
+              style={{ color: theme.heading }}
+              className="font-display text-2xl sm:text-4xl font-semibold leading-tight text-balance flex-1"
+            >
+              {chapter.title}
+            </h1>
+            <button
+              type="button"
+              onClick={handleCopyChapterLink}
+              style={{
+                borderColor: theme.border,
+                color: linkCopied ? theme.accent : theme.muted,
+              }}
+              className="shrink-0 inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-[11px] font-medium hover:opacity-80 transition-opacity cursor-pointer font-sans-ui"
+              title="Sao chép đường dẫn chia sẻ chương này"
+            >
+              {linkCopied ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{linkCopied ? 'Đã chép link' : 'Chép link'}</span>
+            </button>
+          </div>
+          <div
+            style={{ color: theme.muted }}
+            className="md:hidden text-[11px] font-sans-ui opacity-75"
           >
-            {chapter.title}
-          </h1>
+            Vuốt trái/phải đổi chương · Chạm vùng đọc để ẩn/hiện thanh dưới
+          </div>
 
           {/* Inline chapter bookmarks index (if any) */}
           {chapterBookmarks.length > 0 && (
@@ -2538,24 +2640,24 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         {/* Chapter Footer Navigation */}
         <footer
           style={{ borderColor: theme.border }}
-          className="pt-8 border-t flex flex-wrap items-center justify-between gap-3 font-sans-ui"
+          className="pt-8 border-t flex items-center justify-between gap-2 sm:gap-3 font-sans-ui"
         >
           <button
             disabled={!prevChapter}
             onClick={() => prevChapter && onSelectChapter(novel.id, prevChapter.id)}
             style={{ borderColor: theme.border, color: theme.heading }}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border disabled:opacity-35 hover:opacity-80 transition-opacity cursor-pointer"
+            className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 text-xs sm:text-sm font-medium rounded-lg border disabled:opacity-35 hover:opacity-80 transition-opacity cursor-pointer whitespace-nowrap"
           >
-            <ChevronLeft className="w-4 h-4" />
+            <ChevronLeft className="w-4 h-4 shrink-0" />
             <span>Chương trước</span>
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => setIsChaptersOpen(true)}
               style={{ borderColor: theme.border, color: theme.heading }}
-              className="px-3.5 py-2 text-xs font-medium rounded-lg border tabular-nums hover:opacity-80 cursor-pointer"
+              className="px-2.5 sm:px-3.5 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 text-xs font-medium rounded-lg border tabular-nums hover:opacity-80 cursor-pointer whitespace-nowrap"
               title="Mở mục lục nhảy chương (Phím J)"
             >
               {chapterOrderLabel}
@@ -2564,7 +2666,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               type="button"
               onClick={scrollToTop}
               style={{ borderColor: theme.border, color: theme.muted }}
-              className="p-2 rounded-lg border hover:opacity-80 cursor-pointer"
+              className="p-2.5 sm:p-2 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 inline-flex items-center justify-center rounded-lg border hover:opacity-80 cursor-pointer"
               title="Cuộn lên đầu chương"
               aria-label="Lên đầu trang"
             >
@@ -2576,10 +2678,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             disabled={!nextChapter}
             onClick={() => nextChapter && onSelectChapter(novel.id, nextChapter.id)}
             style={{ borderColor: theme.border, color: theme.heading }}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border disabled:opacity-35 hover:opacity-80 transition-opacity cursor-pointer"
+            className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 text-xs sm:text-sm font-medium rounded-lg border disabled:opacity-35 hover:opacity-80 transition-opacity cursor-pointer whitespace-nowrap"
           >
             <span>Chương sau</span>
-            <ChevronRight className="w-4 h-4" />
+            <ChevronRight className="w-4 h-4 shrink-0" />
           </button>
         </footer>
       </article>
@@ -2832,10 +2934,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         </div>
       ) : (
         /* Standard Integrated Reader View */
-        <div className="mx-auto max-w-[1440px] px-4 sm:px-7 py-6 sm:py-8 space-y-6">
+        <div className="mx-auto max-w-[1440px] px-2.5 sm:px-7 pt-3 pb-24 sm:py-8 md:pb-8 space-y-4 sm:space-y-6">
           {/* Reader Workspace Toolbar */}
-          <div className="tendly-card p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3.5">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="tendly-card p-3 sm:p-4 flex flex-col md:flex-row md:flex-wrap md:items-center md:justify-between gap-2.5 sm:gap-3.5">
+            <div className="flex items-center gap-2 w-full md:w-auto min-w-0">
               <select
                 aria-label="Chọn truyện"
                 value={novel.id}
@@ -2845,7 +2947,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     onSelectChapter(target.id, target.chapters[0].id);
                   }
                 }}
-                className="h-9 px-3.5 text-xs font-semibold rounded-full border border-[var(--line-2)] bg-[var(--card-2)] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                className="h-9 px-3 text-xs font-semibold rounded-full border border-[var(--line-2)] bg-[var(--card-2)] text-[var(--ink)] min-w-0 flex-1 md:flex-none max-w-[42vw] md:max-w-none truncate focus:outline-none focus:border-[var(--accent)]"
               >
                 {novels.map((n) => (
                   <option key={n.id} value={n.id}>
@@ -2858,7 +2960,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 aria-label="Chọn chương"
                 value={chapter.id}
                 onChange={(e) => onSelectChapter(novel.id, e.target.value)}
-                className="h-9 px-3.5 text-xs font-semibold rounded-full border border-[var(--line-2)] bg-[var(--card-2)] text-[var(--ink)] max-w-[240px] focus:outline-none focus:border-[var(--accent)]"
+                className="h-9 px-3 text-xs font-semibold rounded-full border border-[var(--line-2)] bg-[var(--card-2)] text-[var(--ink)] min-w-0 flex-1 md:flex-none md:max-w-[240px] truncate focus:outline-none focus:border-[var(--accent)]"
               >
                 {novel.chapters.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -2870,7 +2972,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <button
                 type="button"
                 onClick={() => setIsChaptersOpen(true)}
-                className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold rounded-full border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] hover:bg-[var(--card-2)] tabular-nums whitespace-nowrap shrink-0 cursor-pointer"
+                className="hidden md:inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold rounded-full border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] hover:bg-[var(--card-2)] tabular-nums whitespace-nowrap shrink-0 cursor-pointer"
                 title="Mục lục & nhảy chương (Phím J)"
               >
                 <ListOrdered className="w-3.5 h-3.5 text-[var(--accent-text)]" />
@@ -2878,8 +2980,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               </button>
             </div>
 
-            {/* Reading Mode & Ergonomic Controls */}
-            <div className="flex flex-wrap items-center gap-2">
+            {/* Reading Mode & Ergonomic Controls (horizontally scrollable on mobile) */}
+            <div className="flex flex-nowrap md:flex-wrap items-center gap-2 overflow-x-auto md:overflow-visible pb-0.5 md:pb-0 -mx-1 px-1 md:mx-0 md:px-0">
               <div className="inline-flex items-center p-1 rounded-full border border-[var(--line)] bg-[var(--card-2)]">
                 {(
                   [
@@ -3383,7 +3485,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             borderColor: theme.border,
             color: theme.text,
           }}
-          className={`fixed bottom-4 left-1/2 -translate-x-1/2 w-[min(94vw,660px)] px-3.5 py-2.5 rounded-xl border shadow-lg text-xs flex flex-wrap items-center justify-between gap-2.5 ${
+          className={`fixed bottom-[72px] md:bottom-4 left-1/2 -translate-x-1/2 w-[min(94vw,660px)] px-3.5 py-2.5 rounded-xl border shadow-lg text-xs flex flex-wrap items-center justify-between gap-2.5 ${
             settings.zenMode ? 'z-[55]' : 'z-40'
           }`}
         >
@@ -3516,6 +3618,96 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Mobile Sticky Bottom Chapter Navigation Bar */}
+      <nav
+        aria-label="Điều hướng chương trên di động"
+        style={{
+          backgroundColor: theme.surfaceBg,
+          borderColor: theme.border,
+          color: theme.text,
+        }}
+        className={`md:hidden fixed inset-x-0 bottom-0 border-t shadow-[0_-4px_20px_rgba(0,0,0,0.08)] pb-[env(safe-area-inset-bottom)] font-sans-ui transition-transform duration-200 ${
+          mobileChromeHidden ? 'translate-y-full pointer-events-none' : 'translate-y-0'
+        } ${settings.zenMode ? 'z-[54]' : 'z-30'}`}
+      >
+        <div className="h-[2px] w-full bg-black/5 dark:bg-white/5 overflow-hidden">
+          <div
+            style={{ width: `${scrollPercent}%`, backgroundColor: theme.accent }}
+            className="h-full transition-[width] duration-150"
+          />
+        </div>
+        <div className="grid grid-cols-5 items-stretch">
+          <button
+            type="button"
+            disabled={!prevChapter}
+            onClick={() => prevChapter && onSelectChapter(novel.id, prevChapter.id)}
+            style={{ color: theme.heading }}
+            className="min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium disabled:opacity-30 active:opacity-70 transition-opacity cursor-pointer"
+            aria-label="Chương trước"
+          >
+            <ChevronLeft className="w-4 h-4" />
+            <span>Trước</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsChaptersOpen(true)}
+            style={{ color: theme.heading }}
+            className="min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium active:opacity-70 transition-opacity cursor-pointer px-1"
+            aria-label="Mở mục lục chương"
+          >
+            <ListOrdered className="w-4 h-4" style={{ color: theme.accent }} />
+            <span className="tabular-nums truncate max-w-full">
+              {Math.round(scrollPercent)}% · Mục
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsSettingsOpen(true)}
+            style={{ color: theme.heading }}
+            className="min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium active:opacity-70 transition-opacity cursor-pointer"
+            aria-label="Tùy chỉnh chữ và giao diện đọc"
+          >
+            <Type className="w-4 h-4" />
+            <span>Cỡ chữ</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setViewMode((prev) =>
+                prev === 'translated' ? 'bilingual' : prev === 'bilingual' ? 'raw' : 'translated'
+              )
+            }
+            style={{ color: theme.heading }}
+            className="min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium active:opacity-70 transition-opacity cursor-pointer"
+            aria-label="Đổi chế độ đọc Bản dịch, Song ngữ hoặc Bản gốc"
+          >
+            <Languages className="w-4 h-4" />
+            <span>
+              {viewMode === 'translated'
+                ? 'Bản dịch'
+                : viewMode === 'bilingual'
+                ? 'Song ngữ'
+                : 'Bản gốc'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!nextChapter}
+            onClick={() => nextChapter && onSelectChapter(novel.id, nextChapter.id)}
+            style={{ color: theme.heading }}
+            className="min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium disabled:opacity-30 active:opacity-70 transition-opacity cursor-pointer"
+            aria-label="Chương sau"
+          >
+            <ChevronRight className="w-4 h-4" />
+            <span>Sau</span>
+          </button>
+        </div>
+      </nav>
 
       {/* Reader Settings Drawer */}
       <ReaderSettingsDrawer

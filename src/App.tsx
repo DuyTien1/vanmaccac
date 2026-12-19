@@ -56,6 +56,11 @@ import {
   ChapterRawSourceModal,
   type ImportRawChaptersPayload,
 } from './components/ChapterRawSourceModal';
+import {
+  fetchChapterRawUpdateMap,
+  fetchNewChaptersForNovel,
+  type RawNovelUpdateInfo,
+} from './services/chapterRawSource';
 import { ExportModal } from './components/ExportModal';
 import { WorkspaceBackupModal } from './components/WorkspaceBackupModal';
 import { CloudSyncModal } from './components/CloudSyncModal';
@@ -63,6 +68,8 @@ import { NovelSyncConfirmModal } from './components/NovelSyncConfirmModal';
 import { NovelMediaModal } from './components/NovelMediaModal';
 import { AdminLoginModal, type AdminSession } from './components/AdminLoginModal';
 import { BrandMark } from './components/BrandMark';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { mergeWorkspaceNovels } from './utils/workspaceBackup';
 import { splitTextIntoChapters } from './utils/chapterImporter';
 import { maskKeyString, parseBulkApiKeys } from './utils/hanziScanner';
@@ -229,6 +236,33 @@ export default function App() {
     }
   });
 
+  const initialUrlParamsRef = useRef<{
+    view?: string | null;
+    novelId?: string | null;
+    chapterId?: string | null;
+    resolved: boolean;
+  }>(
+    (() => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        return {
+          view: params.get('view'),
+          novelId: params.get('novel'),
+          chapterId: params.get('chapter'),
+          resolved: false,
+        };
+      } catch {
+        return { resolved: true };
+      }
+    })()
+  );
+
+  const [pendingBatchQueue, setPendingBatchQueue] = useState<{
+    novelId: string;
+    chapterIds: string[];
+    nonce: number;
+  } | null>(null);
+
   const [activeNovelId, setActiveNovelId] = useState<string>(novels[0]?.id || '');
   const [activeChapterId, setActiveChapterId] = useState<string>(
     novels[0]?.chapters[0]?.id || ''
@@ -278,6 +312,14 @@ export default function App() {
   const [dbVaultInfo, setDbVaultInfo] = useState<DbKeyVaultState | null>(null);
   const [dbVaultError, setDbVaultError] = useState<string | null>(null);
   const [dbVaultLoading, setDbVaultLoading] = useState(false);
+  const [rawUpdateMap, setRawUpdateMap] = useState<Record<string, RawNovelUpdateInfo>>({});
+  const [checkingRawUpdates, setCheckingRawUpdates] = useState(false);
+  const [pullingRawNovelId, setPullingRawNovelId] = useState<string | null>(null);
+  const [rawPullFeedback, setRawPullFeedback] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const rawAutoCheckedRef = useRef(false);
   const [serverDbMode, setServerDbMode] = useState<'postgres' | 'service_role' | 'none'>('none');
   const lastSavedDbSettingsSigRef = useRef<string>('');
 
@@ -525,6 +567,97 @@ export default function App() {
     if (!novelsHydrated) return;
     void persistNovelsToLocalStore(novels);
   }, [novels, novelsHydrated]);
+
+  // Apply URL deep-link (?view=...&novel=...&chapter=...) once novels finish loading
+  useEffect(() => {
+    if (!novelsHydrated) return;
+    const req = initialUrlParamsRef.current;
+    if (req.resolved) return;
+
+    const targetNovel = req.novelId
+      ? novels.find((n) => n.id === req.novelId || n.novelSlug === req.novelId)
+      : undefined;
+
+    if (req.novelId && !targetNovel) {
+      // Wait for potential async public/cloud novel fetch only if not found yet; mark resolved after a short grace window
+      const timer = window.setTimeout(() => {
+        initialUrlParamsRef.current.resolved = true;
+      }, 2500);
+      return () => window.clearTimeout(timer);
+    }
+
+    req.resolved = true;
+    if (targetNovel) {
+      setActiveNovelId(targetNovel.id);
+      const targetChapter = req.chapterId
+        ? targetNovel.chapters.find(
+            (c) => c.id === req.chapterId || String(c.number) === req.chapterId
+          )
+        : targetNovel.chapters[0];
+      if (targetChapter) {
+        setActiveChapterId(targetChapter.id);
+      }
+      if (req.view === 'reader' || (!req.view && req.chapterId)) {
+        setView('reader');
+      }
+    } else if (req.view === 'reader') {
+      setView('reader');
+    }
+  }, [novels, novelsHydrated]);
+
+  // Keep browser URL synced with current view / novel / chapter so F5 and sharing preserve exact position
+  useEffect(() => {
+    if (!novelsHydrated || !initialUrlParamsRef.current.resolved) return;
+    try {
+      const params = new URLSearchParams();
+      if (view === 'reader' && activeNovelId) {
+        params.set('view', 'reader');
+        params.set('novel', activeNovelId);
+        if (activeChapterId) params.set('chapter', activeChapterId);
+      } else if (view !== 'library') {
+        params.set('view', view);
+        if (activeNovelId) params.set('novel', activeNovelId);
+      }
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`;
+      if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
+        window.history.replaceState(null, '', nextUrl);
+      }
+    } catch {
+      // ignore history errors
+    }
+  }, [view, activeNovelId, activeChapterId, novelsHydrated]);
+
+  // Support browser back/forward button
+  useEffect(() => {
+    const onPopState = () => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const v = params.get('view');
+        const nId = params.get('novel');
+        const cId = params.get('chapter');
+        if (nId) {
+          const found = novels.find((n) => n.id === nId || n.novelSlug === nId);
+          if (found) {
+            setActiveNovelId(found.id);
+            if (cId) {
+              const ch = found.chapters.find((c) => c.id === cId || String(c.number) === cId);
+              if (ch) setActiveChapterId(ch.id);
+            }
+          }
+        }
+        if (v === 'reader' || (!v && nId && cId)) {
+          setView('reader');
+        } else if (!v || v === 'library') {
+          setView('library');
+        }
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [novels]);
 
   useEffect(() => {
     try {
@@ -956,6 +1089,183 @@ export default function App() {
     setActiveChapterId(firstTargetChapterId);
     if (payload.openTarget !== 'library') {
       setView(payload.openTarget);
+    }
+  };
+
+  const handleCheckRawUpdates = useCallback(async (manual = false) => {
+    if (!isSupabaseConfigured || !isAdmin) return;
+    const linked = novels.filter((n) => Boolean(n.novelSlug?.trim()));
+    if (linked.length === 0) {
+      if (manual) {
+        setRawPullFeedback({
+          kind: 'error',
+          text: 'Chưa có bộ truyện nào liên kết với bảng chapter_raw (novel_slug).',
+        });
+      }
+      return;
+    }
+    setCheckingRawUpdates(true);
+    if (manual) setRawPullFeedback(null);
+    try {
+      const map = await fetchChapterRawUpdateMap(linked);
+      setRawUpdateMap(map);
+      if (manual) {
+        const totalNew = Object.values(map).reduce((sum, info) => sum + info.newCount, 0);
+        const novelsWithNew = Object.values(map).filter((info) => info.newCount > 0).length;
+        setRawPullFeedback({
+          kind: 'success',
+          text:
+            totalNew > 0
+              ? `Phát hiện ${totalNew} chương mới ở ${novelsWithNew} bộ truyện từ chapter_raw.`
+              : `Tất cả ${linked.length} bộ truyện đã khớp mới nhất với chapter_raw.`,
+        });
+      }
+    } catch (err) {
+      if (manual) {
+        setRawPullFeedback({
+          kind: 'error',
+          text:
+            err instanceof Error
+              ? err.message
+              : 'Không thể kiểm tra chương mới từ chapter_raw.',
+        });
+      }
+    } finally {
+      setCheckingRawUpdates(false);
+    }
+  }, [isAdmin, novels]);
+
+  useEffect(() => {
+    if (!isAdmin || !isSupabaseConfigured || rawAutoCheckedRef.current) return;
+    if (!novels.some((n) => Boolean(n.novelSlug?.trim()))) return;
+    rawAutoCheckedRef.current = true;
+    void handleCheckRawUpdates(false);
+  }, [isAdmin, novels, handleCheckRawUpdates]);
+
+  const handlePullNewRawChapters = async (novelId: string, queueForBatch = false) => {
+    if (!isAdmin || !isSupabaseConfigured) return;
+    const targetNovel = novels.find((n) => n.id === novelId);
+    if (!targetNovel || !targetNovel.novelSlug) return;
+
+    setPullingRawNovelId(novelId);
+    setRawPullFeedback(null);
+    try {
+      const incoming = await fetchNewChaptersForNovel(targetNovel);
+      if (incoming.length === 0) {
+        setRawUpdateMap((prev) => {
+          const cur = prev[novelId];
+          if (!cur) return prev;
+          return { ...prev, [novelId]: { ...cur, newCount: 0 } };
+        });
+        setRawPullFeedback({
+          kind: 'success',
+          text: `"${targetNovel.title}" đã có đủ chương mới nhất từ chapter_raw.`,
+        });
+        if (queueForBatch) {
+          const untranslatedIds = targetNovel.chapters
+            .filter((c) => c.rawText.trim() && !c.translatedText.trim())
+            .map((c) => c.id);
+          setActiveNovelId(novelId);
+          setPendingBatchQueue({
+            novelId,
+            chapterIds: untranslatedIds,
+            nonce: Date.now(),
+          });
+          setView('batch');
+        }
+        return;
+      }
+
+      const now = Date.now();
+      const addedChapters = incoming.map((ch, idx) => ({
+        id: `ch-raw-${ch.id}-${idx}`,
+        number: ch.chapterIndex,
+        title: `Chương ${ch.chapterIndex}: ${ch.titleZh}`,
+        rawText: ch.contentZh,
+        translatedText: '',
+        rawChapterId: ch.id,
+        ...(ch.sourceUrl ? { sourceUrl: ch.sourceUrl } : {}),
+        updatedAt: now,
+      }));
+
+      const targetExistingRawIds = new Set(
+        targetNovel.chapters
+          .map((c) => c.rawChapterId)
+          .filter((id): id is number => typeof id === 'number')
+      );
+      const targetExistingNums = new Set(targetNovel.chapters.map((c) => c.number));
+      const newChapterIds = addedChapters
+        .filter(
+          (c) =>
+            !(typeof c.rawChapterId === 'number' && targetExistingRawIds.has(c.rawChapterId)) &&
+            !targetExistingNums.has(c.number)
+        )
+        .map((c) => c.id);
+
+      setNovels((prev) =>
+        prev.map((n) => {
+          if (n.id !== novelId) return n;
+          const existingRawIds = new Set(
+            n.chapters.map((c) => c.rawChapterId).filter((id): id is number => typeof id === 'number')
+          );
+          const existingNums = new Set(n.chapters.map((c) => c.number));
+          const uniqueAdded = addedChapters.filter(
+            (c) =>
+              !(typeof c.rawChapterId === 'number' && existingRawIds.has(c.rawChapterId)) &&
+              !existingNums.has(c.number)
+          );
+          if (uniqueAdded.length === 0) return n;
+          const nextChapters = [...n.chapters, ...uniqueAdded].sort((a, b) => a.number - b.number);
+          return {
+            ...n,
+            updatedAt: now,
+            syncStatus: n.syncStatus === 'local_only' ? 'local_only' : 'dirty',
+            chapters: nextChapters,
+          };
+        })
+      );
+
+      setRawUpdateMap((prev) => {
+        const cur = prev[novelId];
+        if (!cur) return prev;
+        const maxAdded = incoming.reduce((m, c) => Math.max(m, c.chapterIndex), cur.localMaxIndex);
+        return {
+          ...prev,
+          [novelId]: {
+            ...cur,
+            localChapterCount: cur.localChapterCount + incoming.length,
+            localMaxIndex: Math.max(cur.localMaxIndex, maxAdded),
+            newCount: 0,
+          },
+        };
+      });
+
+      setRawPullFeedback({
+        kind: 'success',
+        text: queueForBatch
+          ? `Đã kéo ${incoming.length} chương mới cho "${targetNovel.title}" và đưa thẳng vào hàng đợi Dịch Hàng Loạt.`
+          : `Đã kéo thêm ${incoming.length} chương mới cho "${targetNovel.title}".`,
+      });
+
+      if (queueForBatch && newChapterIds.length > 0) {
+        setActiveNovelId(novelId);
+        setPendingBatchQueue({
+          novelId,
+          chapterIds: newChapterIds,
+          nonce: Date.now(),
+        });
+        setView('batch');
+      }
+    } catch (err) {
+      setRawPullFeedback({
+        kind: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Không thể kéo chương mới từ chapter_raw.',
+      });
+    } finally {
+      setPullingRawNovelId(null);
     }
   };
 
@@ -1467,6 +1777,7 @@ export default function App() {
 
             {/* Quick Studio Utilities in Sidebar Footer */}
             <div className="mt-auto space-y-2.5 pt-3">
+              {!sidebarCollapsed && <PWAInstallButton />}
               {isAdmin && !sidebarCollapsed && (
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
@@ -1604,6 +1915,8 @@ export default function App() {
                 </button>
               )}
 
+              <PWAInstallButton compact />
+
               <button
                 type="button"
                 onClick={() => setIsDark((d) => !d)}
@@ -1652,6 +1965,20 @@ export default function App() {
                     setIsRawSourceOpen(true);
                   }
                 : undefined
+            }
+            rawUpdateMap={rawUpdateMap}
+            checkingRawUpdates={checkingRawUpdates}
+            pullingRawNovelId={pullingRawNovelId}
+            rawPullFeedback={rawPullFeedback}
+            onDismissRawPullFeedback={() => setRawPullFeedback(null)}
+            onCheckRawUpdates={
+              isSupabaseConfigured ? () => void handleCheckRawUpdates(true) : undefined
+            }
+            onPullNewRawChapters={
+              isSupabaseConfigured ? (nId) => void handlePullNewRawChapters(nId, false) : undefined
+            }
+            onPullAndQueueRawChapters={
+              isSupabaseConfigured ? (nId) => void handlePullNewRawChapters(nId, true) : undefined
             }
             onOpenBackup={() => {
               if (!isAdmin) {
@@ -1735,9 +2062,12 @@ export default function App() {
             onAppendBulkChapters={handleAppendBulkChapters}
             onOpenChapter={(nId, cId, target) => handleSelectChapter(nId, cId, target)}
             onOpenGlossary={() => navigateToView('glossary')}
+            onAddGlossaryEntry={handleAddGlossaryEntry}
             onExportNovel={(nId) => setExportTarget({ novelId: nId })}
             onSyncNovel={(nId) => setSyncTargetNovelId(nId)}
             onKeyAttempts={handleKeyAttempts}
+            pendingBatchQueue={pendingBatchQueue}
+            onConsumePendingBatchQueue={() => setPendingBatchQueue(null)}
           />
         )}
 
@@ -2061,6 +2391,7 @@ export default function App() {
           setAdminSession(session);
         }}
       />
+      <OfflineIndicator />
     </div>
   );
 }

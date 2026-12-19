@@ -235,7 +235,8 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     (errorMsg.toLowerCase().includes('row-level security') ||
       errorMsg.toLowerCase().includes('auth.users') ||
       errorMsg.toLowerCase().includes('user_id_fkey') ||
-      errorMsg.toLowerCase().includes('schema.sql'));
+      errorMsg.toLowerCase().includes('schema.sql') ||
+      errorMsg.toLowerCase().includes('shared_schema.sql'));
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
@@ -284,7 +285,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                   <ul className="list-disc pl-4 mt-1 space-y-0.5">
                     <li>
                       Mở Supabase Dashboard → <strong>SQL Editor</strong> và chạy lại nội dung file{' '}
-                      <code className="font-mono-code">supabase/schema.sql</code> để mở chế độ đồng bộ không cần đăng nhập.
+                      <code className="font-mono-code">supabase/shared_schema.sql</code> để mở chế độ đồng bộ không cần đăng nhập.
                     </li>
                     <li>
                       Hoặc thêm Connection String vào biến môi trường{' '}
@@ -307,7 +308,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                   <li>
                     Thêm <code className="font-mono-code">VITE_SUPABASE_URL</code> và{' '}
                     <code className="font-mono-code">VITE_SUPABASE_ANON_KEY</code> (và chạy{' '}
-                    <code className="font-mono-code">supabase/schema.sql</code> trong SQL Editor).
+                    <code className="font-mono-code">supabase/shared_schema.sql</code> trong SQL Editor).
                   </li>
                   <li>
                     Hoặc thêm thẳng PostgreSQL Connection String vào biến{' '}

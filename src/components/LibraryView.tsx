@@ -15,9 +15,11 @@ import {
   LayoutGrid,
   Library,
   List,
+  Loader2,
   Lock,
   Maximize2,
   Plus,
+  RefreshCw,
   Scissors,
   Search,
   SearchCheck,
@@ -25,7 +27,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { AppView, Novel, NovelMediaItem } from '../types/xianxia';
+import type { AppView, Novel, NovelMediaItem, NovelReadingProgress } from '../types/xianxia';
+import type { RawNovelUpdateInfo } from '../services/chapterRawSource';
 import { scanLeftoverHanzi } from '../utils/hanziScanner';
 import { detectChapterNumberGaps } from '../utils/chapterImporter';
 import {
@@ -50,6 +53,14 @@ interface LibraryViewProps {
   onSelectChapter: (novelId: string, chapterId: string, targetView: 'reader' | 'auditor') => void;
   onOpenNewModal: (novelId?: string) => void;
   onOpenRawSource?: () => void;
+  rawUpdateMap?: Record<string, RawNovelUpdateInfo>;
+  checkingRawUpdates?: boolean;
+  pullingRawNovelId?: string | null;
+  rawPullFeedback?: { kind: 'success' | 'error'; text: string } | null;
+  onDismissRawPullFeedback?: () => void;
+  onCheckRawUpdates?: () => void;
+  onPullNewRawChapters?: (novelId: string) => void;
+  onPullAndQueueRawChapters?: (novelId: string) => void;
   onOpenBackup: () => void;
   onOpenCloudSync: () => void;
   onExportNovel: (novelId: string) => void;
@@ -76,6 +87,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onSelectChapter,
   onOpenNewModal,
   onOpenRawSource,
+  rawUpdateMap = {},
+  checkingRawUpdates = false,
+  pullingRawNovelId = null,
+  rawPullFeedback = null,
+  onDismissRawPullFeedback,
+  onCheckRawUpdates,
+  onPullNewRawChapters,
+  onPullAndQueueRawChapters,
   onOpenBackup,
   onOpenCloudSync,
   onExportNovel,
@@ -100,6 +119,54 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [measuredDims, setMeasuredDims] = useState<
     Record<string, { width: number; height: number }>
   >({});
+
+  const continueReadingItems = useMemo(() => {
+    let progressMap: Record<string, NovelReadingProgress> = {};
+    try {
+      const raw = localStorage.getItem('vanmaccac_reading_progress_v1');
+      if (raw) {
+        progressMap = JSON.parse(raw) as Record<string, NovelReadingProgress>;
+      }
+    } catch {
+      progressMap = {};
+    }
+
+    const entries = novels
+      .map((novel) => {
+        const prog = progressMap[novel.id];
+        const isCurrentActive = novel.id === activeNovelId;
+        if (!prog && !isCurrentActive) return null;
+        const targetChapterId =
+          prog?.lastChapterId || (isCurrentActive ? activeChapterId : novel.chapters[0]?.id);
+        const targetChapter =
+          novel.chapters.find((c) => c.id === targetChapterId) || novel.chapters[0];
+        if (!targetChapter) return null;
+        const readCount = prog?.readChapterIds?.length || 0;
+        const scrollPct = prog?.scrollByChapter?.[targetChapter.id] || 0;
+        const total = novel.chapters.length;
+        const pct =
+          total > 0 ? Math.min(100, Math.round(((readCount + scrollPct / 100) / total) * 100)) : 0;
+        const untranslatedCount = novel.chapters.filter(
+          (c) => c.rawText.trim() && !c.translatedText.trim()
+        ).length;
+        const newRawCount = rawUpdateMap[novel.id]?.newCount ?? 0;
+        return {
+          novel,
+          chapter: targetChapter,
+          readCount,
+          scrollPct: Math.round(scrollPct),
+          pct,
+          untranslatedCount,
+          newRawCount,
+          sortTime: prog?.updatedAt || (isCurrentActive ? Date.now() - 1 : 0),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort((a, b) => b.sortTime - a.sortTime)
+      .slice(0, 4);
+
+    return entries;
+  }, [novels, activeNovelId, activeChapterId, rawUpdateMap]);
   const [lightboxState, setLightboxState] = useState<{
     novelId: string;
     firstChapterId?: string;
@@ -542,6 +609,80 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         )}
       </section>
 
+      {/* Continue Reading Shelf */}
+      {continueReadingItems.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-baseline gap-2.5">
+              <h2 className="font-display text-xl sm:text-2xl font-semibold text-[var(--ink)]">
+                Tiếp Tục Đọc
+              </h2>
+              <span className="text-xs text-[var(--muted)] tabular-nums">
+                {continueReadingItems.length} truyện gần đây
+              </span>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+            {continueReadingItems.map((item) => (
+              <button
+                key={item.novel.id}
+                type="button"
+                onClick={() => onSelectChapter(item.novel.id, item.chapter.id, 'reader')}
+                className="tendly-card p-3.5 flex items-center gap-3.5 text-left hover:border-[var(--accent)]/45 transition-colors cursor-pointer group min-w-0"
+              >
+                <div className="w-12 h-16 rounded-lg overflow-hidden bg-[var(--card-2)] border border-[var(--line)] shrink-0">
+                  {item.novel.coverImage ? (
+                    <img
+                      src={item.novel.coverImage}
+                      alt={item.novel.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-[var(--muted)]">
+                      <BookOpen className="w-4 h-4" />
+                    </div>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="flex items-start justify-between gap-1.5">
+                    <h3 className="text-sm font-semibold text-[var(--ink)] truncate group-hover:text-[var(--accent-text)] transition-colors">
+                      {item.novel.title}
+                    </h3>
+                    {item.newRawCount > 0 && (
+                      <span className="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[var(--accent)] text-[var(--accent-ink)] tabular-nums">
+                        +{item.newRawCount}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-[var(--muted)] truncate">{item.chapter.title}</p>
+                  <div className="space-y-1">
+                    <div className="h-1 w-full rounded-full bg-[var(--track)] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[var(--accent)]"
+                        style={{ width: `${Math.max(4, item.pct)}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-1 text-[10.5px] text-[var(--muted)] tabular-nums">
+                      <span>
+                        Ch.{item.chapter.number}/{item.novel.chapters.length}
+                      </span>
+                      <span>
+                        {item.untranslatedCount > 0
+                          ? `${item.untranslatedCount} chưa dịch`
+                          : item.scrollPct > 0
+                          ? `${item.scrollPct}% chương`
+                          : 'Đọc tiếp →'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Tendly Forest Spotlight Banner + Quick Studio Spotlights */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         {/* Left Dominant Forest Green Spotlight (7 cols) */}
@@ -892,9 +1033,53 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   >
                     Chờ dịch
                   </button>
+                  {onCheckRawUpdates && novels.some((n) => Boolean(n.novelSlug?.trim())) && (
+                    <button
+                      type="button"
+                      disabled={checkingRawUpdates}
+                      onClick={onCheckRawUpdates}
+                      className="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-full border border-[var(--line-2)] bg-[var(--card-2)] text-[var(--accent-text)] hover:bg-[var(--accent-soft)] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {checkingRawUpdates ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      <span>Kiểm tra chương mới</span>
+                    </button>
+                  )}
                 </>
               )}
             </div>
+
+            {rawPullFeedback && (
+              <div
+                className={`px-3.5 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                  rawPullFeedback.kind === 'error'
+                    ? 'border-[var(--bad)]/35 bg-[var(--bad)]/10 text-[var(--bad)]'
+                    : 'border-[var(--good)]/35 bg-[var(--good)]/10 text-[var(--good)]'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2">
+                  {rawPullFeedback.kind === 'success' ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <Database className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>{rawPullFeedback.text}</span>
+                </span>
+                {onDismissRawPullFeedback && (
+                  <button
+                    type="button"
+                    onClick={onDismissRawPullFeedback}
+                    aria-label="Đóng thông báo"
+                    className="p-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Empty / Filtered Empty States */}
@@ -1072,9 +1257,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
                       {/* Subtle Progress Line */}
                       <div className="space-y-1">
-                        <div className="flex items-center justify-between text-[11px] text-[var(--muted)] tabular-nums">
-                          <span>Tiến độ dịch</span>
-                          <span>{pct}%</span>
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--muted)] tabular-nums">
+                          <span>
+                            Tiến độ dịch {pct}%
+                            {metrics && metrics.untranslatedCount > 0
+                              ? ` · ${metrics.untranslatedCount} chưa dịch`
+                              : ''}
+                          </span>
+                          {(rawUpdateMap[novel.id]?.newCount ?? 0) > 0 && (
+                            <span className="font-semibold text-[var(--accent-text)]">
+                              +{rawUpdateMap[novel.id].newCount} mới
+                            </span>
+                          )}
                         </div>
                         <div className="h-1.5 rounded-full bg-[var(--track)] overflow-hidden">
                           <div
@@ -1099,7 +1293,38 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         )}
 
                         {isAdmin && (
-                          <div className="flex items-center gap-1">
+                          <div className="flex flex-wrap items-center gap-1">
+                            {onPullNewRawChapters &&
+                              (rawUpdateMap[novel.id]?.newCount ?? 0) > 0 && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={pullingRawNovelId === novel.id}
+                                    onClick={() => onPullNewRawChapters(novel.id)}
+                                    title="Kéo chương mới từ bảng chapter_raw dùng chung"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-full bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                                  >
+                                    {pullingRawNovelId === novel.id ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Download className="w-3 h-3" />
+                                    )}
+                                    <span>+{rawUpdateMap[novel.id].newCount} mới</span>
+                                  </button>
+                                  {onPullAndQueueRawChapters && (
+                                    <button
+                                      type="button"
+                                      disabled={pullingRawNovelId === novel.id}
+                                      onClick={() => onPullAndQueueRawChapters(novel.id)}
+                                      title="Kéo chương mới và tự xếp vào hàng đợi Dịch Hàng Loạt ngay"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-text)] hover:opacity-90 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                                    >
+                                      <Sparkles className="w-3 h-3" />
+                                      <span>Kéo &amp; dịch</span>
+                                    </button>
+                                  )}
+                                </>
+                              )}
                             {onManageMedia && (
                               <button
                                 type="button"
@@ -1299,6 +1524,37 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
                           {isAdmin && (
                             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              {onPullNewRawChapters &&
+                                (rawUpdateMap[novel.id]?.newCount ?? 0) > 0 && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={pullingRawNovelId === novel.id}
+                                      onClick={() => onPullNewRawChapters(novel.id)}
+                                      title={`Phát hiện chương mới trên chapter_raw (tối đa ch.${rawUpdateMap[novel.id].rawMaxIndex})`}
+                                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-full bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] disabled:opacity-60 whitespace-nowrap cursor-pointer transition-colors"
+                                    >
+                                      {pullingRawNovelId === novel.id ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <Download className="w-3.5 h-3.5" />
+                                      )}
+                                      <span>Kéo +{rawUpdateMap[novel.id].newCount} chương mới</span>
+                                    </button>
+                                    {onPullAndQueueRawChapters && (
+                                      <button
+                                        type="button"
+                                        disabled={pullingRawNovelId === novel.id}
+                                        onClick={() => onPullAndQueueRawChapters(novel.id)}
+                                        title="Kéo chương mới từ chapter_raw và mở thẳng Dịch Hàng Loạt đã xếp sẵn hàng đợi"
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-text)] hover:opacity-90 disabled:opacity-60 whitespace-nowrap cursor-pointer transition-colors"
+                                      >
+                                        <Sparkles className="w-3.5 h-3.5" />
+                                        <span>Kéo &amp; dịch ngay</span>
+                                      </button>
+                                    )}
+                                  </>
+                                )}
                               {onSyncNovel && (
                                 <button
                                   type="button"
@@ -1369,11 +1625,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
                         {/* Clean Translation Progress Bar */}
                         <div className="space-y-1.5 pt-0.5">
-                          <div className="flex items-center justify-between text-xs text-[var(--muted)] tabular-nums">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted)] tabular-nums">
                             <span>
                               Việt hóa: {translatedCount}/{novel.chapters.length} chương
+                              {metrics && metrics.untranslatedCount > 0
+                                ? ` · ${metrics.untranslatedCount} chưa dịch`
+                                : ''}
                             </span>
-                            <span className="font-semibold text-[var(--ink-2)]">{pct}%</span>
+                            <span className="flex items-center gap-2">
+                              {(rawUpdateMap[novel.id]?.newCount ?? 0) > 0 && (
+                                <span className="font-semibold text-[var(--accent-text)]">
+                                  +{rawUpdateMap[novel.id].newCount} chương mới trên kho
+                                </span>
+                              )}
+                              <span className="font-semibold text-[var(--ink-2)]">{pct}%</span>
+                            </span>
                           </div>
                           <div className="h-1.5 rounded-full bg-[var(--track)] overflow-hidden">
                             <div

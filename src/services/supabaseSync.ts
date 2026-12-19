@@ -122,10 +122,10 @@ function isMissingSchemaError(err: { code?: string; message?: string } | null | 
 function formatSupabaseSyncError(rawMessage: string): string {
   const lower = rawMessage.toLowerCase();
   if (lower.includes('row-level security')) {
-    return `${rawMessage} — Database chưa mở quyền ghi không đăng nhập. Hãy chạy lại file supabase/schema.sql mới nhất trong SQL Editor hoặc thêm biến DATABASE_URL (Connection String) trên máy chủ.`;
+    return `${rawMessage} — Database chưa mở quyền ghi không đăng nhập. Hãy chạy lại file supabase/shared_schema.sql mới nhất trong SQL Editor hoặc thêm biến DATABASE_URL (Connection String) trên máy chủ.`;
   }
   if (lower.includes('user_id_fkey') || lower.includes('auth.users')) {
-    return `${rawMessage} — Bảng trên Supabase vẫn còn ràng buộc auth.users. Hãy chạy lại file supabase/schema.sql mới nhất (hoặc cấu hình DATABASE_URL) để bỏ yêu cầu đăng nhập.`;
+    return `${rawMessage} — Bảng trên Supabase vẫn còn ràng buộc auth.users. Hãy chạy lại file supabase/shared_schema.sql mới nhất (hoặc cấu hình DATABASE_URL) để bỏ yêu cầu đăng nhập.`;
   }
   return rawMessage;
 }
