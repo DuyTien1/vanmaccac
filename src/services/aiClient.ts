@@ -375,6 +375,72 @@ export async function exportDbKeysToLocalCache(): Promise<LocalKeyCacheState> {
   return cache;
 }
 
+export interface ApiKeyTestResult {
+  provider: 'gemini' | 'xingchi';
+  id: string;
+  masked: string;
+  status: 'ok' | 'quota_exhausted' | 'invalid' | 'unavailable_503' | 'timeout' | 'error';
+  latencyMs: number;
+  message: string;
+}
+
+export async function testAllApiKeys(options?: {
+  geminiModel?: string;
+  xingchiBaseUrl?: string;
+  xingchiModel?: string;
+  useLocalCache?: boolean;
+}): Promise<{ testedAt: number; source: 'local_cache' | 'db'; results: ApiKeyTestResult[] }> {
+  const localCache = options?.useLocalCache !== false ? getLocalKeyCache() : null;
+  const hasLocal =
+    Boolean(localCache) &&
+    ((localCache?.geminiKeys.length || 0) > 0 || (localCache?.xingchiKeys.length || 0) > 0);
+
+  const res = await fetch('/api/ai/keys', {
+    method: 'POST',
+    headers: buildAdminJsonHeaders(),
+    body: JSON.stringify({
+      action: 'test_keys',
+      geminiModel: options?.geminiModel,
+      xingchiBaseUrl: options?.xingchiBaseUrl,
+      xingchiModel: options?.xingchiModel,
+      ...(hasLocal && localCache
+        ? {
+            geminiKeys: localCache.geminiKeys.map((k) => ({
+              id: k.id,
+              key: k.key,
+              masked: k.masked,
+            })),
+            xingchiKeys: localCache.xingchiKeys.map((k) => ({
+              id: k.id,
+              key: k.key,
+              masked: k.masked,
+            })),
+          }
+        : {}),
+    }),
+  });
+
+  const data = await safeReadJson<{
+    testedAt?: number;
+    source?: 'local_cache' | 'db';
+    results?: ApiKeyTestResult[];
+    error?: string;
+  }>(res, 'Không thể kiểm tra sống/chết API Key');
+
+  if (!res.ok) {
+    if (res.status === 401) {
+      adminUnauthorizedHandler?.();
+    }
+    throw new Error(data.error || `Không thể kiểm tra API Key (HTTP ${res.status}).`);
+  }
+
+  return {
+    testedAt: typeof data.testedAt === 'number' ? data.testedAt : Date.now(),
+    source: data.source === 'local_cache' ? 'local_cache' : 'db',
+    results: Array.isArray(data.results) ? data.results : [],
+  };
+}
+
 export async function saveDbAiSettings(config: AIConfig): Promise<void> {
   const res = await fetch('/api/ai/keys', {
     method: 'POST',
@@ -731,6 +797,90 @@ CHỈ trả về mảng JSON hợp lệ (không kèm markdown backticks hay văn
   }Danh sách cần gợi ý từ điển:\n${listText}`;
 
   return { systemInstruction, prompt };
+}
+
+export interface RawExtractedTerm {
+  hanzi: string;
+  vietnamese: string;
+  category: GlossaryEntry['category'];
+  note?: string;
+}
+
+export function buildRawTermExtractionPrompt(
+  rawExcerpt: string,
+  existingGlossary: GlossaryEntry[],
+  novelTitle?: string
+): { systemInstruction: string; prompt: string } {
+  const existingHanziList = existingGlossary
+    .map((g) => g.hanzi.trim())
+    .filter(Boolean)
+    .slice(0, 120)
+    .join(', ');
+
+  const systemInstruction = `Bạn là chuyên gia biên tập và dịch giả tiểu thuyết Tiên Hiệp / Huyền Huyễn Trung - Việt.
+Nhiệm vụ: Đọc đoạn văn bản tiếng Trung gốc (Raw) bên dưới và rút trích các TÊN RIÊNG & THUẬT NGỮ quan trọng cần cố định trước khi dịch hàng loạt (nhân vật, cảnh giới tu luyện, tông môn/thế lực, công pháp/chiêu thức, địa danh/pháp bảo nổi bật).
+
+Quy tắc bắt buộc:
+- Chỉ lấy các từ xuất hiện rõ ràng trong đoạn Raw bên dưới.
+- Bỏ qua các từ đã có trong danh sách từ điển hiện tại (nếu có).
+- Tối đa 25 mục quan trọng nhất.
+- "hanzi": giữ đúng chữ Hán gốc.
+- "vietnamese": chuyển âm Hán-Việt chuẩn xác, viết hoa đúng quy tắc tên riêng.
+- "category": chọn đúng 1 trong 5 giá trị: "Nhân Vật", "Cảnh Giới", "Tông Môn", "Công Pháp", "Khác".
+- "note": ghi chú ngắn 3-6 từ (ví dụ "đệ tử ngoại môn", "tầng 3").
+
+CHỈ trả về mảng JSON hợp lệ (không kèm markdown backticks hay văn bản thừa):
+[{"hanzi": "...", "vietnamese": "...", "category": "Nhân Vật", "note": "..."}]`;
+
+  const prompt = `${novelTitle ? `Tác phẩm: "${novelTitle}"\n` : ''}${
+    existingHanziList ? `Đã có sẵn trong từ điển (bỏ qua): ${existingHanziList}\n` : ''
+  }\nVăn bản Raw cần rút trích:\n${rawExcerpt.slice(0, 9000)}`;
+
+  return { systemInstruction, prompt };
+}
+
+export function parseRawTermExtractionResponse(text: string): RawExtractedTerm[] {
+  const cleaned = text
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const start = cleaned.indexOf('[');
+  const end = cleaned.lastIndexOf(']');
+  if (start < 0 || end <= start) {
+    throw new Error('AI không trả về danh sách JSON hợp lệ. Hãy thử lại.');
+  }
+  const parsed = JSON.parse(cleaned.slice(start, end + 1)) as unknown;
+  if (!Array.isArray(parsed)) {
+    throw new Error('Định dạng JSON trả về không phải danh sách.');
+  }
+  const validCategories = new Set<GlossaryEntry['category']>([
+    'Nhân Vật',
+    'Cảnh Giới',
+    'Tông Môn',
+    'Công Pháp',
+    'Khác',
+  ]);
+  const seen = new Set<string>();
+  const out: RawExtractedTerm[] = [];
+  for (const row of parsed) {
+    if (!row || typeof row !== 'object') continue;
+    const obj = row as Record<string, unknown>;
+    const hanzi = typeof obj.hanzi === 'string' ? obj.hanzi.trim() : '';
+    const vietnamese = typeof obj.vietnamese === 'string' ? obj.vietnamese.trim() : '';
+    if (!hanzi || !vietnamese || seen.has(hanzi)) continue;
+    seen.add(hanzi);
+    const rawCat = typeof obj.category === 'string' ? obj.category.trim() : 'Khác';
+    const category: GlossaryEntry['category'] = validCategories.has(
+      rawCat as GlossaryEntry['category']
+    )
+      ? (rawCat as GlossaryEntry['category'])
+      : 'Khác';
+    const note = typeof obj.note === 'string' ? obj.note.trim().slice(0, 60) : undefined;
+    out.push({ hanzi, vietnamese, category, note });
+    if (out.length >= 30) break;
+  }
+  return out;
 }
 
 function prepareVaultDispatch(

@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
+  Ban,
   CheckCircle2,
   Database,
   Download,
@@ -14,10 +16,13 @@ import {
   ShieldCheck,
   Trash2,
   Upload,
+  X,
+  Zap,
 } from 'lucide-react';
 import type { AIConfig, AIModelSlot, AIProviderType, GeminiKeyItem } from '../types/xianxia';
 import { maskKeyString, parseBulkApiKeys, parseCodexToml } from '../utils/hanziScanner';
 import {
+  type ApiKeyTestResult,
   clearLocalKeyCache,
   type DbKeyVaultState,
   DEFAULT_XINGCHI_MODELS,
@@ -31,6 +36,8 @@ import {
   resetAllDbKeys,
   runAICompletion,
   runSlotCompletion,
+  saveLocalKeyCache,
+  testAllApiKeys,
   updateDbKeyStatus,
 } from '../services/aiClient';
 
@@ -74,6 +81,13 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
   const [vaultBusy, setVaultBusy] = useState(false);
   const [migratingLegacy, setMigratingLegacy] = useState(false);
   const [pullingLocalCache, setPullingLocalCache] = useState(false);
+  const [testingAllKeys, setTestingAllKeys] = useState(false);
+  const [applyingTestAction, setApplyingTestAction] = useState<'flag' | 'fastest' | null>(null);
+  const [keyTestReport, setKeyTestReport] = useState<{
+    testedAt: number;
+    source: 'local_cache' | 'db';
+    results: ApiKeyTestResult[];
+  } | null>(null);
   const [localCache, setLocalCache] = useState<LocalKeyCacheState | null>(() => getLocalKeyCache());
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -103,6 +117,171 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
     clearLocalKeyCache();
     setLocalCache(null);
     setStatusMsg('Đã xóa bản lưu API Key trên localStorage. Hệ thống quay lại lấy key trực tiếp từ Database.');
+  };
+
+  const handleTestAllKeys = async () => {
+    setTestingAllKeys(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const report = await testAllApiKeys({
+        geminiModel: aiConfig.geminiModel || 'gemini-3.5-flash-lite',
+        xingchiBaseUrl: aiConfig.xingchi.baseUrl,
+        xingchiModel: aiConfig.xingchi.model,
+        useLocalCache: true,
+      });
+      setKeyTestReport(report);
+      if (report.results.length === 0) {
+        setStatusMsg('Chưa tìm thấy API Key nào trong kho hoặc localStorage để kiểm tra.');
+      } else {
+        const alive = report.results.filter((r) => r.status === 'ok').length;
+        const dead = report.results.length - alive;
+        setStatusMsg(
+          `Đã kiểm tra xong ${report.results.length} key (${
+            report.source === 'local_cache' ? 'từ localStorage' : 'từ Database'
+          }): ${alive} sống · ${dead} lỗi/hết quota.`
+        );
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Không thể kiểm tra sống/chết API Key.');
+    } finally {
+      setTestingAllKeys(false);
+    }
+  };
+
+  const handleFlagDeadKeysFromReport = async () => {
+    if (!keyTestReport) return;
+    const deadItems = keyTestReport.results.filter(
+      (r) => r.status === 'invalid' || r.status === 'quota_exhausted'
+    );
+    if (deadItems.length === 0) {
+      setStatusMsg('Không có key nào ở trạng thái sai key hoặc hết quota 429 để đánh dấu.');
+      return;
+    }
+
+    setApplyingTestAction('flag');
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      let updatedDbCount = 0;
+      const deadStatusByKeyId = new Map<string, GeminiKeyItem['status']>();
+
+      for (const item of deadItems) {
+        const nextStatus: GeminiKeyItem['status'] =
+          item.status === 'invalid' ? 'invalid' : 'quota_exhausted';
+        deadStatusByKeyId.set(`${item.provider}:${item.id}`, nextStatus);
+
+        const knownKeys =
+          item.provider === 'gemini' ? aiConfig.geminiKeys : aiConfig.xingchi.apiKeys || [];
+        const matched = knownKeys.find((k) => k.id === item.id || k.masked === item.masked);
+        if (isDbVaultReady && matched?.source === 'db') {
+          const refreshed = await updateDbKeyStatus(item.provider, matched.id, nextStatus);
+          replaceProviderKeys(item.provider, refreshed, true);
+          updatedDbCount++;
+        }
+      }
+
+      const currentCache = getLocalKeyCache();
+      if (currentCache) {
+        const nextCache: LocalKeyCacheState = {
+          ...currentCache,
+          syncedAt: Date.now(),
+          geminiKeys: currentCache.geminiKeys.map((k) => ({
+            ...k,
+            status: deadStatusByKeyId.get(`gemini:${k.id}`) || k.status,
+          })),
+          xingchiKeys: currentCache.xingchiKeys.map((k) => ({
+            ...k,
+            status: deadStatusByKeyId.get(`xingchi:${k.id}`) || k.status,
+          })),
+        };
+        saveLocalKeyCache(nextCache);
+        setLocalCache(nextCache);
+      }
+
+      setStatusMsg(
+        `Đã đánh dấu ${deadItems.length} key lỗi/hết quota${
+          updatedDbCount > 0 ? ` (đồng bộ ${updatedDbCount} key trên Database)` : ' trên bộ nhớ nhanh localStorage'
+        }.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Không thể đánh dấu các key lỗi.');
+    } finally {
+      setApplyingTestAction(null);
+    }
+  };
+
+  const handlePromoteFastestKeysFromReport = async () => {
+    if (!keyTestReport) return;
+    const providers: Array<'gemini' | 'xingchi'> = ['gemini', 'xingchi'];
+    const winners: Array<{ provider: 'gemini' | 'xingchi'; item: ApiKeyTestResult }> = [];
+
+    for (const provider of providers) {
+      const alive = keyTestReport.results
+        .filter((r) => r.provider === provider && r.status === 'ok')
+        .sort((a, b) => a.latencyMs - b.latencyMs);
+      if (alive.length > 0) {
+        winners.push({ provider, item: alive[0] });
+      }
+    }
+
+    if (winners.length === 0) {
+      setStatusMsg('Không có key nào đang sống để đẩy lên ưu tiên.');
+      return;
+    }
+
+    setApplyingTestAction('fastest');
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const notes: string[] = [];
+      let nextCache = getLocalKeyCache();
+
+      for (const { provider, item } of winners) {
+        const knownKeys =
+          provider === 'gemini' ? aiConfig.geminiKeys : aiConfig.xingchi.apiKeys || [];
+        const matched = knownKeys.find((k) => k.id === item.id || k.masked === item.masked);
+        if (isDbVaultReady && matched?.source === 'db') {
+          const refreshed = await updateDbKeyStatus(provider, matched.id, 'active');
+          replaceProviderKeys(provider, refreshed, true);
+        }
+
+        if (nextCache) {
+          const listKey = provider === 'gemini' ? 'geminiKeys' : 'xingchiKeys';
+          const list = nextCache[listKey];
+          const winnerIdx = list.findIndex((k) => k.id === item.id || k.masked === item.masked);
+          if (winnerIdx >= 0) {
+            const promoted = list.map((k, idx) => ({
+              ...k,
+              status:
+                idx === winnerIdx
+                  ? ('active' as const)
+                  : k.status === 'active'
+                  ? ('ready' as const)
+                  : k.status,
+            }));
+            const [first] = promoted.splice(winnerIdx, 1);
+            nextCache = {
+              ...nextCache,
+              syncedAt: Date.now(),
+              [listKey]: [first, ...promoted],
+            };
+          }
+        }
+        notes.push(`${provider.toUpperCase()}: ${item.masked} (${item.latencyMs}ms)`);
+      }
+
+      if (nextCache) {
+        saveLocalKeyCache(nextCache);
+        setLocalCache(nextCache);
+      }
+
+      setStatusMsg(`Đã ưu tiên key phản hồi nhanh nhất — ${notes.join(' · ')}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Không thể đẩy key nhanh nhất lên ưu tiên.');
+    } finally {
+      setApplyingTestAction(null);
+    }
   };
   const [healthInfo, setHealthInfo] = useState<{
     hasServerGeminiKey: boolean;
@@ -920,6 +1099,26 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {(isDbVaultReady ||
+              Boolean(
+                localCache &&
+                  (localCache.geminiKeys.length > 0 || localCache.xingchiKeys.length > 0)
+              )) && (
+              <button
+                type="button"
+                onClick={() => void handleTestAllKeys()}
+                disabled={testingAllKeys}
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 text-xs font-semibold rounded-full border border-[var(--accent)]/45 bg-[var(--card)] text-[var(--accent-text)] hover:bg-[var(--accent-soft)] disabled:opacity-60 cursor-pointer shrink-0 transition-colors"
+                title="Ping kiểm tra sống/chết và độ trễ của toàn bộ API key Gemini & XingchiAPI"
+              >
+                {testingAllKeys ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Activity className="w-3.5 h-3.5" />
+                )}
+                <span>{testingAllKeys ? 'Đang kiểm tra...' : 'Kiểm tra tất cả key'}</span>
+              </button>
+            )}
             {isDbVaultReady && (
               <button
                 type="button"
@@ -952,6 +1151,119 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
             )}
           </div>
         </div>
+
+        {keyTestReport && keyTestReport.results.length > 0 && (
+          <div className="p-3.5 rounded-xl border border-[var(--line)] bg-[var(--card-2)] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="font-semibold text-[var(--ink)] flex flex-wrap items-center gap-2">
+                <span>
+                  Kết quả kiểm tra {keyTestReport.results.length} API Key (
+                  {keyTestReport.source === 'local_cache' ? 'localStorage' : 'Database'})
+                </span>
+                <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-[#2C5E4F]/15 text-[#2C5E4F] dark:text-[#6EE7B7]">
+                  {keyTestReport.results.filter((r) => r.status === 'ok').length} sống
+                </span>
+                {keyTestReport.results.some((r) => r.status !== 'ok') && (
+                  <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-[#9A3412]/15 text-[#9A3412] dark:text-[#FCA5A5]">
+                    {keyTestReport.results.filter((r) => r.status !== 'ok').length} lỗi / hết quota
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--muted)]">
+                {keyTestReport.results.some((r) => r.status === 'ok') && (
+                  <button
+                    type="button"
+                    disabled={applyingTestAction !== null}
+                    onClick={() => void handlePromoteFastestKeysFromReport()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-[var(--accent)]/40 bg-[var(--card)] text-[var(--accent-text)] font-medium hover:bg-[var(--accent-soft)] disabled:opacity-50 cursor-pointer"
+                  >
+                    {applyingTestAction === 'fastest' ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Zap className="w-3 h-3" />
+                    )}
+                    <span>Ưu tiên key nhanh nhất</span>
+                  </button>
+                )}
+                {keyTestReport.results.some(
+                  (r) => r.status === 'invalid' || r.status === 'quota_exhausted'
+                ) && (
+                  <button
+                    type="button"
+                    disabled={applyingTestAction !== null}
+                    onClick={() => void handleFlagDeadKeysFromReport()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-[#9A3412]/35 bg-[var(--card)] text-[#9A3412] dark:text-[#FCA5A5] font-medium hover:bg-[#9A3412]/10 disabled:opacity-50 cursor-pointer"
+                  >
+                    {applyingTestAction === 'flag' ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Ban className="w-3 h-3" />
+                    )}
+                    <span>Đánh dấu key lỗi</span>
+                  </button>
+                )}
+                <span>Lúc {new Date(keyTestReport.testedAt).toLocaleTimeString('vi-VN')}</span>
+                <button
+                  type="button"
+                  onClick={() => setKeyTestReport(null)}
+                  className="p-1 rounded-md hover:bg-[var(--card-3)] cursor-pointer"
+                  aria-label="Đóng kết quả kiểm tra"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-0.5">
+              {keyTestReport.results.map((item) => {
+                const badgeClass =
+                  item.status === 'ok'
+                    ? 'bg-[#2C5E4F]/15 text-[#2C5E4F] dark:text-[#6EE7B7]'
+                    : item.status === 'quota_exhausted' || item.status === 'unavailable_503'
+                    ? 'bg-[#B45309]/15 text-[#92400E] dark:text-[#FCD34D]'
+                    : 'bg-[#9A3412]/15 text-[#9A3412] dark:text-[#FCA5A5]';
+                const statusLabel =
+                  item.status === 'ok'
+                    ? 'Sống'
+                    : item.status === 'quota_exhausted'
+                    ? '429 Hết quota'
+                    : item.status === 'invalid'
+                    ? 'Sai key'
+                    : item.status === 'unavailable_503'
+                    ? '503 Quá tải'
+                    : item.status === 'timeout'
+                    ? 'Timeout'
+                    : 'Lỗi';
+                return (
+                  <div
+                    key={`${item.provider}-${item.id}`}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[var(--line)] bg-[var(--card)] text-[11px]"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-semibold uppercase text-[10px] text-[var(--muted)]">
+                          {item.provider}
+                        </span>
+                        <span className="font-mono-code font-medium text-[var(--ink)] truncate">
+                          {item.masked}
+                        </span>
+                      </div>
+                      <div className="text-[var(--muted)] truncate mt-0.5">{item.message}</div>
+                    </div>
+                    <div className="flex flex-col items-end gap-0.5 shrink-0">
+                      <span className={`px-2 py-0.5 rounded-full font-semibold ${badgeClass}`}>
+                        {statusLabel}
+                      </span>
+                      <span className="font-mono-code tabular-nums text-[10px] text-[var(--muted)]">
+                        {item.latencyMs} ms
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {localCache && (localCache.geminiKeys.length > 0 || localCache.xingchiKeys.length > 0) && (
           <div className="p-3.5 rounded-xl border border-[var(--accent)]/35 bg-[var(--accent-soft)]/60 flex flex-wrap items-center justify-between gap-3">

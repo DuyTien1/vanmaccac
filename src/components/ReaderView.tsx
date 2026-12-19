@@ -99,7 +99,15 @@ interface ReaderViewProps {
   onExportNovel: (novelId: string, chapterId: string) => void;
   aiConfig: AIConfig;
   glossary: GlossaryEntry[];
+  onAddGlossaryEntry?: (
+    hanzi: string,
+    vietnamese: string,
+    category: GlossaryEntry['category'],
+    novelId?: string
+  ) => void;
   onKeyAttempts: (attempts: KeyAttemptLog[]) => void;
+  onSyncProgress?: (novelId: string, progress: NovelReadingProgress) => void;
+  externalProgressRevision?: number;
 }
 
 function loadSettings(): ReaderSettings {
@@ -137,7 +145,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onExportNovel,
   aiConfig,
   glossary,
+  onAddGlossaryEntry,
   onKeyAttempts,
+  onSyncProgress,
+  externalProgressRevision = 0,
 }) => {
   const novel = novels.find((n) => n.id === activeNovelId) || novels[0];
   const chapterIndex = novel ? novel.chapters.findIndex((c) => c.id === activeChapterId) : -1;
@@ -149,6 +160,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [progressMap, setProgressMap] = useState<Record<string, NovelReadingProgress>>(
     loadAllProgress
   );
+  const lastEmittedProgressTsRef = useRef<Record<string, number>>((() => {
+    const initial = loadAllProgress();
+    const stamps: Record<string, number> = {};
+    for (const [id, prog] of Object.entries(initial)) {
+      stamps[id] = Number(prog?.updatedAt) || 0;
+    }
+    return stamps;
+  })());
 
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isChaptersOpen, setIsChaptersOpen] = useState(false);
@@ -232,6 +251,61 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     if (selection && selection.toString().trim().length > 0) return;
     setMobileChromeHidden((prev) => !prev);
   };
+
+  const [lookupTerm, setLookupTerm] = useState<string>('');
+  const [lookupParaIdx, setLookupParaIdx] = useState<number>(0);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [quickAddHanzi, setQuickAddHanzi] = useState('');
+  const [quickAddVi, setQuickAddVi] = useState('');
+  const [quickAddCategory, setQuickAddCategory] = useState<GlossaryEntry['category']>('Nhân Vật');
+  const [quickNoteOpen, setQuickNoteOpen] = useState(false);
+  const [quickNoteText, setQuickNoteText] = useState('');
+  const [quickNoteCategory, setQuickNoteCategory] = useState<BookmarkCategory>('Tình tiết đắt giá');
+  const [quickNoteSaved, setQuickNoteSaved] = useState(false);
+  const [lookupCopied, setLookupCopied] = useState(false);
+
+  useEffect(() => {
+    let timer: number | undefined;
+    const handleSelectionChange = () => {
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const sel = window.getSelection?.();
+        if (!sel || sel.isCollapsed) return;
+        const text = sel.toString().replace(/\s+/g, ' ').trim();
+        if (!text || text.length < 1 || text.length > 240) return;
+        const anchorNode = sel.anchorNode;
+        if (!articleRef.current || !anchorNode || !articleRef.current.contains(anchorNode)) {
+          return;
+        }
+        const anchorEl =
+          anchorNode.nodeType === Node.ELEMENT_NODE
+            ? (anchorNode as Element)
+            : anchorNode.parentElement;
+        const paraHost = anchorEl?.closest?.('[data-para-idx]');
+        const parsedIdx = paraHost ? Number(paraHost.getAttribute('data-para-idx')) : 0;
+        setLookupParaIdx(Number.isFinite(parsedIdx) && parsedIdx >= 0 ? parsedIdx : 0);
+        setLookupTerm(text);
+        setQuickAddOpen(false);
+        setQuickNoteOpen(false);
+        setQuickNoteSaved(false);
+        setQuickNoteText('');
+        setLookupCopied(false);
+        if (/[\u4e00-\u9fff]/.test(text)) {
+          setQuickAddHanzi(text.slice(0, 48));
+          setQuickAddVi('');
+        } else {
+          setQuickAddHanzi('');
+          setQuickAddVi(text.slice(0, 48));
+        }
+      }, 220);
+    };
+    document.addEventListener('selectionchange', handleSelectionChange);
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      document.removeEventListener('selectionchange', handleSelectionChange);
+    };
+  }, []);
+
   const [showTypographyBar, setShowTypographyBar] = useState(false);
   const [showTtsBar, setShowTtsBar] = useState(false);
   const [showAutoScrollBar, setShowAutoScrollBar] = useState(false);
@@ -341,14 +415,36 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   }, [settings]);
 
-  // Persist reading progress
+  // Reload merged cloud reading progress when App finishes pulling from Supabase
+  useEffect(() => {
+    if (!externalProgressRevision) return;
+    const fresh = loadAllProgress();
+    for (const [id, prog] of Object.entries(fresh)) {
+      const ts = Number(prog?.updatedAt) || 0;
+      if (ts > (lastEmittedProgressTsRef.current[id] || 0)) {
+        lastEmittedProgressTsRef.current[id] = ts;
+      }
+    }
+    setProgressMap(fresh);
+  }, [externalProgressRevision]);
+
+  // Persist reading progress locally and emit updates for Supabase cloud sync
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_READING_PROGRESS_KEY, JSON.stringify(progressMap));
     } catch {
       // ignore
     }
-  }, [progressMap]);
+    if (!onSyncProgress) return;
+    const activeId = novel?.id;
+    if (!activeId) return;
+    const current = progressMap[activeId];
+    if (!current) return;
+    const currTs = Number(current.updatedAt) || 0;
+    if (currTs <= (lastEmittedProgressTsRef.current[activeId] || 0)) return;
+    lastEmittedProgressTsRef.current[activeId] = currTs;
+    onSyncProgress(activeId, current);
+  }, [progressMap, novel?.id, onSyncProgress]);
 
   // Sync per-novel translation profile when switching novel or opening translate bar
   useEffect(() => {
@@ -362,6 +458,27 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     () => getEffectiveGlossaryForNovel(glossary, novel?.id),
     [glossary, novel?.id]
   );
+
+  const lookupMatches = useMemo(() => {
+    const q = lookupTerm.trim().toLowerCase();
+    if (!q) return [];
+    const exact: GlossaryEntry[] = [];
+    const partial: GlossaryEntry[] = [];
+    for (const entry of scopedGlossary) {
+      const h = entry.hanzi.toLowerCase();
+      const v = entry.vietnamese.toLowerCase();
+      if (h === q || v === q) {
+        exact.push(entry);
+      } else if (
+        (q.length >= 2 && (h.includes(q) || v.includes(q))) ||
+        (h.length >= 2 && q.includes(h)) ||
+        (v.length >= 3 && q.includes(v))
+      ) {
+        partial.push(entry);
+      }
+    }
+    return [...exact, ...partial].slice(0, 5);
+  }, [lookupTerm, scopedGlossary]);
 
   const activeReferenceSample = useMemo(
     () => resolveReferenceStyleSample(novels, novelProfile),
@@ -3616,6 +3733,292 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Inline Glossary Lookup Card on Text Selection */}
+      {lookupTerm && !showAutoScrollBar && (
+        <div
+          role="region"
+          aria-label="Tra cứu nhanh từ điển"
+          style={{
+            backgroundColor: theme.surfaceBg,
+            borderColor: theme.border,
+            color: theme.text,
+          }}
+          className={`fixed bottom-[76px] md:bottom-5 left-1/2 -translate-x-1/2 w-[min(94vw,520px)] rounded-xl border shadow-xl p-3.5 space-y-2.5 font-sans-ui text-xs ${
+            settings.zenMode ? 'z-[56]' : 'z-40'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div style={{ color: theme.muted }} className="text-[10.5px] uppercase tracking-wider font-semibold">
+                Tra nhanh từ điển
+              </div>
+              <div style={{ color: theme.heading }} className="text-sm font-semibold truncate">
+                “{lookupTerm}”
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setQuickNoteOpen((v) => !v);
+                  setQuickAddOpen(false);
+                  setQuickNoteSaved(false);
+                }}
+                style={{
+                  borderColor: quickNoteSaved || quickNoteOpen ? theme.accent : theme.border,
+                  color: quickNoteSaved || quickNoteOpen ? theme.accent : theme.heading,
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border hover:opacity-80 cursor-pointer text-[11px]"
+                title="Đánh dấu & ghi chú đoạn đã bôi đen"
+              >
+                <Bookmark className="w-3 h-3" />
+                <span>{quickNoteSaved ? 'Đã lưu' : 'Ghi chú'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    void navigator.clipboard?.writeText(lookupTerm);
+                    setLookupCopied(true);
+                    window.setTimeout(() => setLookupCopied(false), 1500);
+                  } catch {
+                    // ignore
+                  }
+                }}
+                style={{ borderColor: theme.border, color: lookupCopied ? theme.accent : theme.muted }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border hover:opacity-80 cursor-pointer text-[11px]"
+                title="Sao chép từ đã chọn"
+              >
+                {lookupCopied && <Check className="w-3 h-3" />}
+                <span>{lookupCopied ? 'Đã chép' : 'Chép'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsSearchOpen(true)}
+                style={{ borderColor: theme.border, color: theme.heading }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border hover:opacity-80 cursor-pointer text-[11px]"
+                title="Tìm xuyên suốt truyện"
+              >
+                <Search className="w-3 h-3" />
+                <span>Tìm</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLookupTerm('');
+                  setQuickAddOpen(false);
+                  setQuickNoteOpen(false);
+                }}
+                aria-label="Đóng tra cứu"
+                className="p-1 rounded-md opacity-70 hover:opacity-100 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {quickNoteOpen && novel && chapter && (
+            <div
+              style={{ borderColor: theme.border }}
+              className="rounded-lg border p-2.5 space-y-2 bg-black/[0.02] dark:bg-white/[0.03]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span style={{ color: theme.heading }} className="font-semibold text-[11px]">
+                  Đánh dấu &amp; ghi chú đoạn trích
+                </span>
+                <select
+                  aria-label="Phân loại ghi chú"
+                  value={quickNoteCategory}
+                  onChange={(e) => setQuickNoteCategory(e.target.value as BookmarkCategory)}
+                  style={{
+                    borderColor: theme.border,
+                    backgroundColor: theme.surfaceBg,
+                    color: theme.text,
+                  }}
+                  className="px-2 py-0.5 rounded border text-[11px]"
+                >
+                  {BOOKMARK_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <textarea
+                rows={2}
+                value={quickNoteText}
+                onChange={(e) => setQuickNoteText(e.target.value)}
+                placeholder="Ghi chú ngắn (có thể để trống nếu chỉ lưu trích dẫn)..."
+                style={{
+                  borderColor: theme.border,
+                  backgroundColor: theme.surfaceBg,
+                  color: theme.text,
+                }}
+                className="w-full px-2 py-1.5 rounded border text-[11.5px] resize-none"
+              />
+              <div className="flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setQuickNoteOpen(false)}
+                  style={{ color: theme.muted }}
+                  className="px-2 py-1 rounded text-[11px] hover:opacity-80 cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const now = Date.now();
+                    const bookmark: ReadingBookmark = {
+                      id: `bm-${now}-${lookupParaIdx}`,
+                      chapterId: chapter.id,
+                      paragraphIndex: lookupParaIdx,
+                      excerpt: lookupTerm.slice(0, 500),
+                      note: quickNoteText.trim(),
+                      category: quickNoteCategory,
+                      createdAt: now,
+                      updatedAt: now,
+                    };
+                    setProgressMap((prev) => {
+                      const cur = prev[novel.id] || {
+                        novelId: novel.id,
+                        lastChapterId: chapter.id,
+                        scrollByChapter: {},
+                        readChapterIds: [chapter.id],
+                        bookmarks: [],
+                        updatedAt: now,
+                      };
+                      return {
+                        ...prev,
+                        [novel.id]: {
+                          ...cur,
+                          bookmarks: [bookmark, ...cur.bookmarks],
+                          updatedAt: now,
+                        },
+                      };
+                    });
+                    setQuickNoteOpen(false);
+                    setQuickNoteSaved(true);
+                    setQuickNoteText('');
+                    setStatusMsg('Đã lưu trích dẫn & ghi chú vào mục Đánh dấu.');
+                  }}
+                  style={{ backgroundColor: theme.accent, color: '#FBF9F5' }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold hover:opacity-90 cursor-pointer"
+                >
+                  <Check className="w-3 h-3" />
+                  <span>Lưu đánh dấu</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {lookupMatches.length > 0 ? (
+            <div className="space-y-1.5 max-h-40 overflow-y-auto pr-0.5">
+              {lookupMatches.map((entry) => (
+                <div
+                  key={entry.id}
+                  style={{ borderColor: theme.border }}
+                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border bg-black/[0.02] dark:bg-white/[0.03]"
+                >
+                  <div className="min-w-0">
+                    <span style={{ color: theme.heading }} className="font-semibold">
+                      {entry.vietnamese}
+                    </span>
+                    <span style={{ color: theme.muted }} className="mx-1.5">
+                      ↔
+                    </span>
+                    <span style={{ color: theme.accent }} className="font-medium">
+                      {entry.hanzi}
+                    </span>
+                  </div>
+                  <span
+                    style={{ borderColor: theme.border, color: theme.muted }}
+                    className="shrink-0 text-[10px] px-1.5 py-0.5 rounded border"
+                  >
+                    {entry.category}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div style={{ color: theme.muted }} className="text-[11.5px]">
+              Chưa có mục khớp trong từ điển của truyện này.
+            </div>
+          )}
+
+          {isAdmin && onAddGlossaryEntry && (
+            <div style={{ borderColor: theme.border }} className="pt-2 border-t">
+              {!quickAddOpen ? (
+                <button
+                  type="button"
+                  onClick={() => setQuickAddOpen(true)}
+                  style={{ color: theme.accent }}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold hover:underline cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Thêm nhanh thuật ngữ này vào từ điển</span>
+                </button>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center">
+                  <input
+                    type="text"
+                    value={quickAddHanzi}
+                    onChange={(e) => setQuickAddHanzi(e.target.value)}
+                    placeholder="Hán tự"
+                    style={{ borderColor: theme.border, color: theme.heading }}
+                    className="sm:col-span-3 h-8 px-2 rounded-md border bg-transparent text-[11px] focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={quickAddVi}
+                    onChange={(e) => setQuickAddVi(e.target.value)}
+                    placeholder="Nghĩa / Tên Việt"
+                    style={{ borderColor: theme.border, color: theme.heading }}
+                    className="sm:col-span-4 h-8 px-2 rounded-md border bg-transparent text-[11px] focus:outline-none"
+                  />
+                  <select
+                    value={quickAddCategory}
+                    onChange={(e) =>
+                      setQuickAddCategory(e.target.value as GlossaryEntry['category'])
+                    }
+                    style={{ borderColor: theme.border, color: theme.heading, backgroundColor: theme.surfaceBg }}
+                    className="sm:col-span-3 h-8 px-1.5 rounded-md border text-[11px] focus:outline-none"
+                  >
+                    <option value="Nhân vật">Nhân vật</option>
+                    <option value="Cảnh giới">Cảnh giới</option>
+                    <option value="Tông môn">Tông môn</option>
+                    <option value="Công pháp">Công pháp</option>
+                    <option value="Pháp bảo">Pháp bảo</option>
+                    <option value="Địa danh">Địa danh</option>
+                    <option value="Xưng hô">Xưng hô</option>
+                    <option value="Khác">Khác</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!quickAddHanzi.trim() || !quickAddVi.trim()}
+                    onClick={() => {
+                      onAddGlossaryEntry(
+                        quickAddHanzi.trim(),
+                        quickAddVi.trim(),
+                        quickAddCategory,
+                        novel.id
+                      );
+                      setStatusMsg(`Đã thêm "${quickAddVi.trim()}" (${quickAddHanzi.trim()}) vào từ điển.`);
+                      window.setTimeout(() => setStatusMsg(null), 2000);
+                      setQuickAddOpen(false);
+                    }}
+                    style={{ backgroundColor: theme.accent, color: theme.accentText }}
+                    className="sm:col-span-2 h-8 px-2 rounded-md font-semibold text-[11px] disabled:opacity-45 cursor-pointer"
+                  >
+                    Lưu
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 

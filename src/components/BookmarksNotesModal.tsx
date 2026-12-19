@@ -3,6 +3,7 @@ import {
   ArrowUpRight,
   Bookmark,
   Check,
+  Copy,
   Download,
   Edit3,
   Search,
@@ -50,6 +51,7 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
   const [draftExcerpt, setDraftExcerpt] = useState('');
   const [draftNote, setDraftNote] = useState('');
   const [draftCategory, setDraftCategory] = useState<BookmarkCategory>('Ghi chú');
+  const [copiedMd, setCopiedMd] = useState(false);
 
   const chapterMap = useMemo(() => {
     const map = new Map<string, { title: string; order: number }>();
@@ -101,10 +103,20 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
     setEditingId(null);
   };
 
-  const handleExportNotes = (format: 'md' | 'txt') => {
-    const items = filteredBookmarks.length > 0 ? filteredBookmarks : bookmarks;
-    if (items.length === 0) return;
+  const isFiltered =
+    scope === 'chapter' || categoryFilter !== 'all' || query.trim().length > 0;
 
+  const sortForExport = (items: ReadingBookmark[]) => {
+    return [...items].sort((a, b) => {
+      const orderA = chapterMap.get(a.chapterId)?.order ?? 999999;
+      const orderB = chapterMap.get(b.chapterId)?.order ?? 999999;
+      if (orderA !== orderB) return orderA - orderB;
+      return a.paragraphIndex - b.paragraphIndex;
+    });
+  };
+
+  const buildExportContent = (sourceItems: ReadingBookmark[], format: 'md' | 'txt') => {
+    const items = sortForExport(sourceItems);
     const lines: string[] = [];
     if (format === 'md') {
       lines.push(`# Sổ Tay Đọc Truyện: ${novel.title}`);
@@ -140,8 +152,15 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
         lines.push('');
       });
     }
+    return lines.join('\n');
+  };
 
-    const blob = new Blob([lines.join('\n')], {
+  const handleExportNotes = (format: 'md' | 'txt', exportAll = true) => {
+    const sourceItems = exportAll ? bookmarks : filteredBookmarks;
+    if (sourceItems.length === 0) return;
+
+    const content = buildExportContent(sourceItems, format);
+    const blob = new Blob([content], {
       type: format === 'md' ? 'text/markdown;charset=utf-8' : 'text/plain;charset=utf-8',
     });
     const url = URL.createObjectURL(blob);
@@ -153,11 +172,21 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
       .replace(/[\u0300-\u036f]/g, '')
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/(^-|-$)/g, '');
-    a.download = `${safeSlug || 'truyen'}-ghi-chu.${format}`;
+    const suffix = exportAll ? 'tat-ca-ghi-chu' : 'ghi-chu-da-loc';
+    a.download = `${safeSlug || 'truyen'}-${suffix}.${format}`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+  };
+
+  const handleCopyAllMarkdown = () => {
+    if (bookmarks.length === 0) return;
+    const content = buildExportContent(bookmarks, 'md');
+    void navigator.clipboard?.writeText(content).then(() => {
+      setCopiedMd(true);
+      window.setTimeout(() => setCopiedMd(false), 1800);
+    });
   };
 
   const notesCount = bookmarks.filter((b) => Boolean(b.note?.trim())).length;
@@ -193,18 +222,31 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
               <>
                 <button
                   type="button"
-                  onClick={() => handleExportNotes('md')}
+                  onClick={handleCopyAllMarkdown}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#F3EFE6] dark:hover:bg-[#1A1F1D] cursor-pointer"
-                  title="Xuất sổ tay ghi chú dạng Markdown"
+                  title="Chép toàn bộ ghi chú và đánh dấu dạng Markdown"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Xuất .MD</span>
+                  {copiedMd ? (
+                    <Check className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#6EE7B7]" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedMd ? 'Đã chép' : 'Chép .MD'}</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleExportNotes('txt')}
+                  onClick={() => handleExportNotes('md', true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E] hover:opacity-90 cursor-pointer tabular-nums"
+                  title="Xuất toàn bộ dấu trang và ghi chú dạng Markdown"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Xuất tất cả .MD ({bookmarks.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExportNotes('txt', true)}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#F3EFE6] dark:hover:bg-[#1A1F1D] cursor-pointer"
-                  title="Xuất sổ tay ghi chú dạng TXT"
+                  title="Xuất toàn bộ dấu trang và ghi chú dạng TXT"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Xuất .TXT</span>
@@ -285,6 +327,30 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
               className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] focus:outline-none focus:ring-2 focus:ring-[#2C5E4F]"
             />
           </div>
+
+          {isFiltered && filteredBookmarks.length > 0 && filteredBookmarks.length < bookmarks.length && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B655E] dark:text-[#9D978E]">
+              <span className="tabular-nums">
+                Đang hiển thị {filteredBookmarks.length}/{bookmarks.length} mục theo bộ lọc
+              </span>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => handleExportNotes('md', false)}
+                  className="font-medium text-[#2C5E4F] dark:text-[#6EE7B7] hover:underline cursor-pointer"
+                >
+                  Xuất mục đang lọc (.MD)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExportNotes('txt', false)}
+                  className="font-medium text-[#2C5E4F] dark:text-[#6EE7B7] hover:underline cursor-pointer"
+                >
+                  Xuất mục đang lọc (.TXT)
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Bookmarks & Notes List */}

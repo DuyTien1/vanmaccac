@@ -28,6 +28,7 @@ import type {
   GlossaryEntry,
   Novel,
   NovelMediaItem,
+  NovelReadingProgress,
 } from './types/xianxia';
 import {
   type DbKeyVaultState,
@@ -40,10 +41,15 @@ import {
 } from './services/aiClient';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import {
+  DEFAULT_WORKSPACE_USER_ID,
   deleteGlossaryEntryUnified,
   deleteNovelUnified,
   fetchPublishedPublicNovels,
+  fetchReadingProgressFromCloud,
+  mergeReadingProgressMaps,
   syncGlossaryEntriesUnified,
+  syncNovelAndChaptersToCloud,
+  upsertReadingProgressToCloud,
 } from './services/supabaseSync';
 import { LibraryView } from './components/LibraryView';
 import { ReaderView } from './components/ReaderView';
@@ -71,6 +77,7 @@ import { BrandMark } from './components/BrandMark';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { mergeWorkspaceNovels } from './utils/workspaceBackup';
+import { loadAllOfflineNovels } from './utils/offlineNovelCache';
 import { splitTextIntoChapters } from './utils/chapterImporter';
 import { maskKeyString, parseBulkApiKeys } from './utils/hanziScanner';
 import {
@@ -222,6 +229,22 @@ export default function App() {
   const [view, setView] = useState<AppView>('library');
   const [novels, setNovels] = useState<Novel[]>(() => loadLegacyNovelsSync(SAMPLE_NOVELS));
   const [novelsHydrated, setNovelsHydrated] = useState(false);
+
+  useEffect(() => {
+    if (!novelsHydrated) return;
+    let active = true;
+    void loadAllOfflineNovels().then((offlineNovels) => {
+      if (!active || offlineNovels.length === 0) return;
+      setNovels((prev) => {
+        const existingIds = new Set(prev.map((n) => n.id));
+        const missing = offlineNovels.filter((n) => !existingIds.has(n.id));
+        return missing.length > 0 ? [...prev, ...missing] : prev;
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [novelsHydrated]);
   const [glossary, setGlossary] = useState<GlossaryEntry[]>(() =>
     loadSaved(STORAGE_GLOSSARY_KEY, INITIAL_GLOSSARY)
   );
@@ -544,6 +567,61 @@ export default function App() {
     };
   }, []);
 
+  const [progressSyncRevision, setProgressSyncRevision] = useState(0);
+  const progressPushTimersRef = useRef<Map<string, number>>(new Map());
+
+  const handleSyncReadingProgress = useCallback(
+    (novelId: string, progress: NovelReadingProgress) => {
+      if (!isSupabaseConfigured || !novelId) return;
+      const prevTimer = progressPushTimersRef.current.get(novelId);
+      if (prevTimer) window.clearTimeout(prevTimer);
+      const timer = window.setTimeout(() => {
+        progressPushTimersRef.current.delete(novelId);
+        void upsertReadingProgressToCloud(supabaseUser?.id, novelId, progress).catch(() => {});
+      }, 2200);
+      progressPushTimersRef.current.set(novelId, timer);
+    },
+    [supabaseUser?.id]
+  );
+
+  useEffect(() => {
+    const timersMap = progressPushTimersRef.current;
+    return () => {
+      timersMap.forEach((timerId) => window.clearTimeout(timerId));
+      timersMap.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return;
+    let active = true;
+    void fetchReadingProgressFromCloud(supabaseUser?.id)
+      .then((remoteMap) => {
+        if (!active || Object.keys(remoteMap).length === 0) return;
+        let localMap: Record<string, NovelReadingProgress> = {};
+        try {
+          const raw = localStorage.getItem('vanmaccac_reading_progress_v1');
+          if (raw) {
+            localMap = JSON.parse(raw) as Record<string, NovelReadingProgress>;
+          }
+        } catch {
+          localMap = {};
+        }
+        const { merged, changed } = mergeReadingProgressMaps(localMap, remoteMap);
+        if (!changed) return;
+        try {
+          localStorage.setItem('vanmaccac_reading_progress_v1', JSON.stringify(merged));
+        } catch {
+          // ignore
+        }
+        setProgressSyncRevision((r) => r + 1);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [supabaseUser?.id]);
+
   useEffect(() => {
     try {
       localStorage.setItem('vanmaccac_auto_cloud_sync_v1', autoCloudSync ? 'true' : 'false');
@@ -856,6 +934,47 @@ export default function App() {
       })
     );
   };
+
+  const handleAutoSyncNovel = useCallback(
+    async (
+      novelId: string,
+      updatedNovelSnapshot?: Novel
+    ): Promise<{ ok: boolean; message: string }> => {
+      if (!isSupabaseConfigured) {
+        return { ok: false, message: 'Chưa cấu hình Supabase trên bản triển khai này.' };
+      }
+      const target = updatedNovelSnapshot || novels.find((n) => n.id === novelId);
+      if (!target) {
+        return { ok: false, message: 'Không tìm thấy truyện để đồng bộ.' };
+      }
+      try {
+        const userId = supabaseUser?.id || DEFAULT_WORKSPACE_USER_ID;
+        await syncNovelAndChaptersToCloud(userId, target);
+        const syncedAt = Date.now();
+        setNovels((prev) =>
+          prev.map((n) =>
+            n.id === novelId
+              ? { ...n, syncStatus: 'synced' as const, lastSyncedAt: syncedAt }
+              : n
+          )
+        );
+        const translatedCount = target.chapters.filter((c) => c.translatedText.trim().length > 0).length;
+        return {
+          ok: true,
+          message: `Đã tự đồng bộ "${target.title}" (${translatedCount} chương đã dịch) lên Supabase.`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          message:
+            err instanceof Error
+              ? `Đồng bộ nền thất bại: ${err.message}`
+              : 'Đồng bộ nền lên Supabase thất bại.',
+        };
+      }
+    },
+    [novels, supabaseUser?.id]
+  );
 
   const handleAddGlossaryEntry = (
     hanzi: string,
@@ -2044,7 +2163,10 @@ export default function App() {
             }}
             aiConfig={aiConfig}
             glossary={glossary}
+            onAddGlossaryEntry={handleAddGlossaryEntry}
             onKeyAttempts={handleKeyAttempts}
+            onSyncProgress={isSupabaseConfigured ? handleSyncReadingProgress : undefined}
+            externalProgressRevision={progressSyncRevision}
           />
         )}
 
@@ -2065,6 +2187,7 @@ export default function App() {
             onAddGlossaryEntry={handleAddGlossaryEntry}
             onExportNovel={(nId) => setExportTarget({ novelId: nId })}
             onSyncNovel={(nId) => setSyncTargetNovelId(nId)}
+            onAutoSyncNovel={isSupabaseConfigured ? handleAutoSyncNovel : undefined}
             onKeyAttempts={handleKeyAttempts}
             pendingBatchQueue={pendingBatchQueue}
             onConsumePendingBatchQueue={() => setPendingBatchQueue(null)}
@@ -2154,6 +2277,86 @@ export default function App() {
               });
               if (autoCloudSync && touchedEntries.length > 0) {
                 void syncGlossaryEntriesUnified(supabaseUser?.id, touchedEntries).catch(() => {});
+              }
+            }}
+            onBulkRenameInNovel={(targetNovelId, oldTerm, newTerm, options) => {
+              const cleanOld = oldTerm;
+              const cleanNew = newTerm;
+              if (!cleanOld) return { replacedCount: 0, affectedChapters: 0 };
+              const escaped = cleanOld.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              const regex = new RegExp(escaped, options.caseSensitive ? 'g' : 'gi');
+              const targetNovel = novels.find((n) => n.id === targetNovelId);
+              if (!targetNovel) return { replacedCount: 0, affectedChapters: 0 };
+
+              let replacedCount = 0;
+              let affectedChapters = 0;
+              const updatedByChapter = new Map<string, string>();
+              for (const ch of targetNovel.chapters) {
+                if (!ch.translatedText) continue;
+                let chHits = 0;
+                const updated = ch.translatedText.replace(regex, () => {
+                  chHits++;
+                  return cleanNew;
+                });
+                if (chHits > 0) {
+                  replacedCount += chHits;
+                  affectedChapters++;
+                  updatedByChapter.set(ch.id, updated);
+                }
+              }
+
+              if (affectedChapters > 0) {
+                const now = Date.now();
+                setNovels((prev) =>
+                  prev.map((n) => {
+                    if (n.id !== targetNovelId) return n;
+                    return {
+                      ...n,
+                      chapters: n.chapters.map((ch) => {
+                        const nextText = updatedByChapter.get(ch.id);
+                        return nextText !== undefined ? { ...ch, translatedText: nextText } : ch;
+                      }),
+                      syncStatus: n.syncStatus === 'local_only' ? 'local_only' : 'dirty',
+                      updatedAt: now,
+                    };
+                  })
+                );
+              }
+
+              if (options.updateGlossary) {
+                const touched: GlossaryEntry[] = [];
+                setGlossary((prev) =>
+                  prev.map((g) => {
+                    const inScope = !g.novelId || g.novelId === targetNovelId;
+                    const matches = options.caseSensitive
+                      ? g.vietnamese === cleanOld
+                      : g.vietnamese.toLowerCase() === cleanOld.toLowerCase();
+                    if (inScope && matches) {
+                      const updated = { ...g, vietnamese: cleanNew };
+                      touched.push(updated);
+                      return updated;
+                    }
+                    return g;
+                  })
+                );
+                if (autoCloudSync && touched.length > 0) {
+                  void syncGlossaryEntriesUnified(supabaseUser?.id, touched).catch(() => {});
+                }
+              }
+
+              return { replacedCount, affectedChapters };
+            }}
+            onMergeDuplicates={(keepEntries, removeIds) => {
+              if (removeIds.length === 0) return;
+              const removeSet = new Set(removeIds);
+              setGlossary((prev) => prev.filter((g) => !removeSet.has(g.id)));
+              if (autoCloudSync) {
+                if (keepEntries.length > 0) {
+                  void syncGlossaryEntriesUnified(supabaseUser?.id, keepEntries).catch(() => {});
+                }
+                removeIds.forEach((entryId) => {
+                  void deleteGlossaryEntryUnified(supabaseUser?.id, entryId).catch(() => {});
+                });
               }
             }}
           />

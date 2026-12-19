@@ -909,7 +909,7 @@ export async function handleAiKeysRequest(
 
     if (method === 'POST' || method === 'PATCH') {
       const body = parseJsonBody<{
-        action?: 'import' | 'set_status' | 'reset_all' | 'save_settings';
+        action?: 'import' | 'set_status' | 'reset_all' | 'save_settings' | 'export_local_cache' | 'test_keys';
         provider?: VaultProvider;
         keys?: string[];
         label?: string;
@@ -917,6 +917,11 @@ export async function handleAiKeysRequest(
         id?: string;
         status?: VaultKeyStatus;
         settings?: unknown;
+        geminiKeys?: Array<{ id?: string; key: string; masked?: string }>;
+        xingchiKeys?: Array<{ id?: string; key: string; masked?: string }>;
+        geminiModel?: string;
+        xingchiBaseUrl?: string;
+        xingchiModel?: string;
       }>(req);
 
       const action = body.action || (method === 'PATCH' ? 'set_status' : 'import');
@@ -1360,6 +1365,313 @@ export async function handleAiKeysRequest(
             status: k.status,
             usageCount: k.usageCount,
           })),
+        });
+        return;
+      }
+
+      if (action === 'test_keys') {
+        const formatMask = (raw: string, fallback?: string): string => {
+          if (fallback && fallback.trim()) return fallback.trim();
+          const t = raw.trim();
+          if (t.length <= 10) return '***';
+          return `${t.slice(0, 6)}...${t.slice(-4)}`;
+        };
+
+        const bodyGemini = Array.isArray(body.geminiKeys)
+          ? body.geminiKeys
+              .filter((item) => item && typeof item.key === 'string' && item.key.trim().length >= 8)
+              .slice(0, 40)
+              .map((item, idx) => ({
+                id: item.id || `local-gemini-${idx}`,
+                key: item.key.trim(),
+                masked: formatMask(item.key, item.masked),
+              }))
+          : null;
+
+        const bodyXingchi = Array.isArray(body.xingchiKeys)
+          ? body.xingchiKeys
+              .filter((item) => item && typeof item.key === 'string' && item.key.trim().length >= 8)
+              .slice(0, 40)
+              .map((item, idx) => ({
+                id: item.id || `local-xingchi-${idx}`,
+                key: item.key.trim(),
+                masked: formatMask(item.key, item.masked),
+              }))
+          : null;
+
+        const useProvidedKeys = bodyGemini !== null || bodyXingchi !== null;
+        const [geminiList, xingchiList] = useProvidedKeys
+          ? [bodyGemini || [], bodyXingchi || []]
+          : await Promise.all([
+              loadVaultExecutionKeys('gemini').then((list) =>
+                list.slice(0, 40).map((k) => ({ id: k.id, key: k.key, masked: k.masked }))
+              ),
+              loadVaultExecutionKeys('xingchi').then((list) =>
+                list.slice(0, 40).map((k) => ({ id: k.id, key: k.key, masked: k.masked }))
+              ),
+            ]);
+
+        const geminiModel =
+          typeof body.geminiModel === 'string' && body.geminiModel.trim()
+            ? body.geminiModel.trim()
+            : 'gemini-3.5-flash-lite';
+
+        let xingchiModelsUrl = 'https://api.xingchiapi.com/v1/models';
+        if (typeof body.xingchiBaseUrl === 'string' && body.xingchiBaseUrl.trim()) {
+          try {
+            const parsed = new URL(body.xingchiBaseUrl.trim());
+            const host = parsed.hostname.toLowerCase();
+            const isPrivate =
+              host === 'localhost' ||
+              host === '127.0.0.1' ||
+              host === '::1' ||
+              host.startsWith('10.') ||
+              host.startsWith('192.168.') ||
+              host.startsWith('169.254.') ||
+              /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+            if (parsed.protocol === 'https:' && !isPrivate) {
+              let p = parsed.pathname.replace(/\/+$/, '');
+              if (p.endsWith('/responses')) p = p.slice(0, -'/responses'.length);
+              if (p.endsWith('/chat/completions')) p = p.slice(0, -'/chat/completions'.length);
+              if (!p.endsWith('/models')) {
+                p = p.endsWith('/v1') ? `${p}/models` : `${p}/v1/models`;
+              }
+              xingchiModelsUrl = `${parsed.origin}${p}`;
+            }
+          } catch {
+            // keep default URL
+          }
+        }
+
+        type KeyTestItem = {
+          provider: VaultProvider;
+          id: string;
+          masked: string;
+          status: 'ok' | 'quota_exhausted' | 'invalid' | 'unavailable_503' | 'timeout' | 'error';
+          latencyMs: number;
+          message: string;
+        };
+
+        const fetchWithAbort = async (url: string, init: RequestInit, timeoutMs = 9000) => {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), timeoutMs);
+          try {
+            return await fetch(url, { ...init, signal: controller.signal });
+          } finally {
+            clearTimeout(timer);
+          }
+        };
+
+        const testGeminiKey = async (item: {
+          id: string;
+          key: string;
+          masked: string;
+        }): Promise<KeyTestItem> => {
+          const started = Date.now();
+          try {
+            const genUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+              geminiModel
+            )}:generateContent?key=${encodeURIComponent(item.key)}`;
+            const resp = await fetchWithAbort(genUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: 'ok' }] }],
+                generationConfig: { maxOutputTokens: 2, temperature: 0 },
+              }),
+            });
+            const latencyMs = Date.now() - started;
+
+            if (resp.ok) {
+              return {
+                provider: 'gemini',
+                id: item.id,
+                masked: item.masked,
+                status: 'ok',
+                latencyMs,
+                message: `Sống (${geminiModel})`,
+              };
+            }
+
+            if (resp.status === 404) {
+              const listResp = await fetchWithAbort(
+                `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(item.key)}`,
+                { method: 'GET' }
+              );
+              const totalMs = Date.now() - started;
+              if (listResp.ok) {
+                return {
+                  provider: 'gemini',
+                  id: item.id,
+                  masked: item.masked,
+                  status: 'ok',
+                  latencyMs: totalMs,
+                  message: `Key hợp lệ (model ${geminiModel} không hỗ trợ)`,
+                };
+              }
+              if (listResp.status === 400 || listResp.status === 401 || listResp.status === 403) {
+                return {
+                  provider: 'gemini',
+                  id: item.id,
+                  masked: item.masked,
+                  status: 'invalid',
+                  latencyMs: totalMs,
+                  message: `Key không hợp lệ (HTTP ${listResp.status})`,
+                };
+              }
+            }
+
+            const errText = await resp.text().catch(() => '');
+            const lower = errText.toLowerCase();
+            if (resp.status === 429 || lower.includes('quota') || lower.includes('resource_exhausted')) {
+              return {
+                provider: 'gemini',
+                id: item.id,
+                masked: item.masked,
+                status: 'quota_exhausted',
+                latencyMs,
+                message: 'Hết quota / giới hạn tần suất (429)',
+              };
+            }
+            if (
+              resp.status === 401 ||
+              resp.status === 403 ||
+              lower.includes('api_key_invalid') ||
+              lower.includes('api key not valid')
+            ) {
+              return {
+                provider: 'gemini',
+                id: item.id,
+                masked: item.masked,
+                status: 'invalid',
+                latencyMs,
+                message: `Sai key hoặc không có quyền (HTTP ${resp.status})`,
+              };
+            }
+            if (resp.status === 503 || resp.status === 502 || resp.status === 504) {
+              return {
+                provider: 'gemini',
+                id: item.id,
+                masked: item.masked,
+                status: 'unavailable_503',
+                latencyMs,
+                message: `Máy chủ Gemini quá tải (HTTP ${resp.status})`,
+              };
+            }
+            return {
+              provider: 'gemini',
+              id: item.id,
+              masked: item.masked,
+              status: 'error',
+              latencyMs,
+              message: `HTTP ${resp.status}`,
+            };
+          } catch (err) {
+            const latencyMs = Date.now() - started;
+            const isAbort = err instanceof Error && err.name === 'AbortError';
+            return {
+              provider: 'gemini',
+              id: item.id,
+              masked: item.masked,
+              status: isAbort ? 'timeout' : 'error',
+              latencyMs,
+              message: isAbort ? 'Quá thời gian chờ (9s)' : err instanceof Error ? err.message.slice(0, 80) : 'Lỗi kết nối',
+            };
+          }
+        };
+
+        const testXingchiKey = async (item: {
+          id: string;
+          key: string;
+          masked: string;
+        }): Promise<KeyTestItem> => {
+          const started = Date.now();
+          try {
+            const resp = await fetchWithAbort(xingchiModelsUrl, {
+              method: 'GET',
+              headers: {
+                Authorization: `Bearer ${item.key}`,
+                Accept: 'application/json',
+              },
+            });
+            const latencyMs = Date.now() - started;
+
+            if (resp.ok) {
+              return {
+                provider: 'xingchi',
+                id: item.id,
+                masked: item.masked,
+                status: 'ok',
+                latencyMs,
+                message: 'Sống (kết nối API thành công)',
+              };
+            }
+            if (resp.status === 429) {
+              return {
+                provider: 'xingchi',
+                id: item.id,
+                masked: item.masked,
+                status: 'quota_exhausted',
+                latencyMs,
+                message: 'Hết quota / giới hạn tần suất (429)',
+              };
+            }
+            if (resp.status === 401 || resp.status === 403) {
+              return {
+                provider: 'xingchi',
+                id: item.id,
+                masked: item.masked,
+                status: 'invalid',
+                latencyMs,
+                message: `Sai key hoặc bị khóa (HTTP ${resp.status})`,
+              };
+            }
+            if (resp.status === 503 || resp.status === 502 || resp.status === 504) {
+              return {
+                provider: 'xingchi',
+                id: item.id,
+                masked: item.masked,
+                status: 'unavailable_503',
+                latencyMs,
+                message: `Xingchi quá tải / bảo trì (HTTP ${resp.status})`,
+              };
+            }
+            return {
+              provider: 'xingchi',
+              id: item.id,
+              masked: item.masked,
+              status: 'error',
+              latencyMs,
+              message: `HTTP ${resp.status}`,
+            };
+          } catch (err) {
+            const latencyMs = Date.now() - started;
+            const isAbort = err instanceof Error && err.name === 'AbortError';
+            return {
+              provider: 'xingchi',
+              id: item.id,
+              masked: item.masked,
+              status: isAbort ? 'timeout' : 'error',
+              latencyMs,
+              message: isAbort ? 'Quá thời gian chờ (9s)' : err instanceof Error ? err.message.slice(0, 80) : 'Lỗi kết nối',
+            };
+          }
+        };
+
+        const settled = await Promise.allSettled([
+          ...geminiList.map((k) => testGeminiKey(k)),
+          ...xingchiList.map((k) => testXingchiKey(k)),
+        ]);
+
+        const results: KeyTestItem[] = settled
+          .filter((r): r is PromiseFulfilledResult<KeyTestItem> => r.status === 'fulfilled')
+          .map((r) => r.value);
+
+        res.status(200).json({
+          ok: true,
+          testedAt: Date.now(),
+          source: useProvidedKeys ? 'local_cache' : 'db',
+          results,
         });
         return;
       }

@@ -37,9 +37,12 @@ import type {
 } from '../types/xianxia';
 import {
   buildContextualParagraphRepairPrompt,
+  buildRawTermExtractionPrompt,
   buildXianxiaTranslationPrompt,
   DEFAULT_XIANXIA_MASTER_RULES,
   type KeyAttemptLog,
+  parseRawTermExtractionResponse,
+  type RawExtractedTerm,
   runAICompletion,
   splitRawIntoChunks,
   TRANSLATION_STYLE_META,
@@ -94,6 +97,10 @@ interface BatchTranslateViewProps {
   ) => void;
   onExportNovel: (novelId: string) => void;
   onSyncNovel?: (novelId: string) => void;
+  onAutoSyncNovel?: (
+    novelId: string,
+    updatedNovelSnapshot?: Novel
+  ) => Promise<{ ok: boolean; message: string }>;
   onKeyAttempts: (attempts: KeyAttemptLog[]) => void;
   pendingBatchQueue?: {
     novelId: string;
@@ -118,6 +125,7 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
   onAddGlossaryEntry,
   onExportNovel,
   onSyncNovel,
+  onAutoSyncNovel,
   onKeyAttempts,
   pendingBatchQueue,
   onConsumePendingBatchQueue,
@@ -198,6 +206,115 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
   const [autoPostClean, setAutoPostClean] = useState(true);
   const [chunkLongChapters, setChunkLongChapters] = useState(true);
   const [preCleanRaw, setPreCleanRaw] = useState(true);
+  const [autoSyncAfterBatch, setAutoSyncAfterBatch] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('vanmaccac_auto_sync_after_batch_v1');
+      if (saved === null) return true;
+      return saved === '1' || saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [continueOnError, setContinueOnError] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('vanmaccac_batch_continue_on_error_v1');
+      if (saved === null) return true;
+      return saved === '1' || saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [concurrency, setConcurrency] = useState<1 | 2 | 3>(() => {
+    try {
+      const raw = Number(localStorage.getItem('vanmaccac_batch_concurrency_v1') || '1');
+      if (raw === 2 || raw === 3) return raw;
+      return 1;
+    } catch {
+      return 1;
+    }
+  });
+  const updateConcurrency = (nextVal: 1 | 2 | 3) => {
+    setConcurrency(nextVal);
+    try {
+      localStorage.setItem('vanmaccac_batch_concurrency_v1', String(nextVal));
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const [notifyOnComplete, setNotifyOnComplete] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('vanmaccac_batch_notify_v1');
+      if (saved === null) return true;
+      return saved === '1' || saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const toggleNotifyOnComplete = (checked: boolean) => {
+    setNotifyOnComplete(checked);
+    try {
+      localStorage.setItem('vanmaccac_batch_notify_v1', checked ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+    if (checked && typeof window !== 'undefined' && 'Notification' in window) {
+      if (Notification.permission === 'default') {
+        void Notification.requestPermission().catch(() => {});
+      }
+    }
+  };
+  const triggerBatchDoneAlert = (title: string, body: string) => {
+    if (!notifyOnComplete) return;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        const ctx = new AudioCtx();
+        const now = ctx.currentTime;
+        const notes = [523.25, 659.25, 783.99];
+        notes.forEach((freq, idx) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, now + idx * 0.12);
+          gain.gain.setValueAtTime(0.001, now + idx * 0.12);
+          gain.gain.exponentialRampToValueAtTime(0.06, now + idx * 0.12 + 0.03);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.12 + 0.38);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + idx * 0.12);
+          osc.stop(now + idx * 0.12 + 0.4);
+        });
+        window.setTimeout(() => void ctx.close().catch(() => {}), 1200);
+      }
+    } catch {
+      // ignore autoplay / audio context restrictions
+    }
+    try {
+      if (
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'granted'
+      ) {
+        new Notification(title, {
+          body,
+          icon: '/pwa-192x192.png',
+        });
+      }
+    } catch {
+      // ignore notification errors
+    }
+  };
+  const [extractingTerms, setExtractingTerms] = useState(false);
+  const [extractedTerms, setExtractedTerms] = useState<
+    Array<RawExtractedTerm & { selected: boolean }>
+  >([]);
+  const [showExtractedPanel, setShowExtractedPanel] = useState(false);
+  const [autoSyncBanner, setAutoSyncBanner] = useState<{
+    status: 'syncing' | 'ok' | 'error';
+    message: string;
+  } | null>(null);
   const [delayBetweenChaptersMs, setDelayBetweenChaptersMs] = useState<number>(800);
   const [checkpoint, setCheckpoint] = useState<BatchCheckpoint | null>(() => {
     try {
@@ -753,14 +870,18 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
       steps: initialSteps,
     });
 
-    for (let i = 0; i < queue.length; i++) {
-      if (cancelRef.current) {
-        break;
-      }
+    const workerCount = Math.max(1, Math.min(3, concurrency, queue.length));
+    let nextCursor = 0;
 
-      const ch = queue[i];
-      const chStartedAt = Date.now();
-      try {
+    const runWorker = async () => {
+      while (true) {
+        if (cancelRef.current || stoppedByError) break;
+        const i = nextCursor++;
+        if (i >= queue.length) break;
+
+        const ch = queue[i];
+        const chStartedAt = Date.now();
+        try {
         const preparedRaw = preCleanRaw
           ? cleanRawNovelText(ch.rawText, {
               stripAds: true,
@@ -823,7 +944,61 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
             }
           );
 
-          const res = await runAICompletion(prompt, systemInstruction, aiConfig, forwardKeyAttempts);
+          const isTransientError = (err: unknown): boolean => {
+            const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+            return (
+              msg.includes('429') ||
+              msg.includes('503') ||
+              msg.includes('502') ||
+              msg.includes('504') ||
+              msg.includes('quota') ||
+              msg.includes('rate limit') ||
+              msg.includes('temporarily unavailable') ||
+              msg.includes('overloaded') ||
+              msg.includes('timeout') ||
+              msg.includes('quá thời gian') ||
+              msg.includes('failed to fetch') ||
+              msg.includes('network')
+            );
+          };
+
+          let res: Awaited<ReturnType<typeof runAICompletion>> | null = null;
+          let lastChunkErr: unknown = null;
+          for (let attempt = 0; attempt <= 2; attempt++) {
+            if (cancelRef.current) break;
+            try {
+              res = await runAICompletion(prompt, systemInstruction, aiConfig, forwardKeyAttempts);
+              break;
+            } catch (chunkErr) {
+              lastChunkErr = chunkErr;
+              if (attempt < 2 && isTransientError(chunkErr) && !cancelRef.current) {
+                const waitMs = attempt === 0 ? 3000 : 6000;
+                setBatchProgress((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        statusDetail: `Lỗi tạm thời (429/503), thử lại lần ${attempt + 1}/2 sau ${
+                          waitMs / 1000
+                        }s...`,
+                      }
+                    : prev
+                );
+                let waited = 0;
+                while (waited < waitMs && !cancelRef.current) {
+                  await new Promise((resolve) => window.setTimeout(resolve, 200));
+                  waited += 200;
+                }
+                continue;
+              }
+              throw chunkErr;
+            }
+          }
+          if (!res) {
+            if (cancelRef.current) break;
+            throw lastChunkErr instanceof Error
+              ? lastChunkErr
+              : new Error('Không thể gọi AI cho đoạn này.');
+          }
           setBatchTokenStats((prev) => ({
             inputTokens: prev.inputTokens + estimateTokens(prompt + systemInstruction, true),
             outputTokens: prev.outputTokens + estimateTokens(res.text, false),
@@ -933,9 +1108,9 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
             : prev
         );
 
-        if (i < queue.length - 1 && delayBetweenChaptersMs > 0 && !cancelRef.current) {
+        if (nextCursor < queue.length && delayBetweenChaptersMs > 0 && !cancelRef.current && !stoppedByError) {
           let waited = 0;
-          while (waited < delayBetweenChaptersMs && !cancelRef.current) {
+          while (waited < delayBetweenChaptersMs && !cancelRef.current && !stoppedByError) {
             const stepMs = Math.min(120, delayBetweenChaptersMs - waited);
             await new Promise((resolve) => window.setTimeout(resolve, stepMs));
             waited += stepMs;
@@ -944,7 +1119,6 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Lỗi không xác định';
         failedCount++;
-        stoppedByError = true;
         cpPending = cpPending.filter((id) => id !== ch.id);
         if (!cpFailed.includes(ch.id)) cpFailed.push(ch.id);
         saveCheckpoint({
@@ -958,28 +1132,54 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
           updatedAt: Date.now(),
         });
         setChapterErrors((prev) => ({ ...prev, [ch.id]: msg }));
+
+        if (continueOnError && !cancelRef.current) {
+          setErrorMsg(
+            `Chương "${ch.title}" gặp lỗi (${msg}) — đã đánh dấu lỗi và bỏ qua để chạy tiếp.`
+          );
+          setBatchProgress((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  done: successCount,
+                  failed: failedCount,
+                  steps: prev.steps.map((s) =>
+                    s.id === ch.id ? { ...s, status: 'error', error: msg } : s
+                  ),
+                }
+              : prev
+          );
+          continue;
+        }
+
+        stoppedByError = !continueOnError;
         setErrorMsg(`Chương "${ch.title}" gặp lỗi: ${msg}`);
         setBatchProgress((prev) =>
           prev
             ? {
                 ...prev,
-                phase: 'error',
+                phase: continueOnError ? 'completed' : 'error',
                 done: successCount,
                 failed: failedCount,
                 finishedAt: Date.now(),
                 steps: prev.steps.map((s) =>
                   s.id === ch.id
                     ? { ...s, status: 'error', error: msg }
-                    : s.status === 'pending'
+                    : s.status === 'pending' && !continueOnError
                     ? { ...s, status: 'cancelled' }
                     : s
                 ),
               }
             : prev
         );
-        break;
+        if (!continueOnError) {
+          break;
+        }
       }
-    }
+      }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
     if (cancelRef.current && !stoppedByError) {
       setBatchProgress((prev) =>
@@ -1003,7 +1203,9 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
     }
 
     if (!stoppedByError) {
-      saveCheckpoint(null);
+      if (failedCount === 0) {
+        saveCheckpoint(null);
+      }
       setBatchProgress((prev) =>
         prev
           ? {
@@ -1015,8 +1217,116 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
             }
           : prev
       );
-      setNotice(`Hoàn tất dịch hàng loạt ${successCount}/${queue.length} chương.`);
+      const summaryMsg =
+        failedCount > 0
+          ? `Hoàn tất hàng đợi: ${successCount}/${queue.length} chương thành công, ${failedCount} chương lỗi (có thể nhấn "Thử lại chương lỗi" bên dưới).`
+          : `Hoàn tất dịch hàng loạt ${successCount}/${queue.length} chương.`;
+      setNotice(summaryMsg);
+      if (successCount > 0 || failedCount > 0) {
+        triggerBatchDoneAlert(`Vân Mặc Các — ${novel.title}`, summaryMsg);
+      }
+
+      if (successCount > 0 && autoSyncAfterBatch && onAutoSyncNovel) {
+        const snapshot: Novel = {
+          ...novel,
+          updatedAt: Date.now(),
+          chapters: novel.chapters.map((c) => {
+            const nextText = latestTranslatedMap.get(c.id);
+            return nextText !== undefined ? { ...c, translatedText: nextText } : c;
+          }),
+        };
+        setAutoSyncBanner({
+          status: 'syncing',
+          message: `Đang tự đồng bộ ${successCount} chương vừa dịch lên Supabase ở nền...`,
+        });
+        void onAutoSyncNovel(novel.id, snapshot)
+          .then((res) => {
+            setAutoSyncBanner({
+              status: res.ok ? 'ok' : 'error',
+              message: res.message,
+            });
+          })
+          .catch((syncErr) => {
+            setAutoSyncBanner({
+              status: 'error',
+              message:
+                syncErr instanceof Error
+                  ? `Đồng bộ nền thất bại: ${syncErr.message}`
+                  : 'Đồng bộ nền lên Supabase thất bại.',
+            });
+          });
+      }
     }
+  };
+
+  const handleExtractTermsFromRaw = async () => {
+    if (!novel) return;
+    const candidateChapters =
+      selectedChapterIds.size > 0
+        ? novel.chapters.filter((c) => selectedChapterIds.has(c.id) && c.rawText.trim())
+        : novel.chapters.filter((c) => c.rawText.trim() && !c.translatedText.trim()).slice(0, 3);
+    const pool =
+      candidateChapters.length > 0
+        ? candidateChapters
+        : novel.chapters.filter((c) => c.rawText.trim()).slice(0, 3);
+
+    if (pool.length === 0) {
+      setErrorMsg('Chưa có chương Raw nào để rút trích nhân vật và cảnh giới.');
+      return;
+    }
+
+    const excerpt = pool
+      .slice(0, 4)
+      .map((c) => `--- ${c.title} ---\n${c.rawText.slice(0, 2600)}`)
+      .join('\n\n')
+      .slice(0, 9000);
+
+    setExtractingTerms(true);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const { systemInstruction, prompt } = buildRawTermExtractionPrompt(
+        excerpt,
+        scopedGlossary,
+        novel.title
+      );
+      const res = await runAICompletion(prompt, systemInstruction, aiConfig, forwardKeyAttempts);
+      const terms = parseRawTermExtractionResponse(res.text);
+      const existingSet = new Set(scopedGlossary.map((g) => g.hanzi.trim()));
+      const fresh = terms.filter((t) => !existingSet.has(t.hanzi.trim()));
+      if (fresh.length === 0) {
+        setNotice('Không phát hiện thêm tên nhân vật hoặc cảnh giới mới ngoài từ điển hiện tại.');
+        setExtractedTerms([]);
+        setShowExtractedPanel(false);
+      } else {
+        setExtractedTerms(fresh.map((t) => ({ ...t, selected: true })));
+        setShowExtractedPanel(true);
+        setNotice(
+          `AI đã rút trích ${fresh.length} thuật ngữ mới từ ${Math.min(pool.length, 4)} chương Raw. Kiểm tra rồi nhấn "Thêm vào Từ điển".`
+        );
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Lỗi khi AI rút trích thuật ngữ từ Raw.'
+      );
+    } finally {
+      setExtractingTerms(false);
+    }
+  };
+
+  const handleCommitExtractedTerms = () => {
+    if (!onAddGlossaryEntry || !novel) return;
+    const chosen = extractedTerms.filter((t) => t.selected && t.hanzi.trim() && t.vietnamese.trim());
+    if (chosen.length === 0) {
+      setErrorMsg('Hãy tick ít nhất một mục để thêm vào Từ điển.');
+      return;
+    }
+    for (const term of chosen) {
+      onAddGlossaryEntry(term.hanzi.trim(), term.vietnamese.trim(), term.category, novel.id);
+    }
+    setExtractedTerms([]);
+    setShowExtractedPanel(false);
+    setNotice(`Đã thêm ${chosen.length} tên nhân vật / cảnh giới vào Từ điển riêng của "${novel.title}".`);
   };
 
   const activeStyleMeta =
@@ -1672,6 +1982,78 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
                         ngay sau khi dịch xong nếu chương vẫn còn chữ Hán
                       </span>
                     </label>
+
+                    {onAutoSyncNovel && (
+                      <label className="flex items-start gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          disabled={isBatchRunning}
+                          checked={autoSyncAfterBatch}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setAutoSyncAfterBatch(checked);
+                            try {
+                              localStorage.setItem(
+                                'vanmaccac_auto_sync_after_batch_v1',
+                                checked ? '1' : '0'
+                              );
+                            } catch {
+                              // ignore storage errors
+                            }
+                          }}
+                          className="mt-0.5 rounded accent-[#2C5E4F]"
+                        />
+                        <span>
+                          <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                            Tự đồng bộ lên Supabase ở nền
+                          </strong>{' '}
+                          sau khi dịch hàng loạt hoàn tất
+                        </span>
+                      </label>
+                    )}
+
+                    <label className="flex items-start gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        disabled={isBatchRunning}
+                        checked={continueOnError}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setContinueOnError(checked);
+                          try {
+                            localStorage.setItem(
+                              'vanmaccac_batch_continue_on_error_v1',
+                              checked ? '1' : '0'
+                            );
+                          } catch {
+                            // ignore storage errors
+                          }
+                        }}
+                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                      />
+                      <span>
+                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                          Tự retry 2 lần (429/503) &amp; bỏ qua chương lỗi
+                        </strong>{' '}
+                        để hàng đợi chạy tiếp đến hết
+                      </span>
+                    </label>
+
+                    <label className="flex items-start gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        disabled={isBatchRunning}
+                        checked={notifyOnComplete}
+                        onChange={(e) => toggleNotifyOnComplete(e.target.checked)}
+                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                      />
+                      <span>
+                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                          Thông báo trình duyệt &amp; âm báo nhẹ
+                        </strong>{' '}
+                        khi dịch hoàn tất hàng đợi
+                      </span>
+                    </label>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 content-start">
@@ -1711,9 +2093,9 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
                       </select>
                     </div>
 
-                    <div className="space-y-1 sm:col-span-2">
+                    <div className="space-y-1">
                       <label className="block text-[11px] font-medium text-[#666058] dark:text-[#9D978E]">
-                        Nghỉ giữa các chương (tránh Rate Limit)
+                        Nghỉ giữa các chương (Rate Limit)
                       </label>
                       <select
                         disabled={isBatchRunning}
@@ -1727,6 +2109,27 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
                         <option value={2500}>2,5 giây — An toàn RPM thấp</option>
                         <option value={5000}>5,0 giây — Chống nghẽn chặt</option>
                       </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-medium text-[#666058] dark:text-[#9D978E]">
+                        Số luồng dịch song song
+                      </label>
+                      <select
+                        disabled={isBatchRunning}
+                        value={concurrency}
+                        onChange={(e) => updateConcurrency(Number(e.target.value) as 1 | 2 | 3)}
+                        className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] disabled:opacity-50"
+                      >
+                        <option value={1}>1 luồng (tuần tự · nối mạch chuẩn)</option>
+                        <option value={2}>2 luồng song song (nhanh ~2x)</option>
+                        <option value={3}>3 luồng song song (tối đa · nhiều key)</option>
+                      </select>
+                      {concurrency > 1 && (
+                        <p className="text-[10.5px] text-[#666058] dark:text-[#9D978E]">
+                          Sẽ dùng ngữ cảnh từ các chương đã dịch xong trước đó.
+                        </p>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -2041,6 +2444,39 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
         </div>
       )}
 
+      {autoSyncBanner && (
+        <div
+          className={`px-4 py-2.5 rounded-md border text-xs flex items-center justify-between gap-3 ${
+            autoSyncBanner.status === 'syncing'
+              ? 'border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-[#2C5E4F] dark:text-[#6EE7B7]'
+              : autoSyncBanner.status === 'ok'
+              ? 'border-[#2C5E4F]/40 bg-[#2C5E4F]/10 text-[#2C5E4F] dark:text-[#6EE7B7]'
+              : 'border-[#9A3412]/35 bg-[#9A3412]/5 text-[#9A3412] dark:text-[#FCA5A5]'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {autoSyncBanner.status === 'syncing' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : autoSyncBanner.status === 'ok' ? (
+              <CloudUpload className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span className="truncate">{autoSyncBanner.message}</span>
+          </div>
+          {autoSyncBanner.status !== 'syncing' && (
+            <button
+              type="button"
+              onClick={() => setAutoSyncBanner(null)}
+              className="p-0.5 rounded opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+              aria-label="Đóng thông báo đồng bộ"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
       {!isBatchRunning &&
         checkpoint &&
         checkpoint.novelId === novel.id &&
@@ -2136,18 +2572,150 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
               </button>
             </div>
 
-            <button
-              type="button"
-              disabled={isBatchRunning || selectedChapterIds.size === 0}
-              onClick={() => void handleStartBatchTranslation()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] disabled:opacity-45 dark:bg-[#5B9A84] dark:text-[#0D0F0E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span className="tabular-nums">
-                Dịch Hàng Loạt ({selectedChapterIds.size} chương)
-              </span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onAddGlossaryEntry && (
+                <button
+                  type="button"
+                  disabled={isBatchRunning || extractingTerms}
+                  onClick={() => void handleExtractTermsFromRaw()}
+                  title="Dùng AI quét trước các chương Raw đã chọn (hoặc 3 chương chưa dịch đầu) để rút trích tên nhân vật, cảnh giới, tông môn vào Từ điển"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[#2C5E4F]/45 text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/10 disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {extractingTerms ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  <span>{extractingTerms ? 'Đang rút trích...' : 'Rút trích Raw'}</span>
+                </button>
+              )}
+
+              <select
+                aria-label="Số luồng dịch song song"
+                disabled={isBatchRunning}
+                value={concurrency}
+                onChange={(e) => updateConcurrency(Number(e.target.value) as 1 | 2 | 3)}
+                title="Chọn số chương dịch song song cùng lúc"
+                className="px-2 py-2 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] disabled:opacity-45 cursor-pointer"
+              >
+                <option value={1}>1 luồng</option>
+                <option value={2}>2 luồng</option>
+                <option value={3}>3 luồng</option>
+              </select>
+
+              <button
+                type="button"
+                disabled={isBatchRunning || selectedChapterIds.size === 0}
+                onClick={() => void handleStartBatchTranslation()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] disabled:opacity-45 dark:bg-[#5B9A84] dark:text-[#0D0F0E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span className="tabular-nums">
+                  Dịch Hàng Loạt ({selectedChapterIds.size} chương)
+                </span>
+              </button>
+            </div>
           </div>
+
+          {showExtractedPanel && extractedTerms.length > 0 && (
+            <div className="px-5 py-4 border-b border-[#E3DDD1] dark:border-[#232725] bg-[#2C5E4F]/[0.04] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                  AI đề xuất {extractedTerms.length} tên riêng &amp; cảnh giới từ Raw (đã chọn{' '}
+                  {extractedTerms.filter((t) => t.selected).length})
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExtractedTerms((prev) => {
+                        const allOn = prev.every((item) => item.selected);
+                        return prev.map((item) => ({ ...item, selected: !allOn }));
+                      })
+                    }
+                    className="px-2.5 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[11px] text-[#57524C] dark:text-[#A8A29B] cursor-pointer"
+                  >
+                    Đảo chọn tất cả
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCommitExtractedTerms}
+                    className="px-3 py-1 rounded bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#5B9A84] dark:text-[#0D0F0E] text-[11px] font-semibold cursor-pointer"
+                  >
+                    Thêm vào Từ điển ({extractedTerms.filter((t) => t.selected).length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowExtractedPanel(false)}
+                    className="p-1 rounded text-[#666058] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
+                    aria-label="Đóng bảng rút trích"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-0.5">
+                {extractedTerms.map((term, idx) => (
+                  <div
+                    key={`${term.hanzi}-${idx}`}
+                    className={`flex items-center gap-2 p-2 rounded border text-xs ${
+                      term.selected
+                        ? 'border-[#2C5E4F]/40 bg-[#FBF9F5] dark:bg-[#141715]'
+                        : 'border-[#E3DDD1] dark:border-[#232725] opacity-60 bg-[#F5F1E8]/50 dark:bg-[#0F1210]'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={term.selected}
+                      onChange={(e) =>
+                        setExtractedTerms((prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, selected: e.target.checked } : item
+                          )
+                        )
+                      }
+                      className="rounded accent-[#2C5E4F] shrink-0"
+                    />
+                    <span className="font-semibold text-[#9A3412] dark:text-[#E07A5F] shrink-0">
+                      {term.hanzi}
+                    </span>
+                    <input
+                      type="text"
+                      value={term.vietnamese}
+                      onChange={(e) =>
+                        setExtractedTerms((prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, vietnamese: e.target.value } : item
+                          )
+                        )
+                      }
+                      className="min-w-0 flex-1 px-1.5 py-0.5 rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-transparent text-[#1C1917] dark:text-[#EAE6DF] text-xs"
+                    />
+                    <select
+                      value={term.category}
+                      onChange={(e) =>
+                        setExtractedTerms((prev) =>
+                          prev.map((item, i) =>
+                            i === idx
+                              ? { ...item, category: e.target.value as GlossaryEntry['category'] }
+                              : item
+                          )
+                        )
+                      }
+                      className="px-1 py-0.5 rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[10.5px] text-[#57524C] dark:text-[#A8A29B] shrink-0"
+                    >
+                      <option value="Nhân Vật">Nhân Vật</option>
+                      <option value="Cảnh Giới">Cảnh Giới</option>
+                      <option value="Tông Môn">Tông Môn</option>
+                      <option value="Công Pháp">Công Pháp</option>
+                      <option value="Khác">Khác</option>
+                    </select>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Header Row 2: Sorting, Status Filtering & Search */}
           <div className="px-5 py-3 border-b border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#121513] space-y-2.5">

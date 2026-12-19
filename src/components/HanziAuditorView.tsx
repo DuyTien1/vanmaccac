@@ -123,11 +123,15 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
   // Manual quick replacements keyed by issue.id
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [singleFixingId, setSingleFixingId] = useState<string | null>(null);
+  const [autoFixAllMode, setAutoFixAllMode] = useState<'local_only' | 'local_and_ai'>('local_and_ai');
   const [batchProgress, setBatchProgress] = useState<{
     running: boolean;
     done: number;
     total: number;
     currentLabel: string;
+    reducedChars?: number;
+    repairedParagraphs?: number;
+    isWholeBook?: boolean;
   } | null>(null);
   const cancelBatchRef = useRef(false);
 
@@ -357,6 +361,23 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
     [rangeScan.issues]
   );
 
+  const chaptersWithHanziInNovel = useMemo(() => {
+    if (!novel) return [];
+    const list: Array<{ id: string; number: number; title: string; leftoverCount: number }> = [];
+    for (const ch of novel.chapters) {
+      const text = committedRange.target === 'translated' ? ch.translatedText : ch.rawText;
+      if (!text.trim()) continue;
+      const hanziMatches = scanLeftoverHanzi(text, false, scopedGlossary).matches.filter(
+        (m) => m.kind === 'hanzi' || m.kind === 'parenthetical_note'
+      );
+      if (hanziMatches.length > 0) {
+        const totalChars = hanziMatches.reduce((sum, m) => sum + m.text.length, 0);
+        list.push({ id: ch.id, number: ch.number, title: ch.title, leftoverCount: totalChars });
+      }
+    }
+    return list;
+  }, [novel, committedRange.target, scopedGlossary]);
+
   const focusIssueInPane = (issue: RangeAuditIssue) => {
     setFocusedIssue(issue);
     onSelectChapter(novel.id, issue.chapterId);
@@ -513,6 +534,163 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
     } catch (err) {
       setErrorMsg(
         `Đã sửa ${successCount}/${selectedParagraphUnits.length} đoạn thì gặp lỗi: ${
+          err instanceof Error ? err.message : 'Lỗi không xác định'
+        }`
+      );
+    } finally {
+      setBatchProgress(null);
+    }
+  };
+
+  // Auto-fix leftover Hanzi across all affected chapters in the novel
+  const handleAutoFixAllChapters = async () => {
+    if (!novel) return;
+    if (chaptersWithHanziInNovel.length === 0) {
+      setNotice('Không còn chương nào bị sót Hán tự để tự sửa.');
+      return;
+    }
+
+    cancelBatchRef.current = false;
+    setErrorMsg(null);
+    setNotice(null);
+
+    const countHanziChars = (txt: string) =>
+      scanLeftoverHanzi(txt, false, scopedGlossary)
+        .matches.filter((m) => m.kind === 'hanzi' || m.kind === 'parenthetical_note')
+        .reduce((sum, m) => sum + m.text.length, 0);
+
+    let workingNovel = novel;
+    let changedChapters = 0;
+    let totalReducedChars = 0;
+    let totalAiParagraphs = 0;
+    const totalChapters = chaptersWithHanziInNovel.length;
+
+    setBatchProgress({
+      running: true,
+      done: 0,
+      total: totalChapters,
+      currentLabel: '',
+      reducedChars: 0,
+      repairedParagraphs: 0,
+      isWholeBook: true,
+    });
+
+    try {
+      for (let idx = 0; idx < totalChapters; idx++) {
+        if (cancelBatchRef.current) {
+          setNotice(
+            `Đã dừng sau ${idx}/${totalChapters} chương · Đã giảm ${totalReducedChars} Hán tự sót${
+              totalAiParagraphs > 0 ? ` · AI sửa ${totalAiParagraphs} đoạn` : ''
+            }.`
+          );
+          break;
+        }
+
+        const targetMeta = chaptersWithHanziInNovel[idx];
+        const ch = workingNovel.chapters.find((c) => c.id === targetMeta.id);
+        if (!ch) continue;
+
+        const originalText = committedRange.target === 'translated' ? ch.translatedText : ch.rawText;
+        const beforeChars = countHanziChars(originalText);
+
+        setBatchProgress({
+          running: true,
+          done: idx,
+          total: totalChapters,
+          currentLabel: `Chương ${targetMeta.number}: lọc ngoặc chú thích`,
+          reducedChars: totalReducedChars,
+          repairedParagraphs: totalAiParagraphs,
+          isWholeBook: true,
+        });
+
+        let localCleaned = stripParentheticalHanziNotes(originalText);
+        if (committedRange.target === 'translated') {
+          localCleaned = normalizeCjkPunctuation(localCleaned);
+        }
+
+        let chapterChanged = false;
+        if (localCleaned !== originalText) {
+          chapterChanged = true;
+          onUpdateChapterText(workingNovel.id, ch.id, committedRange.target, localCleaned);
+          workingNovel = {
+            ...workingNovel,
+            chapters: workingNovel.chapters.map((c) =>
+              c.id === ch.id
+                ? committedRange.target === 'translated'
+                  ? { ...c, translatedText: localCleaned }
+                  : { ...c, rawText: localCleaned }
+                : c
+            ),
+          };
+        }
+
+        let afterChars = countHanziChars(localCleaned);
+
+        if (autoFixAllMode === 'local_and_ai' && afterChars > 0) {
+          const lines = localCleaned.split('\n');
+          const paragraphIndices: number[] = [];
+          lines.forEach((line, lineIdx) => {
+            if (
+              line.trim() &&
+              scanLeftoverHanzi(line, false, scopedGlossary).matches.some(
+                (m) => m.kind === 'hanzi' || m.kind === 'parenthetical_note'
+              )
+            ) {
+              paragraphIndices.push(lineIdx);
+            }
+          });
+
+          for (let pPos = 0; pPos < paragraphIndices.length; pPos++) {
+            if (cancelBatchRef.current) break;
+            const pIdx = paragraphIndices[pPos];
+            setBatchProgress({
+              running: true,
+              done: idx,
+              total: totalChapters,
+              currentLabel: `Chương ${targetMeta.number} · AI sửa đoạn ${pPos + 1}/${paragraphIndices.length}`,
+              reducedChars: totalReducedChars,
+              repairedParagraphs: totalAiParagraphs,
+              isWholeBook: true,
+            });
+            workingNovel = await repairParagraphWithAI(ch.id, pIdx, workingNovel);
+            totalAiParagraphs++;
+            chapterChanged = true;
+          }
+
+          const refreshedCh = workingNovel.chapters.find((c) => c.id === ch.id);
+          const refreshedText = refreshedCh
+            ? committedRange.target === 'translated'
+              ? refreshedCh.translatedText
+              : refreshedCh.rawText
+            : localCleaned;
+          afterChars = countHanziChars(refreshedText);
+        }
+
+        const delta = Math.max(0, beforeChars - afterChars);
+        totalReducedChars += delta;
+        if (chapterChanged) changedChapters++;
+
+        setBatchProgress({
+          running: true,
+          done: idx + 1,
+          total: totalChapters,
+          currentLabel: `Hoàn tất Chương ${targetMeta.number}`,
+          reducedChars: totalReducedChars,
+          repairedParagraphs: totalAiParagraphs,
+          isWholeBook: true,
+        });
+      }
+
+      if (!cancelBatchRef.current) {
+        setNotice(
+          `Hoàn tất tự sửa ${changedChapters}/${totalChapters} chương · Đã giảm ${totalReducedChars} Hán tự sót${
+            totalAiParagraphs > 0 ? ` · AI vá ${totalAiParagraphs} đoạn` : ''
+          }.`
+        );
+      }
+    } catch (err) {
+      setErrorMsg(
+        `Đã xử lý ${changedChapters}/${totalChapters} chương (giảm ${totalReducedChars} Hán tự) thì gặp lỗi: ${
           err instanceof Error ? err.message : 'Lỗi không xác định'
         }`
       );
@@ -1000,6 +1178,33 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
               <span>Áp dụng Từ điển</span>
             </button>
 
+            {!batchProgress && chaptersWithHanziInNovel.length > 0 && (
+              <div className="inline-flex items-center rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] overflow-hidden shrink-0">
+                <select
+                  aria-label="Chế độ tự sửa hàng loạt"
+                  value={autoFixAllMode}
+                  onChange={(e) =>
+                    setAutoFixAllMode(e.target.value as 'local_only' | 'local_and_ai')
+                  }
+                  className="px-2 py-1.5 text-[11px] bg-transparent text-[#57524C] dark:text-[#A8A29B] border-r border-[#E5DFD3] dark:border-[#242826] focus:outline-none cursor-pointer"
+                >
+                  <option value="local_and_ai">Lọc ngoặc + AI</option>
+                  <option value="local_only">Chỉ lọc ngoặc</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => void handleAutoFixAllChapters()}
+                  title="Tự động lọc ngoặc chú thích Hán tự (và gọi AI vá đoạn còn sót nếu bật) cho toàn bộ các chương đang còn Hán tự"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/10 whitespace-nowrap cursor-pointer"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  <span className="tabular-nums">
+                    Tự sửa ({chaptersWithHanziInNovel.length} chương)
+                  </span>
+                </button>
+              </div>
+            )}
+
             {batchProgress ? (
               <button
                 type="button"
@@ -1031,12 +1236,45 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
       </div>
 
       {batchProgress && (
-        <div className="px-4 py-3 text-xs rounded-lg border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-[#2C5E4F] dark:text-[#6EE7B7] flex items-center gap-3">
-          <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-          <span className="tabular-nums">
-            Đang đọc ngữ cảnh trước/sau và dịch lại đoạn {batchProgress.done + 1}/
-            {batchProgress.total}: <strong>{batchProgress.currentLabel}</strong>
-          </span>
+        <div className="px-4 py-3 text-xs rounded-lg border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-[#2C5E4F] dark:text-[#6EE7B7] space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              <span className="tabular-nums truncate">
+                {batchProgress.isWholeBook ? (
+                  <>
+                    Đang tự sửa chương {Math.min(batchProgress.done + 1, batchProgress.total)}/
+                    {batchProgress.total}: <strong>{batchProgress.currentLabel}</strong>
+                  </>
+                ) : (
+                  <>
+                    Đang đọc ngữ cảnh trước/sau và dịch lại đoạn {batchProgress.done + 1}/
+                    {batchProgress.total}: <strong>{batchProgress.currentLabel}</strong>
+                  </>
+                )}
+              </span>
+            </div>
+            {batchProgress.isWholeBook && (
+              <span className="font-mono-code tabular-nums text-[11px] shrink-0">
+                Giảm {batchProgress.reducedChars ?? 0} Hán tự
+                {(batchProgress.repairedParagraphs ?? 0) > 0
+                  ? ` · AI ${batchProgress.repairedParagraphs} đoạn`
+                  : ''}
+              </span>
+            )}
+          </div>
+          <div className="w-full h-1.5 rounded-full bg-[#2C5E4F]/15 overflow-hidden">
+            <div
+              className="h-full bg-[#2C5E4F] dark:bg-[#6EE7B7] transition-all duration-300"
+              style={{
+                width: `${
+                  batchProgress.total > 0
+                    ? Math.min(100, Math.round((batchProgress.done / batchProgress.total) * 100))
+                    : 0
+                }%`,
+              }}
+            />
+          </div>
         </div>
       )}
 

@@ -1687,4 +1687,139 @@ export async function overwriteNovelViaAdminServer(
   };
 }
 
+export function mergeReadingProgressMaps(
+  local: Record<string, NovelReadingProgress>,
+  remote: Record<string, NovelReadingProgress>
+): { merged: Record<string, NovelReadingProgress>; changed: boolean } {
+  const merged: Record<string, NovelReadingProgress> = { ...local };
+  let changed = false;
+
+  for (const [novelId, remoteProg] of Object.entries(remote)) {
+    if (!remoteProg || typeof remoteProg !== 'object') continue;
+    const localProg = local[novelId];
+    if (!localProg) {
+      merged[novelId] = remoteProg;
+      changed = true;
+      continue;
+    }
+
+    const localTs = Number(localProg.updatedAt) || 0;
+    const remoteTs = Number(remoteProg.updatedAt) || 0;
+    const remoteIsNewer = remoteTs > localTs;
+
+    const readSet = new Set<string>([
+      ...(Array.isArray(localProg.readChapterIds) ? localProg.readChapterIds : []),
+      ...(Array.isArray(remoteProg.readChapterIds) ? remoteProg.readChapterIds : []),
+    ]);
+    const readChapterIds = Array.from(readSet);
+
+    const localScroll = localProg.scrollByChapter || {};
+    const remoteScroll = remoteProg.scrollByChapter || {};
+    const scrollByChapter: Record<string, number> = { ...localScroll };
+    for (const [chId, pct] of Object.entries(remoteScroll)) {
+      if (typeof pct !== 'number') continue;
+      if (!(chId in scrollByChapter) || remoteIsNewer) {
+        if (scrollByChapter[chId] !== pct) {
+          scrollByChapter[chId] = pct;
+        }
+      }
+    }
+
+    const bookmarkMap = new Map<string, NovelReadingProgress['bookmarks'][number]>();
+    for (const bm of Array.isArray(localProg.bookmarks) ? localProg.bookmarks : []) {
+      bookmarkMap.set(bm.id, bm);
+    }
+    for (const bm of Array.isArray(remoteProg.bookmarks) ? remoteProg.bookmarks : []) {
+      const existing = bookmarkMap.get(bm.id);
+      const bmTs = bm.updatedAt || bm.createdAt || 0;
+      const exTs = existing ? existing.updatedAt || existing.createdAt || 0 : -1;
+      if (!existing || bmTs > exTs) {
+        bookmarkMap.set(bm.id, bm);
+      }
+    }
+    const bookmarks = Array.from(bookmarkMap.values());
+
+    const nextLastChapterId = remoteIsNewer
+      ? remoteProg.lastChapterId || localProg.lastChapterId
+      : localProg.lastChapterId || remoteProg.lastChapterId;
+    const nextUpdatedAt = Math.max(localTs, remoteTs);
+
+    const sameMeta =
+      nextLastChapterId === localProg.lastChapterId &&
+      nextUpdatedAt === localTs &&
+      readChapterIds.length === (localProg.readChapterIds?.length || 0) &&
+      bookmarks.length === (localProg.bookmarks?.length || 0) &&
+      JSON.stringify(scrollByChapter) === JSON.stringify(localScroll);
+
+    if (!sameMeta) {
+      changed = true;
+      merged[novelId] = {
+        novelId,
+        lastChapterId: nextLastChapterId,
+        scrollByChapter,
+        readChapterIds,
+        bookmarks,
+        updatedAt: nextUpdatedAt,
+      };
+    }
+  }
+
+  return { merged, changed };
+}
+
+export async function fetchReadingProgressFromCloud(
+  userId?: string
+): Promise<Record<string, NovelReadingProgress>> {
+  if (!isSupabaseConfigured || !supabase) return {};
+  const effectiveUserId = userId || DEFAULT_WORKSPACE_USER_ID;
+  const { data, error } = await supabase
+    .from('reading_progress')
+    .select('novel_id, progress, updated_at')
+    .eq('user_id', effectiveUserId);
+
+  if (error || !Array.isArray(data)) return {};
+  const result: Record<string, NovelReadingProgress> = {};
+  for (const row of data as Array<{
+    novel_id: string;
+    progress: NovelReadingProgress | null;
+    updated_at?: number | string | null;
+  }>) {
+    if (!row.novel_id || !row.progress || typeof row.progress !== 'object') continue;
+    const rowTs = Number(row.updated_at) || Number(row.progress.updatedAt) || 0;
+    result[row.novel_id] = {
+      ...row.progress,
+      novelId: row.novel_id,
+      scrollByChapter: row.progress.scrollByChapter || {},
+      readChapterIds: Array.isArray(row.progress.readChapterIds) ? row.progress.readChapterIds : [],
+      bookmarks: Array.isArray(row.progress.bookmarks) ? row.progress.bookmarks : [],
+      updatedAt: rowTs,
+    };
+  }
+  return result;
+}
+
+export async function upsertReadingProgressToCloud(
+  userId: string | undefined,
+  novelId: string,
+  progress: NovelReadingProgress
+): Promise<void> {
+  if (!isSupabaseConfigured || !supabase || !novelId) return;
+  const effectiveUserId = userId || DEFAULT_WORKSPACE_USER_ID;
+  const now = Number(progress.updatedAt) || Date.now();
+  await supabase.from('reading_progress').upsert(
+    {
+      user_id: effectiveUserId,
+      novel_id: novelId,
+      progress: {
+        ...progress,
+        novelId,
+        updatedAt: now,
+      },
+      updated_at: now,
+    },
+    { onConflict: 'user_id,novel_id' }
+  );
+}
+
+
 

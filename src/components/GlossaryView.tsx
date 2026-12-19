@@ -4,8 +4,10 @@ import {
   BarChart3,
   CheckCircle2,
   Download,
+  GitMerge,
   Loader2,
   Plus,
+  Replace,
   Search,
   Sparkles,
   Trash2,
@@ -56,6 +58,13 @@ interface GlossaryViewProps {
       novelId?: string;
     }>
   ) => void;
+  onBulkRenameInNovel?: (
+    novelId: string,
+    oldTerm: string,
+    newTerm: string,
+    options: { caseSensitive: boolean; updateGlossary: boolean }
+  ) => { replacedCount: number; affectedChapters: number };
+  onMergeDuplicates?: (keepEntries: GlossaryEntry[], removeIds: string[]) => void;
 }
 
 const CATEGORIES: GlossaryEntry['category'][] = [
@@ -131,6 +140,8 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
   onUpdateEntry,
   onDeleteEntry,
   onBulkImport,
+  onBulkRenameInNovel,
+  onMergeDuplicates,
 }) => {
   const [hanzi, setHanzi] = useState('');
   const [vietnamese, setVietnamese] = useState('');
@@ -142,6 +153,16 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
   const [bulkText, setBulkText] = useState('');
   const [bulkNovelId, setBulkNovelId] = useState<string>('');
   const [showBulk, setShowBulk] = useState(false);
+  const [showBulkRename, setShowBulkRename] = useState(false);
+  const [renameNovelId, setRenameNovelId] = useState<string>(activeNovelId || novels[0]?.id || '');
+  const [renameOld, setRenameOld] = useState('');
+  const [renameNew, setRenameNew] = useState('');
+  const [renameCaseSensitive, setRenameCaseSensitive] = useState(true);
+  const [renameUpdateGlossary, setRenameUpdateGlossary] = useState(true);
+  const [renameFeedback, setRenameFeedback] = useState<string | null>(null);
+  const [showMergeDupes, setShowMergeDupes] = useState(false);
+  const [dupeChoices, setDupeChoices] = useState<Record<string, string>>({});
+  const [dupeFeedback, setDupeFeedback] = useState<string | null>(null);
 
   // Frequency analysis state
   const [freqNovelId, setFreqNovelId] = useState<string>(activeNovelId || '__all__');
@@ -202,6 +223,104 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
     a.download = 'tu-dien-tien-hiep.txt';
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const renamePreview = useMemo(() => {
+    const oldVal = renameOld;
+    if (!oldVal || !renameNovelId) {
+      return { totalHits: 0, affectedChapters: 0, sampleSnippet: '' };
+    }
+    const targetNovel = novels.find((n) => n.id === renameNovelId);
+    if (!targetNovel) {
+      return { totalHits: 0, affectedChapters: 0, sampleSnippet: '' };
+    }
+    const escaped = oldVal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(escaped, renameCaseSensitive ? 'g' : 'gi');
+    let totalHits = 0;
+    let affectedChapters = 0;
+    let sampleSnippet = '';
+    for (const ch of targetNovel.chapters) {
+      if (!ch.translatedText) continue;
+      const matches = ch.translatedText.match(regex);
+      if (matches && matches.length > 0) {
+        totalHits += matches.length;
+        affectedChapters++;
+        if (!sampleSnippet) {
+          const idx = renameCaseSensitive
+            ? ch.translatedText.indexOf(oldVal)
+            : ch.translatedText.toLowerCase().indexOf(oldVal.toLowerCase());
+          if (idx >= 0) {
+            const start = Math.max(0, idx - 32);
+            const end = Math.min(ch.translatedText.length, idx + oldVal.length + 32);
+            sampleSnippet = `Ch.${ch.number}: …${ch.translatedText.slice(start, end).replace(/\s+/g, ' ')}…`;
+          }
+        }
+      }
+    }
+    return { totalHits, affectedChapters, sampleSnippet };
+  }, [novels, renameNovelId, renameOld, renameCaseSensitive]);
+
+  const handleApplyBulkRename = () => {
+    if (!onBulkRenameInNovel || !renameNovelId || !renameOld || !renameNew) return;
+    if (renameOld === renameNew) {
+      setRenameFeedback('Tên cũ và tên mới đang giống nhau.');
+      return;
+    }
+    const result = onBulkRenameInNovel(renameNovelId, renameOld, renameNew, {
+      caseSensitive: renameCaseSensitive,
+      updateGlossary: renameUpdateGlossary,
+    });
+    if (result.replacedCount === 0) {
+      setRenameFeedback(`Không tìm thấy "${renameOld}" trong các chương đã dịch của truyện này.`);
+      return;
+    }
+    setRenameFeedback(
+      `Đã đổi "${renameOld}" → "${renameNew}" tại ${result.replacedCount} vị trí trong ${result.affectedChapters} chương${
+        renameUpdateGlossary ? ' (kèm cập nhật Từ điển nếu khớp).' : '.'
+      }`
+    );
+    setRenameOld('');
+    setRenameNew('');
+  };
+
+  const duplicateGroups = useMemo(() => {
+    const grouped = new Map<string, GlossaryEntry[]>();
+    for (const g of glossary) {
+      const h = g.hanzi.trim();
+      if (!h) continue;
+      const key = `${g.novelId || ''}::${h}`;
+      const arr = grouped.get(key) || [];
+      arr.push(g);
+      grouped.set(key, arr);
+    }
+    return Array.from(grouped.entries())
+      .filter(([, items]) => items.length > 1)
+      .map(([key, items]) => ({
+        key,
+        hanzi: items[0].hanzi.trim(),
+        novelId: items[0].novelId,
+        items,
+      }))
+      .sort((a, b) => b.items.length - a.items.length || a.hanzi.localeCompare(b.hanzi));
+  }, [glossary]);
+
+  const handleMergeGroupList = (groups: typeof duplicateGroups) => {
+    if (!onMergeDuplicates || groups.length === 0) return;
+    const keepEntries: GlossaryEntry[] = [];
+    const removeIds: string[] = [];
+    for (const grp of groups) {
+      const chosenId = dupeChoices[grp.key] || grp.items[0].id;
+      const keep = grp.items.find((it) => it.id === chosenId) || grp.items[0];
+      keepEntries.push(keep);
+      for (const it of grp.items) {
+        if (it.id !== keep.id) removeIds.push(it.id);
+      }
+    }
+    if (removeIds.length === 0) return;
+    onMergeDuplicates(keepEntries, removeIds);
+    setDupeFeedback(
+      `Đã gộp ${groups.length} nhóm trùng chữ Hán và loại bỏ ${removeIds.length} mục dư thừa.`
+    );
   };
 
   const scopedGlossary = useMemo(() => {
@@ -439,7 +558,39 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {onMergeDuplicates && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowMergeDupes((v) => !v);
+                setDupeFeedback(null);
+              }}
+              className={`inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-full border cursor-pointer transition-colors tabular-nums ${
+                duplicateGroups.length > 0
+                  ? 'border-[#9A3412]/45 bg-[#FFF7ED] dark:bg-[#2A1B14] text-[#9A3412] dark:text-[#FDBA74] hover:bg-[#FFEDD5] dark:hover:bg-[#362219]'
+                  : 'border-[var(--line-2)] bg-[var(--card)] text-[var(--muted)] hover:bg-[var(--card-2)]'
+              }`}
+            >
+              <GitMerge className="w-3.5 h-3.5" />
+              <span>Gộp trùng ({duplicateGroups.length})</span>
+            </button>
+          )}
+          {onBulkRenameInNovel && novels.length > 0 && (
+            <button
+              onClick={() => {
+                setShowBulkRename((v) => !v);
+                setRenameFeedback(null);
+                if (!renameNovelId && novels[0]?.id) {
+                  setRenameNovelId(activeNovelId || novels[0].id);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-full border border-[var(--accent)]/45 bg-[var(--card)] text-[var(--accent-text)] hover:bg-[var(--accent-soft)] cursor-pointer transition-colors"
+            >
+              <Replace className="w-3.5 h-3.5" />
+              <span>Đổi tên hàng loạt</span>
+            </button>
+          )}
           <button
             onClick={() => setShowBulk((v) => !v)}
             className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-full border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] hover:bg-[var(--card-2)] cursor-pointer transition-colors"
@@ -456,6 +607,236 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
           </button>
         </div>
       </div>
+
+      {showMergeDupes && onMergeDuplicates && (
+        <div className="tendly-card p-5 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-[var(--ink)]">
+                Tự phát hiện &amp; gộp mục từ điển trùng chữ Hán
+              </h2>
+              <p className="text-xs text-[var(--muted)]">
+                Phát hiện các mục có cùng chữ Hán trong cùng phạm vi (Dùng chung hoặc cùng một bộ truyện). Chọn bản dịch muốn giữ lại rồi gộp.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {duplicateGroups.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleMergeGroupList(duplicateGroups)}
+                  className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-[var(--accent)] text-[var(--accent-ink)] text-xs font-semibold hover:bg-[var(--accent-hi)] cursor-pointer"
+                >
+                  <GitMerge className="w-3.5 h-3.5" />
+                  <span>Gộp tất cả ({duplicateGroups.length} nhóm)</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowMergeDupes(false)}
+                className="p-1.5 rounded-full hover:bg-[var(--card-2)] text-[var(--muted)] cursor-pointer"
+                aria-label="Đóng bảng gộp trùng"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {dupeFeedback && (
+            <div className="px-3.5 py-2 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] text-xs flex items-center gap-2">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>{dupeFeedback}</span>
+            </div>
+          )}
+
+          {duplicateGroups.length === 0 ? (
+            <div className="px-3.5 py-3 rounded-lg border border-[var(--line)] bg-[var(--card-2)] text-xs text-[var(--muted)] flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-[var(--accent-text)] shrink-0" />
+              <span>Từ điển sạch sẽ — không phát hiện chữ Hán bị trùng lặp trong cùng phạm vi.</span>
+            </div>
+          ) : (
+            <div className="max-h-[300px] overflow-y-auto space-y-2.5 pr-1">
+              {duplicateGroups.map((grp) => {
+                const chosenId = dupeChoices[grp.key] || grp.items[0].id;
+                const scopeLabel = grp.novelId
+                  ? `Riêng: ${novelTitleById.get(grp.novelId) || 'Truyện'}`
+                  : 'Dùng chung';
+                return (
+                  <div
+                    key={grp.key}
+                    className="p-3 rounded-lg border border-[var(--line)] bg-[var(--card-2)] space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs">
+                        <span className="font-semibold text-[#9A3412] dark:text-[#E07A5F]">
+                          {grp.hanzi}
+                        </span>
+                        <span className="text-[var(--muted)]">·</span>
+                        <span className="text-[var(--muted)]">{scopeLabel}</span>
+                        <span className="text-[var(--muted)]">·</span>
+                        <span className="text-[var(--muted)] tabular-nums">
+                          {grp.items.length} bản ghi
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleMergeGroupList([grp])}
+                        className="px-2.5 py-1 text-[11px] font-semibold rounded-md border border-[var(--accent)]/45 text-[var(--accent-text)] hover:bg-[var(--accent-soft)] cursor-pointer"
+                      >
+                        Gộp nhóm này
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {grp.items.map((item) => {
+                        const checked = item.id === chosenId;
+                        return (
+                          <label
+                            key={item.id}
+                            className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md border text-xs cursor-pointer transition-colors ${
+                              checked
+                                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--ink)] font-medium'
+                                : 'border-[var(--line)] bg-[var(--card)] text-[var(--muted)] hover:text-[var(--ink)]'
+                            }`}
+                          >
+                            <input
+                              type="radio"
+                              name={`dupe-${grp.key}`}
+                              checked={checked}
+                              onChange={() =>
+                                setDupeChoices((prev) => ({ ...prev, [grp.key]: item.id }))
+                              }
+                              className="accent-[#2C5E4F]"
+                            />
+                            <span>{item.vietnamese}</span>
+                            <span className="text-[10px] opacity-75">({item.category})</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {showBulkRename && onBulkRenameInNovel && (
+        <div className="tendly-card p-5 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-[var(--ink)]">
+                Đổi tên nhân vật / thuật ngữ hàng loạt trên toàn bộ truyện
+              </h2>
+              <p className="text-xs text-[var(--muted)]">
+                Thay thế đồng bộ trên mọi chương đã dịch và tùy chọn cập nhật luôn Từ điển để giữ nhất quán các chương sau.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowBulkRename(false)}
+              className="p-1.5 rounded-full hover:bg-[var(--card-2)] text-[var(--muted)] cursor-pointer"
+              aria-label="Đóng đổi tên hàng loạt"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+            <select
+              aria-label="Chọn bộ truyện cần đổi tên"
+              value={renameNovelId}
+              onChange={(e) => {
+                setRenameNovelId(e.target.value);
+                setRenameFeedback(null);
+              }}
+              className="md:col-span-4 px-3 py-2 text-xs rounded-lg border border-[var(--line-2)] bg-[var(--card-2)] text-[var(--ink)]"
+            >
+              {novels.map((n) => (
+                <option key={n.id} value={n.id}>
+                  {n.title} ({n.chapters.length} ch.)
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              value={renameOld}
+              onChange={(e) => {
+                setRenameOld(e.target.value);
+                setRenameFeedback(null);
+              }}
+              placeholder="Tên / thuật ngữ cũ (vd: Lâm Phàm)"
+              className="md:col-span-4 px-3 py-2 text-xs rounded-lg border border-[var(--line-2)] bg-[var(--card-2)] text-[var(--ink)]"
+            />
+            <input
+              type="text"
+              value={renameNew}
+              onChange={(e) => {
+                setRenameNew(e.target.value);
+                setRenameFeedback(null);
+              }}
+              placeholder="Tên / thuật ngữ mới (vd: Lâm Trần)"
+              className="md:col-span-4 px-3 py-2 text-xs rounded-lg border border-[var(--line-2)] bg-[var(--card-2)] text-[var(--ink)]"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-4 text-[var(--muted)]">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={renameCaseSensitive}
+                  onChange={(e) => setRenameCaseSensitive(e.target.checked)}
+                  className="rounded accent-[#2C5E4F]"
+                />
+                <span>Phân biệt HOA/thường</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={renameUpdateGlossary}
+                  onChange={(e) => setRenameUpdateGlossary(e.target.checked)}
+                  className="rounded accent-[#2C5E4F]"
+                />
+                <span>Cập nhật cả Từ điển nếu trùng</span>
+              </label>
+            </div>
+
+            <button
+              type="button"
+              disabled={!renameOld || !renameNew || renamePreview.totalHits === 0}
+              onClick={handleApplyBulkRename}
+              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-[var(--accent)] text-[var(--accent-ink)] text-xs font-semibold hover:bg-[var(--accent-hi)] disabled:opacity-45 cursor-pointer"
+            >
+              <Replace className="w-3.5 h-3.5" />
+              <span>
+                Đổi tên toàn bộ ({renamePreview.totalHits} vị trí)
+              </span>
+            </button>
+          </div>
+
+          {renameOld && (
+            <div className="px-3.5 py-2.5 rounded-lg border border-[var(--line)] bg-[var(--card-2)] text-xs space-y-1">
+              <div className="text-[var(--ink)] font-medium tabular-nums">
+                {renamePreview.totalHits > 0
+                  ? `Xem trước: tìm thấy ${renamePreview.totalHits} vị trí trong ${renamePreview.affectedChapters} chương đã dịch.`
+                  : `Không tìm thấy "${renameOld}" trong bản dịch hiện tại của truyện này.`}
+              </div>
+              {renamePreview.sampleSnippet && (
+                <div className="text-[11px] text-[var(--muted)] truncate">
+                  {renamePreview.sampleSnippet}
+                </div>
+              )}
+            </div>
+          )}
+
+          {renameFeedback && (
+            <div className="px-3.5 py-2 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] text-xs flex items-center gap-2">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>{renameFeedback}</span>
+            </div>
+          )}
+        </div>
+      )}
 
       {showBulk && (
         <div className="tendly-card p-5 space-y-3">

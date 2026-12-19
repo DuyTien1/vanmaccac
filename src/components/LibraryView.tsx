@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   BookMarked,
@@ -37,6 +37,13 @@ import {
   getClampedAspectRatio,
 } from '../utils/imageProcessor';
 import { ImageLightboxModal } from './ImageLightboxModal';
+import {
+  formatByteSize,
+  getOfflineNovelMetaMap,
+  type OfflineNovelMeta,
+  removeNovelOffline,
+  saveNovelOffline,
+} from '../utils/offlineNovelCache';
 
 const STORAGE_LIBRARY_LAYOUT_KEY = 'vanmaccac_library_layout_v1';
 
@@ -119,6 +126,89 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [measuredDims, setMeasuredDims] = useState<
     Record<string, { width: number; height: number }>
   >({});
+  const [offlineMetaMap, setOfflineMetaMap] = useState<Record<string, OfflineNovelMeta>>({});
+  const [offlineBusyId, setOfflineBusyId] = useState<string | null>(null);
+  const [offlineFeedback, setOfflineFeedback] = useState<{
+    kind: 'ok' | 'error';
+    text: string;
+  } | null>(null);
+  const [showAuditSummary, setShowAuditSummary] = useState(false);
+
+  const novelAuditRows = useMemo(() => {
+    return novels.map((n) => {
+      const total = n.chapters.length;
+      const translated = n.chapters.filter((c) => c.translatedText.trim().length > 0).length;
+      const untranslated = n.chapters.filter(
+        (c) => c.rawText.trim().length > 0 && !c.translatedText.trim()
+      ).length;
+      const leftoverChapters = n.chapters.filter(
+        (c) =>
+          c.translatedText.trim().length > 0 &&
+          scanLeftoverHanzi(c.translatedText, false).matches.some(
+            (m) => m.kind === 'hanzi' || m.kind === 'parenthetical_note'
+          )
+      ).length;
+      const gapInfo = detectChapterNumberGaps(n.chapters);
+      const progressPct = total > 0 ? Math.round((translated / total) * 100) : 0;
+      const newRawCount = rawUpdateMap[n.id]?.newCount ?? 0;
+      return {
+        novel: n,
+        total,
+        translated,
+        untranslated,
+        leftoverChapters,
+        missingNumbers: gapInfo.missingNumbers,
+        progressPct,
+        newRawCount,
+      };
+    });
+  }, [novels, rawUpdateMap]);
+
+  useEffect(() => {
+    let active = true;
+    void getOfflineNovelMetaMap().then((map) => {
+      if (active) setOfflineMetaMap(map);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleToggleOfflineNovel = async (target: Novel) => {
+    setOfflineBusyId(target.id);
+    setOfflineFeedback(null);
+    try {
+      const existing = offlineMetaMap[target.id];
+      if (existing) {
+        await removeNovelOffline(target.id);
+        setOfflineMetaMap((prev) => {
+          const next = { ...prev };
+          delete next[target.id];
+          return next;
+        });
+        setOfflineFeedback({
+          kind: 'ok',
+          text: `Đã xóa bản lưu ngoại tuyến của "${target.title}".`,
+        });
+      } else {
+        const meta = await saveNovelOffline(target);
+        setOfflineMetaMap((prev) => ({ ...prev, [target.id]: meta }));
+        setOfflineFeedback({
+          kind: 'ok',
+          text: `Đã lưu trọn bộ "${target.title}" (${meta.chapterCount} chương · ${formatByteSize(
+            meta.sizeBytes
+          )}) để đọc ngoại tuyến qua PWA.`,
+        });
+      }
+    } catch (err) {
+      setOfflineFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Không thể cập nhật bộ nhớ ngoại tuyến.',
+      });
+    } finally {
+      setOfflineBusyId(null);
+    }
+  };
 
   const continueReadingItems = useMemo(() => {
     let progressMap: Record<string, NovelReadingProgress> = {};
@@ -948,6 +1038,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   )}
                 </div>
 
+                <button
+                  type="button"
+                  onClick={() => setShowAuditSummary((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 h-9 px-3 text-xs font-semibold rounded-full border transition-colors whitespace-nowrap cursor-pointer ${
+                    showAuditSummary
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                      : 'border-[var(--line)] bg-[var(--card-2)] text-[var(--muted)] hover:text-[var(--ink)]'
+                  }`}
+                  title="Xem bảng kiểm tra thiếu số chương, chương chưa dịch và tiến độ từng bộ truyện"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Kiểm tra bộ</span>
+                  {novelAuditRows.some((r) => r.missingNumbers.length > 0) && (
+                    <span className="w-2 h-2 rounded-full bg-[var(--bad)]" aria-hidden="true" />
+                  )}
+                </button>
+
                 {/* Layout Switcher: List vs Masonry Visual Feed */}
                 <div
                   className="inline-flex items-center p-1 rounded-full border border-[var(--line)] bg-[var(--card-2)]"
@@ -981,6 +1088,121 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </div>
               </div>
             </div>
+
+            {showAuditSummary && (
+              <div className="pt-3 border-t border-[var(--line)] space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="font-semibold text-[var(--ink)]">
+                    Tổng hợp tiến độ &amp; kiểm tra thiếu số chương ({novelAuditRows.length} bộ)
+                  </div>
+                  <div className="text-[11px] text-[var(--muted)] tabular-nums">
+                    {novelAuditRows.reduce((s, r) => s + r.missingNumbers.length, 0) > 0
+                      ? `Phát hiện ${novelAuditRows.reduce(
+                          (s, r) => s + r.missingNumbers.length,
+                          0
+                        )} số chương bị thiếu`
+                      : 'Tất cả các bộ đang liền mạch số chương'}
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto rounded-xl border border-[var(--line)] bg-[var(--card-2)]/60">
+                  <table className="w-full text-left text-xs border-collapse min-w-[600px]">
+                    <thead>
+                      <tr className="border-b border-[var(--line)] text-[11px] text-[var(--muted)] uppercase tracking-wider">
+                        <th className="py-2.5 px-3 font-semibold">Tác phẩm</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">Đã dịch</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">Chưa dịch</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">Sót Hán</th>
+                        <th className="py-2.5 px-3 font-semibold">Số chương thiếu</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">Thao tác</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--line)] tabular-nums">
+                      {novelAuditRows.map((row) => (
+                        <tr key={row.novel.id} className="hover:bg-[var(--card)]/70">
+                          <td className="py-2.5 px-3">
+                            <div className="font-semibold text-[var(--ink)] truncate max-w-[200px]">
+                              {row.novel.title}
+                            </div>
+                            <div className="flex items-center gap-2 mt-1">
+                              <div className="w-20 h-1.5 rounded-full bg-[var(--line)] overflow-hidden">
+                                <div
+                                  className="h-full bg-[var(--accent)]"
+                                  style={{ width: `${row.progressPct}%` }}
+                                />
+                              </div>
+                              <span className="text-[10.5px] text-[var(--muted)]">
+                                {row.progressPct}% · {row.total} ch.
+                              </span>
+                              {row.newRawCount > 0 && (
+                                <span className="text-[10.5px] font-semibold text-[var(--accent-text)]">
+                                  +{row.newRawCount} mới
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-medium text-[var(--ink)]">
+                            {row.translated}
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <span
+                              className={
+                                row.untranslated > 0
+                                  ? 'font-semibold text-[var(--warn)]'
+                                  : 'text-[var(--muted)]'
+                              }
+                            >
+                              {row.untranslated}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <span
+                              className={
+                                row.leftoverChapters > 0
+                                  ? 'font-semibold text-[var(--bad)]'
+                                  : 'text-[var(--muted)]'
+                              }
+                            >
+                              {row.leftoverChapters} ch.
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            {row.missingNumbers.length === 0 ? (
+                              <span className="text-[11px] font-medium text-[var(--good)]">
+                                Đủ mạch
+                              </span>
+                            ) : (
+                              <span className="text-[11px] font-semibold text-[var(--bad)]">
+                                Thiếu {row.missingNumbers.length}:{' '}
+                                {row.missingNumbers.slice(0, 8).join(', ')}
+                                {row.missingNumbers.length > 8 ? '…' : ''}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                            {row.novel.chapters[0] && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onSelectChapter(
+                                    row.novel.id,
+                                    row.novel.chapters[0].id,
+                                    row.leftoverChapters > 0 && isAdmin ? 'auditor' : 'reader'
+                                  )
+                                }
+                                className="px-2.5 py-1 rounded-full border border-[var(--line-2)] text-[11px] font-semibold text-[var(--ink)] hover:bg-[var(--card)] cursor-pointer"
+                              >
+                                {row.leftoverChapters > 0 && isAdmin ? 'Rà soát' : 'Mở truyện'}
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
 
             {/* Filter Tabs Row */}
             <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
@@ -1522,8 +1744,42 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             ) : null}
                           </h3>
 
-                          {isAdmin && (
-                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={offlineBusyId === novel.id}
+                              onClick={() => void handleToggleOfflineNovel(novel)}
+                              title={
+                                offlineMetaMap[novel.id]
+                                  ? `Đã lưu ngoại tuyến (${formatByteSize(
+                                      offlineMetaMap[novel.id].sizeBytes
+                                    )}) — bấm để gỡ bản lưu`
+                                  : 'Lưu trọn bộ truyện vào thiết bị để đọc ngoại tuyến khi mất mạng'
+                              }
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-full border whitespace-nowrap cursor-pointer transition-colors disabled:opacity-60 ${
+                                offlineMetaMap[novel.id]
+                                  ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                                  : 'border-[var(--line-2)] text-[var(--muted)] hover:text-[var(--accent-text)] hover:bg-[var(--card-2)]'
+                              }`}
+                            >
+                              {offlineBusyId === novel.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : offlineMetaMap[novel.id] ? (
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                              ) : (
+                                <HardDriveDownload className="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {offlineMetaMap[novel.id]
+                                  ? `Ngoại tuyến (${formatByteSize(
+                                      offlineMetaMap[novel.id].sizeBytes
+                                    )})`
+                                  : 'Lưu ngoại tuyến'}
+                              </span>
+                            </button>
+
+                            {isAdmin && (
+                              <>
                               {onPullNewRawChapters &&
                                 (rawUpdateMap[novel.id]?.newCount ?? 0) > 0 && (
                                   <>
@@ -1615,8 +1871,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
-                            </div>
-                          )}
+                              </>
+                            )}
+                          </div>
                         </div>
 
                         <p className="text-sm leading-relaxed text-[var(--muted)] line-clamp-2">
@@ -1878,6 +2135,50 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     <CloudUpload className="w-3.5 h-3.5 text-[var(--accent-text)]" />
                     <span>Đồng bộ truyện đang mở</span>
                   </button>
+                )}
+                <button
+                  type="button"
+                  disabled={offlineBusyId === activeNovel.id}
+                  onClick={() => void handleToggleOfflineNovel(activeNovel)}
+                  className={`w-full inline-flex items-center justify-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-full border cursor-pointer whitespace-nowrap transition-colors disabled:opacity-60 ${
+                    offlineMetaMap[activeNovel.id]
+                      ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                      : 'border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)]'
+                  }`}
+                >
+                  {offlineBusyId === activeNovel.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : offlineMetaMap[activeNovel.id] ? (
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <HardDriveDownload className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {offlineMetaMap[activeNovel.id]
+                      ? `Đã lưu ngoại tuyến (${formatByteSize(
+                          offlineMetaMap[activeNovel.id].sizeBytes
+                        )})`
+                      : 'Lưu đọc ngoại tuyến'}
+                  </span>
+                </button>
+                {offlineFeedback && (
+                  <div
+                    className={`w-full px-3 py-2 rounded-lg text-[11px] flex items-center justify-between gap-2 ${
+                      offlineFeedback.kind === 'ok'
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                        : 'bg-[var(--bad)]/10 text-[var(--bad)]'
+                    }`}
+                  >
+                    <span>{offlineFeedback.text}</span>
+                    <button
+                      type="button"
+                      onClick={() => setOfflineFeedback(null)}
+                      className="p-0.5 opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+                      aria-label="Đóng thông báo ngoại tuyến"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
