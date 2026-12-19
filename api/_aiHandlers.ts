@@ -492,13 +492,11 @@ export async function handleHealthRequest(req: ApiRequestLike, res: ApiResponseL
     return;
   }
   const vaultHealth = getKeyVaultHealthInfo();
-  const hasDatabaseUrl = Boolean(process.env.DATABASE_URL?.trim());
   res.status(200).json({
     ok: true,
     hasServerGeminiKey: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
     hasServerXingchiKey: Boolean(process.env.XINGCHI_API_KEY),
     hasSupabaseEnv: Boolean(process.env.VITE_SUPABASE_URL && process.env.VITE_SUPABASE_ANON_KEY),
-    hasDatabaseUrl,
     ...vaultHealth,
     adminConfigured: isAdminConfigured(),
   });

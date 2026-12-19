@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { Pool } from 'pg';
 import { requireAdminAuth } from './_adminAuth.ts';
 
 export type VaultProvider = 'gemini' | 'xingchi';
@@ -66,12 +67,46 @@ interface DbKeyRow {
   status: VaultKeyStatus;
   usage_count: number | null;
   last_error: string | null;
-  last_used_at: number | null;
-  created_at: number | null;
+  last_used_at: number | string | null;
+  created_at: number | string | null;
 }
 
 const AES_ALGO = 'aes-256-gcm';
 const IV_BYTES = 12;
+
+let cachedVaultPool: Pool | null = null;
+let cachedVaultPoolUrl = '';
+let vaultSchemaInitializedForUrl = '';
+
+function cleanEnvValue(raw: string | undefined): string {
+  if (!raw) return '';
+  let trimmed = raw.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function getNormalizedSupabaseUrl(): string {
+  const raw = cleanEnvValue(process.env.VITE_SUPABASE_URL);
+  if (!raw) return '';
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return '';
+  }
+}
+
+function getServiceRoleKey(): string {
+  return cleanEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY);
+}
+
+function getDatabaseUrl(): string {
+  return cleanEnvValue(process.env.DATABASE_URL);
+}
 
 export function maskApiKey(key: string): string {
   const trimmed = key.trim();
@@ -80,8 +115,8 @@ export function maskApiKey(key: string): string {
 }
 
 function getSupabaseCredentials(): { url: string; serviceRoleKey: string } | null {
-  const url = process.env.VITE_SUPABASE_URL?.trim() || '';
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || '';
+  const url = getNormalizedSupabaseUrl();
+  const serviceRoleKey = getServiceRoleKey();
   if (!url || !serviceRoleKey) return null;
   return { url, serviceRoleKey };
 }
@@ -94,15 +129,101 @@ function getServiceRoleClient(): SupabaseClient | null {
   });
 }
 
+function shouldUseSslForPg(connectionString: string): boolean | { rejectUnauthorized: boolean } {
+  const lower = connectionString.toLowerCase();
+  if (
+    lower.includes('localhost') ||
+    lower.includes('127.0.0.1') ||
+    lower.includes('sslmode=disable')
+  ) {
+    return false;
+  }
+  return { rejectUnauthorized: false };
+}
+
+function getPgPool(): Pool | null {
+  const connStr = getDatabaseUrl();
+  if (!connStr) return null;
+  if (cachedVaultPool && cachedVaultPoolUrl === connStr) {
+    return cachedVaultPool;
+  }
+  if (cachedVaultPool) {
+    void cachedVaultPool.end().catch(() => {});
+  }
+  cachedVaultPoolUrl = connStr;
+  vaultSchemaInitializedForUrl = '';
+  cachedVaultPool = new Pool({
+    connectionString: connStr,
+    ssl: shouldUseSslForPg(connStr),
+    max: 4,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 10000,
+  });
+  return cachedVaultPool;
+}
+
+async function ensureVaultSchemaPg(pool: Pool): Promise<void> {
+  const connStr = getDatabaseUrl();
+  if (vaultSchemaInitializedForUrl === connStr) return;
+
+  const client = await pool.connect();
+  try {
+    await client.query(`
+      create table if not exists public.ai_provider_keys (
+        id uuid primary key default gen_random_uuid(),
+        provider text not null check (provider in ('gemini', 'xingchi')),
+        label text not null default '',
+        masked text not null,
+        encrypted_key text not null,
+        key_fingerprint text not null,
+        status text not null default 'ready' check (status in ('active', 'ready', 'quota_exhausted', 'invalid')),
+        usage_count integer not null default 0,
+        last_error text,
+        last_used_at bigint,
+        created_at bigint not null default (extract(epoch from now()) * 1000)::bigint,
+        updated_at bigint not null default (extract(epoch from now()) * 1000)::bigint
+      );
+
+      create unique index if not exists idx_ai_provider_keys_fingerprint
+        on public.ai_provider_keys (provider, key_fingerprint);
+
+      create index if not exists idx_ai_provider_keys_provider_status
+        on public.ai_provider_keys (provider, status, created_at);
+
+      create table if not exists public.ai_settings (
+        id text primary key default 'default',
+        active_provider text not null default 'gemini' check (active_provider in ('gemini', 'xingchi')),
+        auto_fallback boolean not null default true,
+        primary_slot jsonb not null default '{"provider":"gemini","model":"gemini-4-hydrogen"}'::jsonb,
+        secondary_slot jsonb default '{"provider":"gemini","model":"gemini-3.5-flash-lite"}'::jsonb,
+        gemini_model text not null default 'gemini-4-hydrogen',
+        xingchi_config jsonb not null default '{}'::jsonb,
+        updated_at bigint not null default (extract(epoch from now()) * 1000)::bigint
+      );
+
+      alter table public.ai_provider_keys enable row level security;
+      alter table public.ai_settings enable row level security;
+      revoke all on public.ai_provider_keys, public.ai_settings from anon, authenticated;
+    `);
+    vaultSchemaInitializedForUrl = connStr;
+  } finally {
+    client.release();
+  }
+}
+
 function getDedicatedEncryptionSecret(): string {
-  return process.env.API_KEY_ENCRYPTION_SECRET?.trim() || '';
+  return cleanEnvValue(process.env.API_KEY_ENCRYPTION_SECRET);
 }
 
 function getServiceFallbackSecret(): string {
-  return process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || '';
+  return getServiceRoleKey();
 }
 
-function deriveAesKey(secret: string, versionTag: 'v1' | 'v1s'): Buffer {
+function getDbFallbackSecret(): string {
+  return getDatabaseUrl();
+}
+
+function deriveAesKey(secret: string, versionTag: 'v1' | 'v1s' | 'v1d'): Buffer {
   return crypto
     .createHmac('sha256', `vanmaccac-key-vault-${versionTag}`)
     .update(secret, 'utf8')
@@ -110,18 +231,29 @@ function deriveAesKey(secret: string, versionTag: 'v1' | 'v1s'): Buffer {
 }
 
 export function getKeyVaultHealthInfo(): {
+  hasSupabaseUrl: boolean;
+  hasServiceRoleKey: boolean;
+  hasDatabaseUrl: boolean;
   hasSupabaseServiceRole: boolean;
   hasDedicatedEncryptionSecret: boolean;
   hasKeyVaultEncryption: boolean;
 } {
-  const hasSupabaseServiceRole = Boolean(getSupabaseCredentials());
+  const hasSupabaseUrl = Boolean(getNormalizedSupabaseUrl());
+  const hasServiceRoleKey = Boolean(getServiceRoleKey());
+  const hasDatabaseUrl = Boolean(getDatabaseUrl());
+  const hasSupabaseServiceRole = hasSupabaseUrl && hasServiceRoleKey;
+  const hasBackend = hasSupabaseServiceRole || hasDatabaseUrl;
+
   const hasDedicatedEncryptionSecret = getDedicatedEncryptionSecret().length >= 16;
-  const hasFallbackSecret = getServiceFallbackSecret().length >= 24;
+  const hasFallbackSecret = getServiceFallbackSecret().length >= 24 || getDbFallbackSecret().length >= 24;
+
   return {
+    hasSupabaseUrl,
+    hasServiceRoleKey,
+    hasDatabaseUrl,
     hasSupabaseServiceRole,
     hasDedicatedEncryptionSecret,
-    hasKeyVaultEncryption:
-      hasSupabaseServiceRole && (hasDedicatedEncryptionSecret || hasFallbackSecret),
+    hasKeyVaultEncryption: hasBackend && (hasDedicatedEncryptionSecret || hasFallbackSecret),
   };
 }
 
@@ -132,16 +264,20 @@ export function encryptApiKey(plaintext: string): string {
   }
 
   const dedicated = getDedicatedEncryptionSecret();
-  const fallback = getServiceFallbackSecret();
-  let versionTag: 'v1' | 'v1s';
+  const serviceFallback = getServiceFallbackSecret();
+  const dbFallback = getDbFallbackSecret();
+  let versionTag: 'v1' | 'v1s' | 'v1d';
   let secret: string;
 
   if (dedicated.length >= 16) {
     versionTag = 'v1';
     secret = dedicated;
-  } else if (fallback.length >= 24) {
+  } else if (serviceFallback.length >= 24) {
     versionTag = 'v1s';
-    secret = fallback;
+    secret = serviceFallback;
+  } else if (dbFallback.length >= 24) {
+    versionTag = 'v1d';
+    secret = dbFallback;
   } else {
     throw new Error(
       'Máy chủ chưa cấu hình API_KEY_ENCRYPTION_SECRET (tối thiểu 16 ký tự) hoặc SUPABASE_SERVICE_ROLE_KEY để mã hóa API Key.'
@@ -164,18 +300,24 @@ export function decryptApiKey(encoded: string): string {
   }
 
   const versionTag = parts[1];
-  if (versionTag !== 'v1' && versionTag !== 'v1s') {
+  if (versionTag !== 'v1' && versionTag !== 'v1s' && versionTag !== 'v1d') {
     throw new Error('Phiên bản mã hóa API Key không được hỗ trợ.');
   }
 
   const secret =
-    versionTag === 'v1' ? getDedicatedEncryptionSecret() : getServiceFallbackSecret();
+    versionTag === 'v1'
+      ? getDedicatedEncryptionSecret()
+      : versionTag === 'v1s'
+      ? getServiceFallbackSecret()
+      : getDbFallbackSecret();
 
   if (!secret) {
     throw new Error(
       versionTag === 'v1'
         ? 'Thiếu API_KEY_ENCRYPTION_SECRET trên máy chủ để giải mã API Key.'
-        : 'Thiếu SUPABASE_SERVICE_ROLE_KEY trên máy chủ để giải mã API Key.'
+        : versionTag === 'v1s'
+        ? 'Thiếu SUPABASE_SERVICE_ROLE_KEY trên máy chủ để giải mã API Key.'
+        : 'Thiếu DATABASE_URL trên máy chủ để giải mã API Key.'
     );
   }
 
@@ -192,7 +334,8 @@ export function decryptApiKey(encoded: string): string {
 }
 
 function computeKeyFingerprint(plaintext: string): string {
-  const secret = getServiceFallbackSecret() || getDedicatedEncryptionSecret();
+  const secret =
+    getServiceFallbackSecret() || getDedicatedEncryptionSecret() || getDbFallbackSecret();
   if (!secret) {
     throw new Error('Thiếu khóa bí mật máy chủ để tạo fingerprint API Key.');
   }
@@ -287,7 +430,6 @@ function sanitizeSettingsPayload(raw: unknown): VaultSettingsPayload | null {
   if (rawXingchi.httpHeaders && typeof rawXingchi.httpHeaders === 'object') {
     for (const [k, v] of Object.entries(rawXingchi.httpHeaders as Record<string, unknown>)) {
       if (typeof k === 'string' && typeof v === 'string' && k.trim()) {
-        // Never allow Authorization headers to be saved in public settings JSON
         if (k.trim().toLowerCase() === 'authorization') continue;
         safeHeaders[k.trim()] = v;
       }
@@ -331,7 +473,10 @@ function sanitizeSettingsPayload(raw: unknown): VaultSettingsPayload | null {
   };
 }
 
-async function fetchPublicKeysList(
+// ---------------------------------------------------------------------------
+// Supabase Service Role helpers
+// ---------------------------------------------------------------------------
+async function fetchPublicKeysListSupabase(
   supabase: SupabaseClient,
   provider?: VaultProvider
 ): Promise<{
@@ -359,7 +504,9 @@ async function fetchPublicKeysList(
   return { keys, missingTable: false };
 }
 
-async function fetchSavedAiSettings(supabase: SupabaseClient): Promise<VaultSettingsPayload | null> {
+async function fetchSavedAiSettingsSupabase(
+  supabase: SupabaseClient
+): Promise<VaultSettingsPayload | null> {
   const { data, error } = await supabase
     .from('ai_settings')
     .select('active_provider, auto_fallback, primary_slot, secondary_slot, gemini_model, xingchi_config')
@@ -378,7 +525,10 @@ async function fetchSavedAiSettings(supabase: SupabaseClient): Promise<VaultSett
   });
 }
 
-async function ensureActiveKeyExists(supabase: SupabaseClient, provider: VaultProvider): Promise<void> {
+async function ensureActiveKeyExistsSupabase(
+  supabase: SupabaseClient,
+  provider: VaultProvider
+): Promise<void> {
   const { data } = await supabase
     .from('ai_provider_keys')
     .select('id, status')
@@ -398,26 +548,81 @@ async function ensureActiveKeyExists(supabase: SupabaseClient, provider: VaultPr
     .eq('id', nextReady.id);
 }
 
-/**
- * Load & decrypt active/ready keys from DB for server-side AI execution only.
- * Plaintext keys never leave the server process.
- */
-export async function loadVaultExecutionKeys(
-  provider: VaultProvider
-): Promise<VaultDecryptedKey[]> {
-  const supabase = getServiceRoleClient();
-  if (!supabase) return [];
+// ---------------------------------------------------------------------------
+// PostgreSQL (`DATABASE_URL`) helpers
+// ---------------------------------------------------------------------------
+async function fetchPublicKeysListPg(
+  pool: Pool,
+  provider?: VaultProvider
+): Promise<VaultKeyPublic[]> {
+  await ensureVaultSchemaPg(pool);
+  const res = provider
+    ? await pool.query<DbKeyRow>(
+        `select id, provider, label, masked, status, usage_count, last_error, last_used_at, created_at
+         from public.ai_provider_keys
+         where provider = $1
+         order by created_at asc`,
+        [provider]
+      )
+    : await pool.query<DbKeyRow>(
+        `select id, provider, label, masked, status, usage_count, last_error, last_used_at, created_at
+         from public.ai_provider_keys
+         order by created_at asc`
+      );
+  return res.rows.map(toPublicKey);
+}
 
-  const { data, error } = await supabase
-    .from('ai_provider_keys')
-    .select('id, provider, masked, encrypted_key, status, usage_count, created_at')
-    .eq('provider', provider)
-    .neq('status', 'invalid')
-    .order('created_at', { ascending: true });
+async function fetchSavedAiSettingsPg(pool: Pool): Promise<VaultSettingsPayload | null> {
+  await ensureVaultSchemaPg(pool);
+  const res = await pool.query<{
+    active_provider: string;
+    auto_fallback: boolean;
+    primary_slot: unknown;
+    secondary_slot: unknown;
+    gemini_model: string;
+    xingchi_config: unknown;
+  }>(
+    `select active_provider, auto_fallback, primary_slot, secondary_slot, gemini_model, xingchi_config
+     from public.ai_settings
+     where id = 'default'
+     limit 1`
+  );
+  const data = res.rows[0];
+  if (!data) return null;
 
-  if (error || !data) return [];
+  return sanitizeSettingsPayload({
+    activeProvider: data.active_provider,
+    autoFallback: data.auto_fallback,
+    primarySlot: data.primary_slot,
+    secondarySlot: data.secondary_slot,
+    geminiModel: data.gemini_model,
+    xingchi: data.xingchi_config,
+  });
+}
 
-  const rows = data as DbKeyRow[];
+async function ensureActiveKeyExistsPg(pool: Pool, provider: VaultProvider): Promise<void> {
+  const res = await pool.query<{ id: string; status: VaultKeyStatus }>(
+    `select id, status
+     from public.ai_provider_keys
+     where provider = $1
+     order by created_at asc`,
+    [provider]
+  );
+  if (res.rows.length === 0) return;
+  if (res.rows.some((r) => r.status === 'active')) return;
+  const nextReady = res.rows.find((r) => r.status === 'ready');
+  if (!nextReady) return;
+
+  await pool.query(
+    `update public.ai_provider_keys set status = 'active', updated_at = $1 where id = $2`,
+    [Date.now(), nextReady.id]
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Public runtime key loader & attempt recorder (Server-only execution)
+// ---------------------------------------------------------------------------
+function decryptSortedRows(rows: DbKeyRow[]): VaultDecryptedKey[] {
   const rank = (status: VaultKeyStatus): number => {
     if (status === 'active') return 0;
     if (status === 'ready') return 1;
@@ -441,16 +646,49 @@ export async function loadVaultExecutionKeys(
         });
       }
     } catch {
-      // Ignore keys whose decryption fails cleanly rather than leaking raw error
+      // Ignore keys whose decryption fails cleanly
     }
   }
-
   return decrypted;
 }
 
-/**
- * Persist key rotation outcomes directly back into Supabase PostgreSQL.
- */
+export async function loadVaultExecutionKeys(
+  provider: VaultProvider
+): Promise<VaultDecryptedKey[]> {
+  const supabase = getServiceRoleClient();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from('ai_provider_keys')
+      .select('id, provider, masked, encrypted_key, status, usage_count, created_at')
+      .eq('provider', provider)
+      .neq('status', 'invalid')
+      .order('created_at', { ascending: true });
+
+    if (!error && data) {
+      return decryptSortedRows(data as DbKeyRow[]);
+    }
+  }
+
+  const pgPool = getPgPool();
+  if (pgPool) {
+    try {
+      await ensureVaultSchemaPg(pgPool);
+      const res = await pgPool.query<DbKeyRow>(
+        `select id, provider, masked, encrypted_key, status, usage_count, created_at
+         from public.ai_provider_keys
+         where provider = $1 and status <> 'invalid'
+         order by created_at asc`,
+        [provider]
+      );
+      return decryptSortedRows(res.rows);
+    } catch {
+      return [];
+    }
+  }
+
+  return [];
+}
+
 export async function recordVaultExecutionAttempts(
   provider: VaultProvider,
   attempts: Array<{
@@ -462,55 +700,108 @@ export async function recordVaultExecutionAttempts(
   const vaultAttempts = attempts.filter((a) => Boolean(a.keyId));
   if (vaultAttempts.length === 0) return;
 
-  const supabase = getServiceRoleClient();
-  if (!supabase) return;
-
   const now = Date.now();
   const successAttempt = vaultAttempts.find((a) => a.status === 'success' && a.keyId);
 
-  if (successAttempt?.keyId) {
-    await supabase
-      .from('ai_provider_keys')
-      .update({ status: 'ready', updated_at: now })
-      .eq('provider', provider)
-      .eq('status', 'active')
-      .neq('id', successAttempt.keyId);
+  const supabase = getServiceRoleClient();
+  if (supabase) {
+    try {
+      if (successAttempt?.keyId) {
+        await supabase
+          .from('ai_provider_keys')
+          .update({ status: 'ready', updated_at: now })
+          .eq('provider', provider)
+          .eq('status', 'active')
+          .neq('id', successAttempt.keyId);
 
-    const { data: currentRow } = await supabase
-      .from('ai_provider_keys')
-      .select('usage_count')
-      .eq('id', successAttempt.keyId)
-      .maybeSingle();
+        const { data: currentRow } = await supabase
+          .from('ai_provider_keys')
+          .select('usage_count')
+          .eq('id', successAttempt.keyId)
+          .maybeSingle();
 
-    const nextCount = Number((currentRow as { usage_count?: number } | null)?.usage_count ?? 0) + 1;
+        const nextCount = Number((currentRow as { usage_count?: number } | null)?.usage_count ?? 0) + 1;
 
-    await supabase
-      .from('ai_provider_keys')
-      .update({
-        status: 'active',
-        usage_count: nextCount,
-        last_used_at: now,
-        last_error: null,
-        updated_at: now,
-      })
-      .eq('id', successAttempt.keyId);
-  }
+        await supabase
+          .from('ai_provider_keys')
+          .update({
+            status: 'active',
+            usage_count: nextCount,
+            last_used_at: now,
+            last_error: null,
+            updated_at: now,
+          })
+          .eq('id', successAttempt.keyId);
+      }
 
-  for (const att of vaultAttempts) {
-    if (!att.keyId || att.status === 'success') continue;
-    const patch: Record<string, unknown> = {
-      last_error: att.message ? att.message.slice(0, 240) : null,
-      updated_at: now,
-    };
-    if (att.status === 'quota_exhausted') {
-      patch.status = 'quota_exhausted';
-    } else if (att.status === 'invalid') {
-      patch.status = 'invalid';
+      for (const att of vaultAttempts) {
+        if (!att.keyId || att.status === 'success') continue;
+        const patch: Record<string, unknown> = {
+          last_error: att.message ? att.message.slice(0, 240) : null,
+          updated_at: now,
+        };
+        if (att.status === 'quota_exhausted') {
+          patch.status = 'quota_exhausted';
+        } else if (att.status === 'invalid') {
+          patch.status = 'invalid';
+        }
+        await supabase.from('ai_provider_keys').update(patch).eq('id', att.keyId);
+      }
+
+      await ensureActiveKeyExistsSupabase(supabase, provider);
+      return;
+    } catch {
+      // Fallback to pgPool if configured
     }
-    await supabase.from('ai_provider_keys').update(patch).eq('id', att.keyId);
   }
 
-  await ensureActiveKeyExists(supabase, provider);
+  const pgPool = getPgPool();
+  if (pgPool) {
+    try {
+      if (successAttempt?.keyId) {
+        await pgPool.query(
+          `update public.ai_provider_keys
+           set status = 'ready', updated_at = $1
+           where provider = $2 and status = 'active' and id <> $3::uuid`,
+          [now, provider, successAttempt.keyId]
+        );
+        await pgPool.query(
+          `update public.ai_provider_keys
+           set status = 'active',
+               usage_count = coalesce(usage_count, 0) + 1,
+               last_used_at = $1,
+               last_error = null,
+               updated_at = $1
+           where id = $2::uuid`,
+          [now, successAttempt.keyId]
+        );
+      }
+
+      for (const att of vaultAttempts) {
+        if (!att.keyId || att.status === 'success') continue;
+        const errText = att.message ? att.message.slice(0, 240) : null;
+        if (att.status === 'quota_exhausted' || att.status === 'invalid') {
+          await pgPool.query(
+            `update public.ai_provider_keys
+             set status = $1, last_error = $2, updated_at = $3
+             where id = $4::uuid`,
+            [att.status, errText, now, att.keyId]
+          );
+        } else {
+          await pgPool.query(
+            `update public.ai_provider_keys
+             set last_error = $1, updated_at = $2
+             where id = $3::uuid`,
+            [errText, now, att.keyId]
+          );
+        }
+      }
+
+      await ensureActiveKeyExistsPg(pgPool, provider);
+    } catch {
+      // ignore non-fatal telemetry update failure
+    }
+  }
 }
 
 function getQueryParam(req: VaultRequestLike, name: string): string {
@@ -541,38 +832,77 @@ export async function handleAiKeysRequest(
   const method = (req.method || 'GET').toUpperCase();
   const health = getKeyVaultHealthInfo();
   const supabase = getServiceRoleClient();
+  const pgPool = getPgPool();
 
-  if (!supabase) {
+  if (!supabase && !pgPool) {
     res.status(method === 'GET' ? 200 : 503).json({
       configured: false,
+      mode: 'none',
       encryptionReady: false,
       missingTable: false,
-      hasSupabaseServiceRole: health.hasSupabaseServiceRole,
-      hasDedicatedEncryptionSecret: health.hasDedicatedEncryptionSecret,
+      ...health,
       geminiKeys: [],
       xingchiKeys: [],
       settings: null,
       error:
         method === 'GET'
           ? undefined
-          : 'Máy chủ chưa cấu hình SUPABASE_SERVICE_ROLE_KEY nên chưa thể lưu API Key vào Database.',
+          : 'Máy chủ chưa nhận được SUPABASE_SERVICE_ROLE_KEY (+ VITE_SUPABASE_URL) hoặc DATABASE_URL. Nếu bạn vừa thêm biến trên Vercel, hãy bấm Redeploy.',
     });
     return;
   }
 
+  // Decide backend: try Supabase Service Role first if present; fallback to pgPool if needed
+  const usePgFallback = async <T>(
+    supabaseFn: (client: SupabaseClient) => Promise<T>,
+    pgFn: (pool: Pool) => Promise<T>
+  ): Promise<{ result: T; mode: 'service_role' | 'postgres' }> => {
+    if (supabase) {
+      try {
+        const result = await supabaseFn(supabase);
+        return { result, mode: 'service_role' };
+      } catch (supaErr) {
+        if (pgPool) {
+          const result = await pgFn(pgPool);
+          return { result, mode: 'postgres' };
+        }
+        throw supaErr;
+      }
+    }
+    const result = await pgFn(pgPool!);
+    return { result, mode: 'postgres' };
+  };
+
   try {
     if (method === 'GET') {
-      const { keys, missingTable } = await fetchPublicKeysList(supabase);
-      const settings = missingTable ? null : await fetchSavedAiSettings(supabase);
+      const { result, mode } = await usePgFallback(
+        async (client) => {
+          const list = await fetchPublicKeysListSupabase(client);
+          if (list.missingTable && pgPool) {
+            // Auto-create schema via pgPool if available!
+            const pgKeys = await fetchPublicKeysListPg(pgPool);
+            const pgSettings = await fetchSavedAiSettingsPg(pgPool);
+            return { keys: pgKeys, missingTable: false, settings: pgSettings };
+          }
+          const settings = list.missingTable ? null : await fetchSavedAiSettingsSupabase(client);
+          return { keys: list.keys, missingTable: list.missingTable, settings };
+        },
+        async (pool) => {
+          const keys = await fetchPublicKeysListPg(pool);
+          const settings = await fetchSavedAiSettingsPg(pool);
+          return { keys, missingTable: false, settings };
+        }
+      );
+
       res.status(200).json({
         configured: true,
+        mode,
         encryptionReady: health.hasKeyVaultEncryption,
-        missingTable,
-        hasSupabaseServiceRole: health.hasSupabaseServiceRole,
-        hasDedicatedEncryptionSecret: health.hasDedicatedEncryptionSecret,
-        geminiKeys: keys.filter((k) => k.provider === 'gemini'),
-        xingchiKeys: keys.filter((k) => k.provider === 'xingchi'),
-        settings,
+        missingTable: result.missingTable,
+        ...health,
+        geminiKeys: result.keys.filter((k) => k.provider === 'gemini'),
+        xingchiKeys: result.keys.filter((k) => k.provider === 'xingchi'),
+        settings: result.settings,
       });
       return;
     }
@@ -598,30 +928,69 @@ export async function handleAiKeysRequest(
           return;
         }
         const now = Date.now();
-        const { error } = await supabase.from('ai_settings').upsert(
-          {
-            id: 'default',
-            active_provider: sanitized.activeProvider,
-            auto_fallback: sanitized.autoFallback,
-            primary_slot: sanitized.primarySlot,
-            secondary_slot: sanitized.secondarySlot,
-            gemini_model: sanitized.geminiModel,
-            xingchi_config: sanitized.xingchi,
-            updated_at: now,
+
+        const outcome = await usePgFallback(
+          async (client) => {
+            const { error } = await client.from('ai_settings').upsert(
+              {
+                id: 'default',
+                active_provider: sanitized.activeProvider,
+                auto_fallback: sanitized.autoFallback,
+                primary_slot: sanitized.primarySlot,
+                secondary_slot: sanitized.secondarySlot,
+                gemini_model: sanitized.geminiModel,
+                xingchi_config: sanitized.xingchi,
+                updated_at: now,
+              },
+              { onConflict: 'id' }
+            );
+            if (error) {
+              if (isMissingSchemaError(error)) {
+                return { missingTable: true as const };
+              }
+              throw new Error(`Không thể lưu cấu hình AI: ${error.message}`);
+            }
+            return { missingTable: false as const };
           },
-          { onConflict: 'id' }
-        );
-        if (error) {
-          if (isMissingSchemaError(error)) {
-            res.status(409).json({
-              missingTable: true,
-              error: 'Bảng ai_settings chưa tồn tại. Vui lòng chạy lại file supabase/schema.sql.',
-            });
-            return;
+          async (pool) => {
+            await ensureVaultSchemaPg(pool);
+            await pool.query(
+              `insert into public.ai_settings (
+                 id, active_provider, auto_fallback, primary_slot, secondary_slot,
+                 gemini_model, xingchi_config, updated_at
+               )
+               values ('default', $1, $2, $3::jsonb, $4::jsonb, $5, $6::jsonb, $7)
+               on conflict (id) do update set
+                 active_provider = excluded.active_provider,
+                 auto_fallback = excluded.auto_fallback,
+                 primary_slot = excluded.primary_slot,
+                 secondary_slot = excluded.secondary_slot,
+                 gemini_model = excluded.gemini_model,
+                 xingchi_config = excluded.xingchi_config,
+                 updated_at = excluded.updated_at`,
+              [
+                sanitized.activeProvider,
+                sanitized.autoFallback,
+                JSON.stringify(sanitized.primarySlot),
+                sanitized.secondarySlot ? JSON.stringify(sanitized.secondarySlot) : null,
+                sanitized.geminiModel,
+                JSON.stringify(sanitized.xingchi),
+                now,
+              ]
+            );
+            return { missingTable: false as const };
           }
-          res.status(500).json({ error: `Không thể lưu cấu hình AI: ${error.message}` });
+        );
+
+        if (outcome.result.missingTable) {
+          res.status(409).json({
+            missingTable: true,
+            error:
+              'Bảng ai_settings chưa tồn tại. Vui lòng chạy file supabase/shared_schema.sql trong SQL Editor.',
+          });
           return;
         }
+
         res.status(200).json({ ok: true, settings: sanitized });
         return;
       }
@@ -632,7 +1001,7 @@ export async function handleAiKeysRequest(
         if (!health.hasKeyVaultEncryption) {
           res.status(500).json({
             error:
-              'Máy chủ chưa cấu hình API_KEY_ENCRYPTION_SECRET hoặc SUPABASE_SERVICE_ROLE_KEY để mã hóa key.',
+              'Máy chủ chưa cấu hình API_KEY_ENCRYPTION_SECRET (tối thiểu 16 ký tự) hoặc SUPABASE_SERVICE_ROLE_KEY để mã hóa key.',
           });
           return;
         }
@@ -656,97 +1025,205 @@ export async function handleAiKeysRequest(
           return;
         }
 
-        const { data: existingData, error: existingErr } = await supabase
-          .from('ai_provider_keys')
-          .select('id, key_fingerprint, status')
-          .eq('provider', provider);
-
-        if (existingErr) {
-          if (isMissingSchemaError(existingErr)) {
-            res.status(409).json({
-              missingTable: true,
-              error:
-                'Bảng ai_provider_keys chưa tồn tại trong Supabase. Vui lòng chạy supabase/schema.sql trong SQL Editor.',
-            });
-            return;
-          }
-          res.status(500).json({ error: `Lỗi kiểm tra kho key: ${existingErr.message}` });
-          return;
-        }
-
-        const existingRows = (existingData || []) as Array<{
-          id: string;
-          key_fingerprint: string;
-          status: VaultKeyStatus;
-        }>;
-        const existingFpMap = new Map(existingRows.map((r) => [r.key_fingerprint, r]));
-        const hasActive = existingRows.some((r) => r.status === 'active');
-
         const now = Date.now();
         const label = typeof body.label === 'string' ? body.label.trim().slice(0, 80) : '';
         const activateFirst = Boolean(body.activateFirst);
 
-        const rowsToInsert: Array<Record<string, unknown>> = [];
-        let existingMatchedId: string | null = null;
-        let skippedCount = 0;
+        const buildInsertPlan = (
+          existingRows: Array<{ id: string; key_fingerprint: string; status: VaultKeyStatus }>
+        ) => {
+          const existingFpMap = new Map(existingRows.map((r) => [r.key_fingerprint, r]));
+          const hasActive = existingRows.some((r) => r.status === 'active');
 
-        uniqueInputKeys.forEach((plainKey, idx) => {
-          const fp = computeKeyFingerprint(plainKey);
-          const existing = existingFpMap.get(fp);
-          if (existing) {
-            skippedCount++;
-            if (idx === 0) existingMatchedId = existing.id;
-            return;
-          }
+          const rowsToInsert: Array<{
+            provider: VaultProvider;
+            label: string;
+            masked: string;
+            encrypted_key: string;
+            key_fingerprint: string;
+            status: VaultKeyStatus;
+            usage_count: number;
+            created_at: number;
+            updated_at: number;
+          }> = [];
+          let existingMatchedId: string | null = null;
+          let skippedCount = 0;
 
-          const shouldBeActive =
-            activateFirst ? idx === 0 : !hasActive && rowsToInsert.length === 0;
+          uniqueInputKeys.forEach((plainKey, idx) => {
+            const fp = computeKeyFingerprint(plainKey);
+            const existing = existingFpMap.get(fp);
+            if (existing) {
+              skippedCount++;
+              if (idx === 0) existingMatchedId = existing.id;
+              return;
+            }
 
-          rowsToInsert.push({
-            provider,
-            label,
-            masked: maskApiKey(plainKey),
-            encrypted_key: encryptApiKey(plainKey),
-            key_fingerprint: fp,
-            status: shouldBeActive ? 'active' : 'ready',
-            usage_count: 0,
-            created_at: now + rowsToInsert.length,
-            updated_at: now,
+            const shouldBeActive =
+              activateFirst ? idx === 0 : !hasActive && rowsToInsert.length === 0;
+
+            rowsToInsert.push({
+              provider,
+              label,
+              masked: maskApiKey(plainKey),
+              encrypted_key: encryptApiKey(plainKey),
+              key_fingerprint: fp,
+              status: shouldBeActive ? 'active' : 'ready',
+              usage_count: 0,
+              created_at: now + rowsToInsert.length,
+              updated_at: now,
+            });
           });
-        });
 
-        if (activateFirst && (rowsToInsert.length > 0 || existingMatchedId)) {
-          await supabase
-            .from('ai_provider_keys')
-            .update({ status: 'ready', updated_at: now })
-            .eq('provider', provider)
-            .eq('status', 'active');
+          return { rowsToInsert, existingMatchedId, skippedCount };
+        };
 
-          if (rowsToInsert.length === 0 && existingMatchedId) {
-            await supabase
+        const outcome = await usePgFallback(
+          async (client) => {
+            const { data: existingData, error: existingErr } = await client
               .from('ai_provider_keys')
-              .update({ status: 'active', last_error: null, updated_at: now })
-              .eq('id', existingMatchedId);
+              .select('id, key_fingerprint, status')
+              .eq('provider', provider);
+
+            if (existingErr) {
+              if (isMissingSchemaError(existingErr)) {
+                if (pgPool) {
+                  throw new Error('RETRY_PG_MISSING_TABLE');
+                }
+                return { missingTable: true as const, addedCount: 0, skippedCount: 0, keys: [] };
+              }
+              throw new Error(`Lỗi kiểm tra kho key: ${existingErr.message}`);
+            }
+
+            const { rowsToInsert, existingMatchedId, skippedCount } = buildInsertPlan(
+              (existingData || []) as Array<{
+                id: string;
+                key_fingerprint: string;
+                status: VaultKeyStatus;
+              }>
+            );
+
+            if (activateFirst && (rowsToInsert.length > 0 || existingMatchedId)) {
+              await client
+                .from('ai_provider_keys')
+                .update({ status: 'ready', updated_at: now })
+                .eq('provider', provider)
+                .eq('status', 'active');
+
+              if (rowsToInsert.length === 0 && existingMatchedId) {
+                await client
+                  .from('ai_provider_keys')
+                  .update({ status: 'active', last_error: null, updated_at: now })
+                  .eq('id', existingMatchedId);
+              }
+            }
+
+            if (rowsToInsert.length > 0) {
+              const { error: insertErr } = await client
+                .from('ai_provider_keys')
+                .insert(rowsToInsert);
+              if (insertErr) {
+                throw new Error(`Không thể lưu key vào Database: ${insertErr.message}`);
+              }
+            }
+
+            const { keys } = await fetchPublicKeysListSupabase(client, provider);
+            return {
+              missingTable: false as const,
+              addedCount: rowsToInsert.length,
+              skippedCount,
+              keys,
+            };
+          },
+          async (pool) => {
+            await ensureVaultSchemaPg(pool);
+            const existingRes = await pool.query<{
+              id: string;
+              key_fingerprint: string;
+              status: VaultKeyStatus;
+            }>(
+              `select id, key_fingerprint, status
+               from public.ai_provider_keys
+               where provider = $1`,
+              [provider]
+            );
+
+            const { rowsToInsert, existingMatchedId, skippedCount } = buildInsertPlan(
+              existingRes.rows
+            );
+
+            const client = await pool.connect();
+            try {
+              await client.query('begin');
+              if (activateFirst && (rowsToInsert.length > 0 || existingMatchedId)) {
+                await client.query(
+                  `update public.ai_provider_keys
+                   set status = 'ready', updated_at = $1
+                   where provider = $2 and status = 'active'`,
+                  [now, provider]
+                );
+                if (rowsToInsert.length === 0 && existingMatchedId) {
+                  await client.query(
+                    `update public.ai_provider_keys
+                     set status = 'active', last_error = null, updated_at = $1
+                     where id = $2::uuid`,
+                    [now, existingMatchedId]
+                  );
+                }
+              }
+
+              for (const row of rowsToInsert) {
+                await client.query(
+                  `insert into public.ai_provider_keys (
+                     provider, label, masked, encrypted_key, key_fingerprint,
+                     status, usage_count, created_at, updated_at
+                   )
+                   values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+                  [
+                    row.provider,
+                    row.label,
+                    row.masked,
+                    row.encrypted_key,
+                    row.key_fingerprint,
+                    row.status,
+                    row.usage_count,
+                    row.created_at,
+                    row.updated_at,
+                  ]
+                );
+              }
+              await client.query('commit');
+            } catch (txErr) {
+              await client.query('rollback').catch(() => {});
+              throw txErr;
+            } finally {
+              client.release();
+            }
+
+            const keys = await fetchPublicKeysListPg(pool, provider);
+            return {
+              missingTable: false as const,
+              addedCount: rowsToInsert.length,
+              skippedCount,
+              keys,
+            };
           }
+        );
+
+        if (outcome.result.missingTable) {
+          res.status(409).json({
+            missingTable: true,
+            error:
+              'Bảng ai_provider_keys chưa tồn tại trong Supabase. Vui lòng chạy supabase/shared_schema.sql trong SQL Editor.',
+          });
+          return;
         }
 
-        if (rowsToInsert.length > 0) {
-          const { error: insertErr } = await supabase
-            .from('ai_provider_keys')
-            .insert(rowsToInsert);
-          if (insertErr) {
-            res.status(500).json({ error: `Không thể lưu key vào Database: ${insertErr.message}` });
-            return;
-          }
-        }
-
-        const { keys } = await fetchPublicKeysList(supabase, provider);
         res.status(200).json({
           ok: true,
           provider,
-          addedCount: rowsToInsert.length,
-          skippedCount,
-          keys,
+          addedCount: outcome.result.addedCount,
+          skippedCount: outcome.result.skippedCount,
+          keys: outcome.result.keys,
         });
         return;
       }
@@ -766,50 +1243,98 @@ export async function handleAiKeysRequest(
         }
 
         const now = Date.now();
-        if (nextStatus === 'active') {
-          await supabase
-            .from('ai_provider_keys')
-            .update({ status: 'ready', updated_at: now })
-            .eq('provider', provider)
-            .eq('status', 'active')
-            .neq('id', keyId);
-        }
+        const outcome = await usePgFallback(
+          async (client) => {
+            if (nextStatus === 'active') {
+              await client
+                .from('ai_provider_keys')
+                .update({ status: 'ready', updated_at: now })
+                .eq('provider', provider)
+                .eq('status', 'active')
+                .neq('id', keyId);
+            }
 
-        const { error: updateErr } = await supabase
-          .from('ai_provider_keys')
-          .update({
-            status: nextStatus,
-            last_error: nextStatus === 'active' || nextStatus === 'ready' ? null : undefined,
-            updated_at: now,
-          })
-          .eq('id', keyId)
-          .eq('provider', provider);
+            const { error: updateErr } = await client
+              .from('ai_provider_keys')
+              .update({
+                status: nextStatus,
+                last_error: nextStatus === 'active' || nextStatus === 'ready' ? null : undefined,
+                updated_at: now,
+              })
+              .eq('id', keyId)
+              .eq('provider', provider);
 
-        if (updateErr) {
-          res.status(500).json({ error: `Không thể cập nhật trạng thái key: ${updateErr.message}` });
-          return;
-        }
+            if (updateErr) {
+              throw new Error(`Không thể cập nhật trạng thái key: ${updateErr.message}`);
+            }
 
-        const { keys } = await fetchPublicKeysList(supabase, provider);
-        res.status(200).json({ ok: true, provider, keys });
+            const { keys } = await fetchPublicKeysListSupabase(client, provider);
+            return keys;
+          },
+          async (pool) => {
+            await ensureVaultSchemaPg(pool);
+            if (nextStatus === 'active') {
+              await pool.query(
+                `update public.ai_provider_keys
+                 set status = 'ready', updated_at = $1
+                 where provider = $2 and status = 'active' and id <> $3::uuid`,
+                [now, provider, keyId]
+              );
+            }
+            if (nextStatus === 'active' || nextStatus === 'ready') {
+              await pool.query(
+                `update public.ai_provider_keys
+                 set status = $1, last_error = null, updated_at = $2
+                 where id = $3::uuid and provider = $4`,
+                [nextStatus, now, keyId, provider]
+              );
+            } else {
+              await pool.query(
+                `update public.ai_provider_keys
+                 set status = $1, updated_at = $2
+                 where id = $3::uuid and provider = $4`,
+                [nextStatus, now, keyId, provider]
+              );
+            }
+            return fetchPublicKeysListPg(pool, provider);
+          }
+        );
+
+        res.status(200).json({ ok: true, provider, keys: outcome.result });
         return;
       }
 
       if (action === 'reset_all') {
         const now = Date.now();
-        const { error: resetErr } = await supabase
-          .from('ai_provider_keys')
-          .update({ status: 'ready', last_error: null, updated_at: now })
-          .eq('provider', provider);
+        const outcome = await usePgFallback(
+          async (client) => {
+            const { error: resetErr } = await client
+              .from('ai_provider_keys')
+              .update({ status: 'ready', last_error: null, updated_at: now })
+              .eq('provider', provider);
 
-        if (resetErr) {
-          res.status(500).json({ error: `Không thể khôi phục kho key: ${resetErr.message}` });
-          return;
-        }
+            if (resetErr) {
+              throw new Error(`Không thể khôi phục kho key: ${resetErr.message}`);
+            }
 
-        await ensureActiveKeyExists(supabase, provider);
-        const { keys } = await fetchPublicKeysList(supabase, provider);
-        res.status(200).json({ ok: true, provider, keys });
+            await ensureActiveKeyExistsSupabase(client, provider);
+            const { keys } = await fetchPublicKeysListSupabase(client, provider);
+            return keys;
+          },
+          async (pool) => {
+            await ensureVaultSchemaPg(pool);
+            await pool.query(
+              `update public.ai_provider_keys
+               set status = 'ready', last_error = null, updated_at = $1
+               where provider = $2`,
+              [now, provider]
+            );
+            await ensureActiveKeyExistsPg(pool, provider);
+            return fetchPublicKeysListPg(pool, provider);
+          }
+        );
+
+        res.status(200).json({ ok: true, provider, keys: outcome.result });
         return;
       }
 
@@ -831,44 +1356,60 @@ export async function handleAiKeysRequest(
       const id = body.id || getQueryParam(req, 'id');
       const provider = normalizeProvider(body.provider || getQueryParam(req, 'provider'));
 
-      if (mode === 'single') {
-        if (!id) {
-          res.status(400).json({ error: 'Thiếu ID của key cần xóa.' });
-          return;
-        }
-        const { error } = await supabase
-          .from('ai_provider_keys')
-          .delete()
-          .eq('id', id)
-          .eq('provider', provider);
-        if (error) {
-          res.status(500).json({ error: `Không thể xóa key: ${error.message}` });
-          return;
-        }
-      } else if (mode === 'exhausted') {
-        const { error } = await supabase
-          .from('ai_provider_keys')
-          .delete()
-          .eq('provider', provider)
-          .in('status', ['quota_exhausted', 'invalid']);
-        if (error) {
-          res.status(500).json({ error: `Không thể dọn key lỗi/hết quota: ${error.message}` });
-          return;
-        }
-      } else if (mode === 'all') {
-        const { error } = await supabase
-          .from('ai_provider_keys')
-          .delete()
-          .eq('provider', provider);
-        if (error) {
-          res.status(500).json({ error: `Không thể xóa toàn bộ key: ${error.message}` });
-          return;
-        }
+      if (mode === 'single' && !id) {
+        res.status(400).json({ error: 'Thiếu ID của key cần xóa.' });
+        return;
       }
 
-      await ensureActiveKeyExists(supabase, provider);
-      const { keys } = await fetchPublicKeysList(supabase, provider);
-      res.status(200).json({ ok: true, provider, keys });
+      const outcome = await usePgFallback(
+        async (client) => {
+          if (mode === 'single') {
+            const { error } = await client
+              .from('ai_provider_keys')
+              .delete()
+              .eq('id', id)
+              .eq('provider', provider);
+            if (error) throw new Error(`Không thể xóa key: ${error.message}`);
+          } else if (mode === 'exhausted') {
+            const { error } = await client
+              .from('ai_provider_keys')
+              .delete()
+              .eq('provider', provider)
+              .in('status', ['quota_exhausted', 'invalid']);
+            if (error) throw new Error(`Không thể dọn key lỗi/hết quota: ${error.message}`);
+          } else if (mode === 'all') {
+            const { error } = await client
+              .from('ai_provider_keys')
+              .delete()
+              .eq('provider', provider);
+            if (error) throw new Error(`Không thể xóa toàn bộ key: ${error.message}`);
+          }
+          await ensureActiveKeyExistsSupabase(client, provider);
+          const { keys } = await fetchPublicKeysListSupabase(client, provider);
+          return keys;
+        },
+        async (pool) => {
+          await ensureVaultSchemaPg(pool);
+          if (mode === 'single') {
+            await pool.query(
+              `delete from public.ai_provider_keys where id = $1::uuid and provider = $2`,
+              [id, provider]
+            );
+          } else if (mode === 'exhausted') {
+            await pool.query(
+              `delete from public.ai_provider_keys
+               where provider = $1 and status in ('quota_exhausted', 'invalid')`,
+              [provider]
+            );
+          } else if (mode === 'all') {
+            await pool.query(`delete from public.ai_provider_keys where provider = $1`, [provider]);
+          }
+          await ensureActiveKeyExistsPg(pool, provider);
+          return fetchPublicKeysListPg(pool, provider);
+        }
+      );
+
+      res.status(200).json({ ok: true, provider, keys: outcome.result });
       return;
     }
 

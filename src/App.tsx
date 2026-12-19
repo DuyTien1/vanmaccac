@@ -276,6 +276,7 @@ export default function App() {
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [dbVaultInfo, setDbVaultInfo] = useState<DbKeyVaultState | null>(null);
+  const [dbVaultError, setDbVaultError] = useState<string | null>(null);
   const [dbVaultLoading, setDbVaultLoading] = useState(false);
   const [serverDbMode, setServerDbMode] = useState<'postgres' | 'service_role' | 'none'>('none');
   const lastSavedDbSettingsSigRef = useRef<string>('');
@@ -302,6 +303,7 @@ export default function App() {
   const refreshDbKeyVault = useCallback(async () => {
     if (!adminSession?.token) return;
     setDbVaultLoading(true);
+    setDbVaultError(null);
     try {
       const vault = await fetchDbKeyVault();
       setDbVaultInfo(vault);
@@ -352,8 +354,10 @@ export default function App() {
         lastSavedDbSettingsSigRef.current = buildNonSecretSettingsSig(nextConfig);
         return nextConfig;
       });
-    } catch {
-      // ignore transient network errors; AISettingsView will show status cleanly
+    } catch (err) {
+      setDbVaultError(
+        err instanceof Error ? err.message : 'Không thể kết nối tới /api/ai/keys.'
+      );
     } finally {
       setDbVaultLoading(false);
     }
@@ -419,6 +423,7 @@ export default function App() {
       void refreshDbKeyVault();
     } else {
       setDbVaultInfo(null);
+      setDbVaultError(null);
       lastSavedDbSettingsSigRef.current = '';
     }
   }, [adminSession?.token, refreshDbKeyVault]);
@@ -649,6 +654,7 @@ export default function App() {
     setAdminSession(null);
     setAdminAuthToken(null);
     setDbVaultInfo(null);
+    setDbVaultError(null);
     setAiConfig((prev) => ({
       ...prev,
       geminiKeys: prev.geminiKeys.filter((k) => k.source !== 'db'),
@@ -1829,6 +1835,7 @@ export default function App() {
             onChangeConfig={setAiConfig}
             onKeyAttempts={handleKeyAttempts}
             dbVaultInfo={dbVaultInfo}
+            dbVaultError={dbVaultError}
             dbVaultLoading={dbVaultLoading}
             onRefreshDbVault={refreshDbKeyVault}
           />

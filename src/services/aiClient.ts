@@ -24,8 +24,12 @@ export interface KeyAttemptLog {
 
 export interface DbKeyVaultState {
   configured: boolean;
+  mode?: 'service_role' | 'postgres' | 'none';
   encryptionReady: boolean;
   missingTable: boolean;
+  hasSupabaseUrl?: boolean;
+  hasServiceRoleKey?: boolean;
+  hasDatabaseUrl?: boolean;
   hasSupabaseServiceRole: boolean;
   hasDedicatedEncryptionSecret: boolean;
   geminiKeys: GeminiKeyItem[];

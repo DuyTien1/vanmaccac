@@ -34,6 +34,7 @@ interface AISettingsViewProps {
   onChangeConfig: (updater: (prev: AIConfig) => AIConfig) => void;
   onKeyAttempts: (attempts: KeyAttemptLog[]) => void;
   dbVaultInfo?: DbKeyVaultState | null;
+  dbVaultError?: string | null;
   dbVaultLoading?: boolean;
   onRefreshDbVault?: () => Promise<void>;
 }
@@ -50,6 +51,7 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
   onChangeConfig,
   onKeyAttempts,
   dbVaultInfo,
+  dbVaultError = null,
   dbVaultLoading = false,
   onRefreshDbVault,
 }) => {
@@ -71,16 +73,23 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
   const [healthInfo, setHealthInfo] = useState<{
     hasServerGeminiKey: boolean;
     hasServerXingchiKey: boolean;
+    hasSupabaseUrl?: boolean;
+    hasServiceRoleKey?: boolean;
+    hasDatabaseUrl?: boolean;
     hasSupabaseServiceRole?: boolean;
     hasDedicatedEncryptionSecret?: boolean;
     hasKeyVaultEncryption?: boolean;
   } | null>(null);
 
-  useEffect(() => {
+  const loadHealthInfo = () => {
     fetch('/api/health')
       .then((r) => r.json())
       .then((d) => setHealthInfo(d))
       .catch(() => setHealthInfo(null));
+  };
+
+  useEffect(() => {
+    loadHealthInfo();
   }, []);
 
   const isDbVaultReady = Boolean(
@@ -791,15 +800,26 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
                 {isDbVaultReady ? (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#213a26] text-[#fdfbf3] dark:bg-[#8ec99a] dark:text-[#0d1910]">
                     <Lock className="w-3 h-3" />
-                    <span>Đã bật AES-256-GCM · RLS Locked</span>
+                    <span>
+                      Đã bật AES-256-GCM ·{' '}
+                      {dbVaultInfo?.mode === 'postgres' ? 'PostgreSQL Direct' : 'RLS Locked'}
+                    </span>
+                  </span>
+                ) : dbVaultError ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#9A3412]/12 text-[#9A3412] dark:text-[#FCA5A5]">
+                    Lỗi kết nối Kho Key
                   </span>
                 ) : dbVaultInfo?.missingTable ? (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#9A3412]/12 text-[#9A3412] dark:text-[#FCA5A5]">
                     Chưa chạy SQL Schema
                   </span>
+                ) : dbVaultInfo?.configured && !dbVaultInfo?.encryptionReady ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#9A3412]/12 text-[#9A3412] dark:text-[#FCA5A5]">
+                    Thiếu khóa mã hóa
+                  </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#9A3412]/12 text-[#9A3412] dark:text-[#FCA5A5]">
-                    Chưa kết nối Service Role
+                    Chưa kết nối Database Key Vault
                   </span>
                 )}
               </div>
@@ -814,18 +834,53 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
                     </span>
                   )}
                 </p>
+              ) : dbVaultError ? (
+                <div className="text-xs text-[#9A3412] dark:text-[#FCA5A5] leading-relaxed space-y-1">
+                  <p>
+                    <strong>Chi tiết lỗi từ máy chủ:</strong> {dbVaultError}
+                  </p>
+                  <p className="text-[var(--muted)]">
+                    Kiểm tra lại giá trị <code className="font-mono-code">SUPABASE_SERVICE_ROLE_KEY</code>,{' '}
+                    <code className="font-mono-code">VITE_SUPABASE_URL</code> (dạng <code className="font-mono-code">https://xxx.supabase.co</code>) hoặc{' '}
+                    <code className="font-mono-code">DATABASE_URL</code> (Pooler IPv4 port 6543), và đảm bảo đã <strong>Redeploy</strong> sau khi lưu biến trên Vercel.
+                  </p>
+                </div>
               ) : dbVaultInfo?.missingTable ? (
                 <p className="text-xs text-[#9A3412] dark:text-[#FCA5A5] leading-relaxed">
                   Supabase thiếu bảng <code className="font-mono-code">ai_provider_keys</code> /{' '}
                   <code className="font-mono-code">ai_settings</code>. Hãy mở Supabase SQL Editor và chạy toàn bộ file{' '}
-                  <code className="font-mono-code">supabase/schema.sql</code> rồi bấm Làm mới.
+                  <code className="font-mono-code">supabase/shared_schema.sql</code> rồi bấm Làm mới.
+                </p>
+              ) : dbVaultInfo?.configured && !dbVaultInfo?.encryptionReady ? (
+                <p className="text-xs text-[#9A3412] dark:text-[#FCA5A5] leading-relaxed">
+                  Máy chủ đã kết nối Database nhưng chưa có <code className="font-mono-code">API_KEY_ENCRYPTION_SECRET</code> hợp lệ (cần tối thiểu 16 ký tự) để mã hóa AES-256-GCM.
                 </p>
               ) : (
-                <p className="text-xs text-[var(--muted)] leading-relaxed">
-                  Để lưu API Key trực tiếp vào Supabase an toàn, máy chủ cần biến môi trường{' '}
-                  <code className="font-mono-code">SUPABASE_SERVICE_ROLE_KEY</code> (và{' '}
-                  <code className="font-mono-code">API_KEY_ENCRYPTION_SECRET</code>). Trong khi chưa cấu hình, key mới tạm lưu trên trình duyệt.
-                </p>
+                <div className="text-xs text-[var(--muted)] leading-relaxed space-y-2">
+                  <p>
+                    Để lưu API Key trực tiếp vào Supabase an toàn, máy chủ cần nhận được{' '}
+                    <code className="font-mono-code">SUPABASE_SERVICE_ROLE_KEY</code> (+{' '}
+                    <code className="font-mono-code">VITE_SUPABASE_URL</code>) hoặc{' '}
+                    <code className="font-mono-code">DATABASE_URL</code> cùng với{' '}
+                    <code className="font-mono-code">API_KEY_ENCRYPTION_SECRET</code>.
+                  </p>
+                  {healthInfo && (
+                    <div className="p-2.5 rounded-lg bg-[var(--card-2)] border border-[var(--line)] text-[11px] font-mono-code space-y-1">
+                      <div className="font-sans font-semibold text-[var(--ink)]">
+                        Trạng thái biến môi trường bản build hiện tại đang nhận:
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                        <span>VITE_SUPABASE_URL: {healthInfo.hasSupabaseUrl ? '✓ Đã nhận' : '✗ Chưa có'}</span>
+                        <span>SUPABASE_SERVICE_ROLE_KEY: {healthInfo.hasServiceRoleKey ? '✓ Đã nhận' : '✗ Chưa có'}</span>
+                        <span>DATABASE_URL: {healthInfo.hasDatabaseUrl ? '✓ Đã nhận' : '✗ Chưa có'}</span>
+                        <span>API_KEY_ENCRYPTION_SECRET: {healthInfo.hasDedicatedEncryptionSecret ? '✓ Đã nhận (>=16 ký tự)' : '✗ Chưa có / quá ngắn'}</span>
+                      </div>
+                      <div className="font-sans text-[11px] text-[#9A3412] dark:text-[#FCA5A5] pt-0.5">
+                        Nếu bạn mới thêm/sửa trên Vercel (mục Environment Variables chỉ áp dụng sau khi build lại), hãy vào Vercel → Deployments → <strong>Redeploy</strong> và kiểm tra biến đã bật cho cả Production/Preview chưa.
+                      </div>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           </div>
@@ -833,7 +888,10 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
           {onRefreshDbVault && (
             <button
               type="button"
-              onClick={() => void onRefreshDbVault()}
+              onClick={() => {
+                loadHealthInfo();
+                void onRefreshDbVault();
+              }}
               disabled={dbVaultLoading}
               className="inline-flex items-center gap-1.5 h-8 px-3.5 text-xs font-medium rounded-full border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] cursor-pointer shrink-0"
             >
