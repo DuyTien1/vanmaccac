@@ -34,9 +34,24 @@ const HANZI_AND_PUNCT_SCAN_REGEX = new RegExp(
 );
 
 const SINGLE_HANZI_TEST = new RegExp(`[${HANZI_CHAR_CLASS}]`);
+const QUICK_HANZI_RUN_REGEX = new RegExp(`[${HANZI_CHAR_CLASS}]+`, 'g');
 
 export function isPureHanzi(token: string): boolean {
   return SINGLE_HANZI_TEST.test(token);
+}
+
+/**
+ * Ultra-fast count of leftover Hanzi runs for library summary badges.
+ * Avoids expensive line-by-line website-signature NFKC scanning on hundreds of chapters.
+ */
+export function countQuickHanziOccurrences(text: string): number {
+  if (!text) return 0;
+  QUICK_HANZI_RUN_REGEX.lastIndex = 0;
+  let count = 0;
+  while (QUICK_HANZI_RUN_REGEX.exec(text) !== null) {
+    count += 1;
+  }
+  return count;
 }
 
 export function isParentheticalHanzi(token: string): boolean {

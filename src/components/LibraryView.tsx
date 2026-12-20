@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 import type { AppView, Chapter, Novel, NovelMediaItem, NovelReadingProgress } from '../types/xianxia';
 import type { RawNovelUpdateInfo } from '../services/chapterRawSource';
-import { isPureHanzi, scanLeftoverHanzi } from '../utils/hanziScanner';
+import { countQuickHanziOccurrences } from '../utils/hanziScanner';
 import { detectChapterNumberGaps } from '../utils/chapterImporter';
 import {
   classifyImageOrientation,
@@ -46,15 +46,17 @@ import {
 } from '../utils/offlineNovelCache';
 
 const STORAGE_LIBRARY_LAYOUT_KEY = 'vanmaccac_library_layout_v1';
-const INITIAL_VISIBLE_CHAPTERS = 80;
-const CHAPTER_EXPAND_STEP = 160;
+const INITIAL_VISIBLE_CHAPTERS = 30;
+const CHAPTER_EXPAND_STEP = 120;
 
 interface CachedChapterHanzi {
   text: string;
+  hasText: boolean;
   hanziCount: number;
   hasHanziOrNote: boolean;
 }
 
+const NON_WHITESPACE_RE = /\S/;
 const chapterHanziCache = new WeakMap<Chapter, CachedChapterHanzi>();
 const novelGapCache = new WeakMap<Chapter[], ReturnType<typeof detectChapterNumberGaps>>();
 
@@ -65,20 +67,14 @@ function getCachedChapterHanzi(ch: Chapter): CachedChapterHanzi {
     return cached;
   }
 
-  let result: CachedChapterHanzi;
-  if (!text.trim() || !isPureHanzi(text)) {
-    result = { text, hanziCount: 0, hasHanziOrNote: false };
-  } else {
-    const scan = scanLeftoverHanzi(text, false);
-    const hasHanziOrNote = scan.matches.some(
-      (m) => m.kind === 'hanzi' || m.kind === 'parenthetical_note'
-    );
-    result = {
-      text,
-      hanziCount: scan.stats.hanziOccurrences,
-      hasHanziOrNote,
-    };
-  }
+  const hasText = NON_WHITESPACE_RE.test(text);
+  const hanziCount = hasText ? countQuickHanziOccurrences(text) : 0;
+  const result: CachedChapterHanzi = {
+    text,
+    hasText,
+    hanziCount,
+    hasHanziOrNote: hanziCount > 0,
+  };
 
   chapterHanziCache.set(ch, result);
   return result;
@@ -93,6 +89,8 @@ function getCachedChapterGaps(chapters: Chapter[]) {
 }
 
 interface LibraryViewProps {
+  isActive?: boolean;
+  progressRevision?: number;
   isAdmin: boolean;
   onOpenAdminLogin: () => void;
   novels: Novel[];
@@ -127,6 +125,8 @@ type CategoryFilter = 'all' | 'has_hanzi' | 'untranslated' | string;
 type LibraryLayoutMode = 'list' | 'feed';
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
+  isActive = true,
+  progressRevision = 0,
   isAdmin,
   onOpenAdminLogin,
   novels,
@@ -227,6 +227,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   };
 
   const continueReadingItems = useMemo(() => {
+    if (!isActive) return [];
     let progressMap: Record<string, NovelReadingProgress> = {};
     try {
       const raw = localStorage.getItem('vanmaccac_reading_progress_v1');
@@ -253,7 +254,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         const pct =
           total > 0 ? Math.min(100, Math.round(((readCount + scrollPct / 100) / total) * 100)) : 0;
         const untranslatedCount = novel.chapters.filter(
-          (c) => c.rawText.trim() && !c.translatedText.trim()
+          (c) => NON_WHITESPACE_RE.test(c.rawText) && !NON_WHITESPACE_RE.test(c.translatedText)
         ).length;
         const newRawCount = rawUpdateMap[novel.id]?.newCount ?? 0;
         return {
@@ -272,7 +273,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       .slice(0, 4);
 
     return entries;
-  }, [novels, activeNovelId, activeChapterId, rawUpdateMap]);
+  }, [isActive, progressRevision, novels, activeNovelId, activeChapterId, rawUpdateMap]);
   const [lightboxState, setLightboxState] = useState<{
     novelId: string;
     firstChapterId?: string;
@@ -372,14 +373,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
       for (const ch of novel.chapters) {
         grandTotalChapters += 1;
-        if (!ch.translatedText.trim()) {
+        const scan = getCachedChapterHanzi(ch);
+        if (!scan.hasText) {
           untranslatedCount += 1;
           grandTotalUntranslated += 1;
-          if (ch.rawText.trim()) rawUntranslatedCount += 1;
+          if (NON_WHITESPACE_RE.test(ch.rawText)) rawUntranslatedCount += 1;
         } else {
           translatedCount += 1;
           grandTotalTranslated += 1;
-          const scan = getCachedChapterHanzi(ch);
           hanziCount += scan.hanziCount;
           grandTotalHanzi += scan.hanziCount;
           if (scan.hasHanziOrNote) leftoverChapters += 1;
@@ -835,6 +836,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   '/src/assets/images/xianxia_mist_peaks_hero_1797084422081.jpg'
                 }
                 alt={activeNovel?.title || 'Thủy mặc sơn thủy tiên hiệp'}
+                decoding="async"
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
               />
@@ -931,6 +933,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <img
                     src="/src/assets/images/xianxia_pavilion_scrolls_1797084423509.jpg"
                     alt="Bàn thư phòng cổ điển"
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
                   />
@@ -964,6 +968,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <img
                     src="/src/assets/images/xianxia_crane_clouds_1797084423224.jpg"
                     alt="Tiên hạc bay giữa mây trắng"
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
                   />
@@ -1005,6 +1011,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <img
                     src="/src/assets/images/xianxia_pavilion_scrolls_1797084423509.jpg"
                     alt="Không gian đọc truyện"
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
                   />

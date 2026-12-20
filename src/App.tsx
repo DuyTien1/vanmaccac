@@ -2054,8 +2054,10 @@ export default function App() {
         </header>
 
         <main className="flex-1">
-        {view === 'library' && (
+        <div className={view === 'library' ? undefined : 'hidden'}>
           <LibraryView
+            isActive={view === 'library'}
+            progressRevision={progressSyncRevision}
             isAdmin={isAdmin}
             onOpenAdminLogin={() => setIsAdminLoginOpen(true)}
             novels={novels}
@@ -2138,7 +2140,7 @@ export default function App() {
             onDeleteChapter={handleDeleteChapter}
             onResplitNovel={handleResplitNovel}
           />
-        )}
+        </div>
 
         {view === 'reader' && (
           <ReaderView
