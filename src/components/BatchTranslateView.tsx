@@ -27,6 +27,7 @@ import type {
   AIConfig,
   AIProviderType,
   BatchCheckpoint,
+  Chapter,
   GlossaryEntry,
   HanVietLevel,
   Novel,
@@ -48,6 +49,7 @@ import {
   TRANSLATION_STYLE_META,
 } from '../services/aiClient';
 import {
+  countQuickHanziOccurrences,
   normalizeCjkPunctuation,
   replaceParagraphAtLine,
   scanLeftoverHanzi,
@@ -512,15 +514,23 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
     return () => window.clearInterval(timer);
   }, [batchProgress?.startedAt, batchProgress?.finishedAt]);
 
+  const batchMetricCacheRef = useRef(
+    new WeakMap<Chapter, { leftoverCount: number; hasTrans: boolean }>()
+  );
+
   const chapterMetrics = useMemo(() => {
     if (!novel) return new Map<string, { leftoverCount: number; hasTrans: boolean }>();
     const map = new Map<string, { leftoverCount: number; hasTrans: boolean }>();
+    const cache = batchMetricCacheRef.current;
     for (const ch of novel.chapters) {
-      const hasTrans = ch.translatedText.trim().length > 0;
-      const leftoverCount = hasTrans
-        ? scanLeftoverHanzi(ch.translatedText, false).stats.hanziOccurrences
-        : 0;
-      map.set(ch.id, { leftoverCount, hasTrans });
+      let cached = cache.get(ch);
+      if (!cached) {
+        const hasTrans = ch.translatedText.trim().length > 0;
+        const leftoverCount = hasTrans ? countQuickHanziOccurrences(ch.translatedText) : 0;
+        cached = { leftoverCount, hasTrans };
+        cache.set(ch, cached);
+      }
+      map.set(ch.id, cached);
     }
     return map;
   }, [novel]);
@@ -557,6 +567,17 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
       chapterMetrics
     );
   }, [sortedChapters, filterStatus, queueSearch, selectedChapterIds, chapterMetrics]);
+
+  const INITIAL_VISIBLE_QUEUE = 80;
+  const [visibleQueueLimit, setVisibleQueueLimit] = useState(INITIAL_VISIBLE_QUEUE);
+  useEffect(() => {
+    setVisibleQueueLimit(INITIAL_VISIBLE_QUEUE);
+  }, [novel?.id, filterStatus, queueSearch, sortMode]);
+  const renderedChapters = useMemo(
+    () => displayedChapters.slice(0, visibleQueueLimit),
+    [displayedChapters, visibleQueueLimit]
+  );
+  const remainingQueueCount = Math.max(0, displayedChapters.length - renderedChapters.length);
 
   const rangePreview = useMemo(() => {
     if (!novel || !rangeInput.trim()) return null;
@@ -2884,7 +2905,7 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
                 )}
               </div>
             ) : (
-              displayedChapters.map((ch, idx) => {
+              renderedChapters.map((ch, idx) => {
                 const hasRaw = ch.rawText.trim().length > 0;
                 const metric = chapterMetrics.get(ch.id);
                 const isRunning = isBatchRunning && batchProgress?.currentChapterId === ch.id;
@@ -2975,6 +2996,17 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
                   </div>
                 );
               })
+            )}
+            {remainingQueueCount > 0 && (
+              <div className="px-5 py-3 text-center bg-[#F7F4EE]/60 dark:bg-[#141715]/60">
+                <button
+                  type="button"
+                  onClick={() => setVisibleQueueLimit((prev) => prev + 120)}
+                  className="px-4 py-1.5 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#161A18] text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#F1EDE4] dark:hover:bg-[#1E2320] cursor-pointer"
+                >
+                  Hiển thị thêm ({remainingQueueCount} chương còn lại)
+                </button>
+              </div>
             )}
           </div>
         </section>

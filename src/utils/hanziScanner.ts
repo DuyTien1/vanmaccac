@@ -64,11 +64,22 @@ export function extractHanziBeforeRoundParen(token: string): string {
     .trim();
 }
 
+export function hasAnyHanziChar(text: string): boolean {
+  return Boolean(text) && SINGLE_HANZI_TEST.test(text);
+}
+
+// Excludes · (U+00B7), • (U+2022), … (U+2026) so NFKC & dot-mapping remain 100% exact
+const NON_PLAIN_SIG_CHAR_RE = /[^\x09\x0A\x0D\x20-\x7E\u00C0-\u00FF\u0100-\u024F\u1E00-\u1EFF\u2013\u2014\u2018\u2019\u201C\u201D]/;
+const PLAIN_DOT_LOOKALIKE_RE = /[\u00B7\u2022]/;
+
 /**
  * Normalize Unicode obfuscated letters/digits/dots (e.g. 🆃🆆🅺🅰🅽.🅲🅾🅼, ⓣⓦⓚⓐⓝ．ｃｏｍ,
  * ᴛᴡᴋᴀɴ｡ᴄᴏᴍ, 𝒃𝒊𝒒𝒖𝒈𝒆。𝒄𝒐𝒎, t​w​k​a​n) into plain lowercase ASCII for structural website signature matching.
  */
 export function normalizeObfuscatedSignatureText(input: string): string {
+  if (!NON_PLAIN_SIG_CHAR_RE.test(input) && !PLAIN_DOT_LOOKALIKE_RE.test(input)) {
+    return input.toLowerCase();
+  }
   const SMALL_CAPS_MAP: Record<string, string> = {
     'ᴀ': 'a',
     'ʙ': 'b',
@@ -265,32 +276,49 @@ const KNOWN_NOVEL_SITE_NAMES_REGEXES: RegExp[] = [
 const SITE_SUFFIX_ARROW_REGEX =
   /(?:小説網|小說网|小说网|中文網|中文网|文學網|文学网|文學城|文学城|小說城|小说城|書吧|书吧|讀書吧|读书吧|書屋|书屋|讀書網|读书网|看書網|看书网|小說閣|小说阁|輕小說|轻小说|藏書|藏书|tiểu\s+thuyết\s+võng|văn\s+học\s+thành|thư\s+ba|khán\s+thư|trang\s*web|website|tên\s*miền|địa\s*chỉ|trang\s*truyện|web\s*truyện).{0,24}(?:→|->|➡|⇒|:|：)|(?:→|->|➡|⇒).{0,36}(?:小説網|小說网|小说网|中文網|中文网|文學網|文学网|書吧|书吧|tiểu\s+thuyết|thư\s+ba|\.[a-z]{2,5})/i;
 
+const SIGNATURE_DOT_HINT_RE = /\.[a-z0-9]|:\/\/|[\[(【]\s*\.\s*[\])】]|\s\.\s*[a-z0-9]|\.\s+[a-z0-9](?=$|[\s.a-z0-9])|dot|ch[ấa]m|点|http|www/i;
+const HAS_ARROW_OR_COLON_RE = /→|->|➡|⇒|:|：/;
+
 export function isWebsiteSignatureCandidate(rawSegment: string, isBracketed: boolean): boolean {
   const trimmed = rawSegment.trim();
   if (trimmed.length < 6 || trimmed.length > 420) return false;
 
   const norm = normalizeObfuscatedSignatureText(trimmed);
-  const dotCollapsed = norm
-    // Convert obfuscated dot tokens like [.], (.), 【dot】, (chấm), [点] -> "."
-    .replace(/[\[({【]\s*(?:\.|dot|chấm|cham|点)\s*[\])}】]/gi, '.')
-    // Collapse "w w w 点 b i q u g e 点 c o m" or "twkan 点 com"
-    .replace(new RegExp(`([a-z0-9])\\s*点\\s*(?=[a-z0-9]|${DOMAIN_TLDS}\\b)`, 'gi'), '$1.')
-    .replace(/\s*\.\s*/g, '.')
-    // Collapse 2-letter TLD split across spaces right after a dot (e.g. ".c c", ".l a", ".t w")
-    .replace(/\.([a-z0-9])\s+([a-z0-9])(?=$|[\s/\\?#,:;'"\])）】>»!！?？])/g, '.$1$2')
-    // Collapse single-letter spaced domains like "t w k a n.c o m" -> "twkan.com"
-    .replace(/\b(?:[a-z0-9]\s+){2,}[a-z0-9]\b/g, (m) => m.replace(/\s+/g, ''));
-
-  const hasUrlOrDomain =
-    SIGNATURE_URL_OR_DOMAIN_REGEX.test(norm) || SIGNATURE_URL_OR_DOMAIN_REGEX.test(dotCollapsed);
+  const mayHaveUrl = SIGNATURE_DOT_HINT_RE.test(norm);
+  let dotCollapsed = norm;
+  let hasUrlOrDomain = false;
+  if (mayHaveUrl) {
+    dotCollapsed = norm
+      // Convert obfuscated dot tokens like [.], (.), 【dot】, (chấm), [点] -> "."
+      .replace(/[\[({【]\s*(?:\.|dot|chấm|cham|点)\s*[\])}】]/gi, '.')
+      // Collapse "w w w 点 b i q u g e 点 c o m" or "twkan 点 com"
+      .replace(new RegExp(`([a-z0-9])\\s*点\\s*(?=[a-z0-9]|${DOMAIN_TLDS}\\b)`, 'gi'), '$1.')
+      .replace(/\s*\.\s*/g, '.')
+      // Collapse 2-letter TLD split across spaces right after a dot (e.g. ".c c", ".l a", ".t w")
+      .replace(/\.([a-z0-9])\s+([a-z0-9])(?=$|[\s/\\?#,:;'"\])）】>»!！?？])/g, '.$1$2')
+      // Collapse single-letter spaced domains like "t w k a n.c o m" -> "twkan.com"
+      .replace(/\b(?:[a-z0-9]\s+){2,}[a-z0-9]\b/g, (m) => m.replace(/\s+/g, ''));
+    hasUrlOrDomain =
+      SIGNATURE_URL_OR_DOMAIN_REGEX.test(norm) || SIGNATURE_URL_OR_DOMAIN_REGEX.test(dotCollapsed);
+  }
   const hasViPromo = VI_PROMO_REGEXES.some((re) => re.test(norm));
-  const hasZhPromo = ZH_PROMO_REGEXES.some((re) => re.test(trimmed));
-  const hasKnownSite = KNOWN_NOVEL_SITE_NAMES_REGEXES.some(
-    (re) => re.test(trimmed) || re.test(norm) || re.test(dotCollapsed)
-  );
-  const hasSiteArrow = SITE_SUFFIX_ARROW_REGEX.test(trimmed) || SITE_SUFFIX_ARROW_REGEX.test(norm);
+  if (hasViPromo) return true;
 
-  if (hasViPromo || hasZhPromo) return true;
+  const hasHanzi = SINGLE_HANZI_TEST.test(trimmed);
+  if (hasHanzi && ZH_PROMO_REGEXES.some((re) => re.test(trimmed))) return true;
+
+  const siteRegexes = hasHanzi
+    ? KNOWN_NOVEL_SITE_NAMES_REGEXES
+    : KNOWN_NOVEL_SITE_NAMES_REGEXES.slice(1);
+  const hasKnownSite = siteRegexes.some(
+    (re) =>
+      re.test(norm) ||
+      (hasHanzi && re.test(trimmed)) ||
+      (mayHaveUrl && dotCollapsed !== norm && re.test(dotCollapsed))
+  );
+  const hasSiteArrow =
+    HAS_ARROW_OR_COLON_RE.test(norm) &&
+    (SITE_SUFFIX_ARROW_REGEX.test(norm) || (hasHanzi && SITE_SUFFIX_ARROW_REGEX.test(trimmed)));
 
   if (hasUrlOrDomain) {
     if (isBracketed) return true;
@@ -320,10 +348,20 @@ export function isWebsiteSignatureCandidate(rawSegment: string, isBracketed: boo
 const BRACKETED_SIGNATURE_CANDIDATE_REGEX =
   /\[[^\]\n]{5,360}\]|【[^】\n]{5,360}】|\([^()\n]{7,360}\)|（[^（）\n]{7,360}）|《[^》\n]{7,360}》/g;
 
+const SIGNATURE_SCAN_CACHE = new Map<string, Array<{ start: number; end: number; text: string }>>();
+const MAX_SIGNATURE_CACHE_ENTRIES = 300;
+const MAX_SIGNATURE_CACHE_TEXT_LEN = 250000;
+const HAS_OPEN_BRACKET_RE = /[\[(【（《]/;
+
 export function findWebsiteSignatures(
   text: string
 ): Array<{ start: number; end: number; text: string }> {
   if (!text) return [];
+  if (text.length <= MAX_SIGNATURE_CACHE_TEXT_LEN) {
+    const cached = SIGNATURE_SCAN_CACHE.get(text);
+    if (cached) return cached;
+  }
+
   const results: Array<{ start: number; end: number; text: string }> = [];
 
   let lineStart = 0;
@@ -339,17 +377,19 @@ export function findWebsiteSignatures(
     const trimmedLine = text.slice(trimmedStart, trimmedEnd);
 
     if (trimmedLine.length >= 6) {
-      BRACKETED_SIGNATURE_CANDIDATE_REGEX.lastIndex = 0;
       const bracketMatches: Array<{ start: number; end: number; text: string }> = [];
-      let bm: RegExpExecArray | null;
-      while ((bm = BRACKETED_SIGNATURE_CANDIDATE_REGEX.exec(rawLine)) !== null) {
-        const seg = bm[0];
-        if (isWebsiteSignatureCandidate(seg, true)) {
-          bracketMatches.push({
-            start: lineStart + bm.index,
-            end: lineStart + bm.index + seg.length,
-            text: seg,
-          });
+      if (HAS_OPEN_BRACKET_RE.test(rawLine)) {
+        BRACKETED_SIGNATURE_CANDIDATE_REGEX.lastIndex = 0;
+        let bm: RegExpExecArray | null;
+        while ((bm = BRACKETED_SIGNATURE_CANDIDATE_REGEX.exec(rawLine)) !== null) {
+          const seg = bm[0];
+          if (isWebsiteSignatureCandidate(seg, true)) {
+            bracketMatches.push({
+              start: lineStart + bm.index,
+              end: lineStart + bm.index + seg.length,
+              text: seg,
+            });
+          }
         }
       }
 
@@ -388,6 +428,14 @@ export function findWebsiteSignatures(
 
     if (nlIdx === -1) break;
     lineStart = nlIdx + 1;
+  }
+
+  if (text.length <= MAX_SIGNATURE_CACHE_TEXT_LEN) {
+    if (SIGNATURE_SCAN_CACHE.size >= MAX_SIGNATURE_CACHE_ENTRIES) {
+      const oldestKey = SIGNATURE_SCAN_CACHE.keys().next().value;
+      if (oldestKey !== undefined) SIGNATURE_SCAN_CACHE.delete(oldestKey);
+    }
+    SIGNATURE_SCAN_CACHE.set(text, results);
   }
 
   return results;

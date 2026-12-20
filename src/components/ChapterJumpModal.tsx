@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Bookmark, Check, Search, Trash2, X } from 'lucide-react';
 import type { Novel, ReadingBookmark } from '../types/xianxia';
-import { scanLeftoverHanzi } from '../utils/hanziScanner';
+import { countQuickHanziOccurrences } from '../utils/hanziScanner';
 
 interface ChapterJumpModalProps {
   isOpen: boolean;
@@ -31,12 +31,13 @@ export const ChapterJumpModal: React.FC<ChapterJumpModalProps> = ({
   const [filter, setFilter] = useState<'all' | 'translated' | 'untranslated'>('all');
 
   const chapterRows = useMemo(() => {
+    if (!isOpen) return [];
     const q = query.trim().toLowerCase();
     return novel.chapters
       .map((ch, idx) => {
         const hasTranslation = Boolean(ch.translatedText.trim());
         const hanziCount = hasTranslation
-          ? scanLeftoverHanzi(ch.translatedText, false).stats.hanziOccurrences
+          ? countQuickHanziOccurrences(ch.translatedText)
           : 0;
         const wordCount = hasTranslation
           ? ch.translatedText.trim().split(/\s+/).filter(Boolean).length
@@ -61,7 +62,7 @@ export const ChapterJumpModal: React.FC<ChapterJumpModalProps> = ({
           String(row.order).includes(q)
         );
       });
-  }, [novel.chapters, query, filter, readChapterIds, activeChapterId]);
+  }, [isOpen, novel.chapters, query, filter, readChapterIds, activeChapterId]);
 
   if (!isOpen) return null;
 

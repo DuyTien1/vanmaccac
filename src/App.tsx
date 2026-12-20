@@ -347,6 +347,22 @@ export default function App() {
   const lastSavedDbSettingsSigRef = useRef<string>('');
 
   const isAdmin = Boolean(adminSession?.token);
+  const [visitedAdminTabs, setVisitedAdminTabs] = useState<Set<AppView>>(() => new Set());
+
+  useEffect(() => {
+    if (!isAdmin) {
+      setVisitedAdminTabs((prev) => (prev.size === 0 ? prev : new Set()));
+      return;
+    }
+    if (view === 'batch' || view === 'auditor' || view === 'glossary' || view === 'settings') {
+      setVisitedAdminTabs((prev) => {
+        if (prev.has(view)) return prev;
+        const next = new Set(prev);
+        next.add(view);
+        return next;
+      });
+    }
+  }, [isAdmin, view]);
 
   const buildNonSecretSettingsSig = (cfg: AIConfig): string =>
     JSON.stringify({
@@ -934,6 +950,40 @@ export default function App() {
       })
     );
   };
+
+  const handleBatchUpdateChapters = useCallback(
+    (novelId: string, target: 'translated' | 'raw', updates: Record<string, string>) => {
+      if (!isAdmin) return;
+      const updateIds = Object.keys(updates);
+      if (updateIds.length === 0) return;
+      const now = Date.now();
+
+      setNovels((prev) =>
+        prev.map((n) => {
+          if (n.id !== novelId) return n;
+          let changed = false;
+          const nextChapters = n.chapters.map((c) => {
+            if (!Object.prototype.hasOwnProperty.call(updates, c.id)) return c;
+            const nextText = updates[c.id];
+            const prevText = target === 'translated' ? c.translatedText : c.rawText;
+            if (nextText === prevText) return c;
+            changed = true;
+            return target === 'translated'
+              ? { ...c, translatedText: nextText, updatedAt: now }
+              : { ...c, rawText: nextText, updatedAt: now };
+          });
+          if (!changed) return n;
+          return {
+            ...n,
+            updatedAt: now,
+            syncStatus: n.syncStatus === 'local_only' ? 'local_only' : 'dirty',
+            chapters: nextChapters,
+          };
+        })
+      );
+    },
+    [isAdmin]
+  );
 
   const handleAutoSyncNovel = useCallback(
     async (
@@ -2172,47 +2222,54 @@ export default function App() {
           />
         )}
 
-        {isAdmin && view === 'batch' && (
-          <BatchTranslateView
-            key={`batch-${workspaceRevision}`}
-            novels={novels}
-            activeNovelId={activeNovelId}
-            aiConfig={aiConfig}
-            glossary={glossary}
-            onChangeAIConfig={setAiConfig}
-            onUpdateChapterTranslation={(nId, cId, text) =>
-              handleUpdateChapterText(nId, cId, 'translated', text)
-            }
-            onAppendBulkChapters={handleAppendBulkChapters}
-            onOpenChapter={(nId, cId, target) => handleSelectChapter(nId, cId, target)}
-            onOpenGlossary={() => navigateToView('glossary')}
-            onAddGlossaryEntry={handleAddGlossaryEntry}
-            onExportNovel={(nId) => setExportTarget({ novelId: nId })}
-            onSyncNovel={(nId) => setSyncTargetNovelId(nId)}
-            onAutoSyncNovel={isSupabaseConfigured ? handleAutoSyncNovel : undefined}
-            onKeyAttempts={handleKeyAttempts}
-            pendingBatchQueue={pendingBatchQueue}
-            onConsumePendingBatchQueue={() => setPendingBatchQueue(null)}
-          />
+        {isAdmin && (view === 'batch' || visitedAdminTabs.has('batch')) && (
+          <div className={view === 'batch' ? undefined : 'hidden'}>
+            <BatchTranslateView
+              key={`batch-${workspaceRevision}`}
+              novels={novels}
+              activeNovelId={activeNovelId}
+              aiConfig={aiConfig}
+              glossary={glossary}
+              onChangeAIConfig={setAiConfig}
+              onUpdateChapterTranslation={(nId, cId, text) =>
+                handleUpdateChapterText(nId, cId, 'translated', text)
+              }
+              onAppendBulkChapters={handleAppendBulkChapters}
+              onOpenChapter={(nId, cId, target) => handleSelectChapter(nId, cId, target)}
+              onOpenGlossary={() => navigateToView('glossary')}
+              onAddGlossaryEntry={handleAddGlossaryEntry}
+              onExportNovel={(nId) => setExportTarget({ novelId: nId })}
+              onSyncNovel={(nId) => setSyncTargetNovelId(nId)}
+              onAutoSyncNovel={isSupabaseConfigured ? handleAutoSyncNovel : undefined}
+              onKeyAttempts={handleKeyAttempts}
+              pendingBatchQueue={pendingBatchQueue}
+              onConsumePendingBatchQueue={() => setPendingBatchQueue(null)}
+            />
+          </div>
         )}
 
-        {isAdmin && view === 'auditor' && (
-          <HanziAuditorView
-            novels={novels}
-            activeNovelId={activeNovelId}
-            activeChapterId={activeChapterId}
-            onSelectChapter={(nId, cId) => handleSelectChapter(nId, cId)}
-            onUpdateChapterText={handleUpdateChapterText}
-            glossary={glossary}
-            onAddGlossaryEntry={(h, v) => handleAddGlossaryEntry(h, v, 'Khác', activeNovelId || undefined)}
-            aiConfig={aiConfig}
-            onKeyAttempts={handleKeyAttempts}
-            onSyncNovel={(nId) => setSyncTargetNovelId(nId)}
-          />
+        {isAdmin && (view === 'auditor' || visitedAdminTabs.has('auditor')) && (
+          <div className={view === 'auditor' ? undefined : 'hidden'}>
+            <HanziAuditorView
+              novels={novels}
+              activeNovelId={activeNovelId}
+              activeChapterId={activeChapterId}
+              onSelectChapter={(nId, cId) => handleSelectChapter(nId, cId)}
+              onUpdateChapterText={handleUpdateChapterText}
+              onBatchUpdateChapters={handleBatchUpdateChapters}
+              glossary={glossary}
+              onAddGlossaryEntry={(h, v) => handleAddGlossaryEntry(h, v, 'Khác', activeNovelId || undefined)}
+              aiConfig={aiConfig}
+              onKeyAttempts={handleKeyAttempts}
+              onSyncNovel={(nId) => setSyncTargetNovelId(nId)}
+              isActive={view === 'auditor'}
+            />
+          </div>
         )}
 
-        {isAdmin && view === 'glossary' && (
-          <GlossaryView
+        {isAdmin && (view === 'glossary' || visitedAdminTabs.has('glossary')) && (
+          <div className={view === 'glossary' ? undefined : 'hidden'}>
+            <GlossaryView
             glossary={glossary}
             novels={novels}
             activeNovelId={activeNovelId}
@@ -2362,18 +2419,21 @@ export default function App() {
               }
             }}
           />
+          </div>
         )}
 
-        {isAdmin && view === 'settings' && (
-          <AISettingsView
-            aiConfig={aiConfig}
-            onChangeConfig={setAiConfig}
-            onKeyAttempts={handleKeyAttempts}
-            dbVaultInfo={dbVaultInfo}
-            dbVaultError={dbVaultError}
-            dbVaultLoading={dbVaultLoading}
-            onRefreshDbVault={refreshDbKeyVault}
-          />
+        {isAdmin && (view === 'settings' || visitedAdminTabs.has('settings')) && (
+          <div className={view === 'settings' ? undefined : 'hidden'}>
+            <AISettingsView
+              aiConfig={aiConfig}
+              onChangeConfig={setAiConfig}
+              onKeyAttempts={handleKeyAttempts}
+              dbVaultInfo={dbVaultInfo}
+              dbVaultError={dbVaultError}
+              dbVaultLoading={dbVaultLoading}
+              onRefreshDbVault={refreshDbKeyVault}
+            />
+          </div>
         )}
 
         {!isAdmin && view !== 'library' && view !== 'reader' && (

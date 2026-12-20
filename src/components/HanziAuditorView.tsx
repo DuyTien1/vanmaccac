@@ -16,6 +16,7 @@ import type { AIConfig, GlossaryEntry, Novel, RangeAuditIssue } from '../types/x
 import {
   applyGlossaryToText,
   extractHanziBeforeRoundParen,
+  hasAnyHanziChar,
   normalizeCjkPunctuation,
   removeSignaturesAtOffsets,
   replaceAllExact,
@@ -43,11 +44,17 @@ interface HanziAuditorViewProps {
     target: 'translated' | 'raw',
     newText: string
   ) => void;
+  onBatchUpdateChapters?: (
+    novelId: string,
+    target: 'translated' | 'raw',
+    updates: Record<string, string>
+  ) => void;
   glossary: GlossaryEntry[];
   onAddGlossaryEntry: (hanzi: string, vietnamese: string) => void;
   aiConfig: AIConfig;
   onKeyAttempts: (attempts: KeyAttemptLog[]) => void;
   onSyncNovel?: (novelId: string) => void;
+  isActive?: boolean;
 }
 
 export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
@@ -56,12 +63,29 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
   activeChapterId,
   onSelectChapter,
   onUpdateChapterText,
+  onBatchUpdateChapters,
   glossary,
   onAddGlossaryEntry,
   aiConfig,
   onKeyAttempts,
   onSyncNovel,
+  isActive = true,
 }) => {
+  const commitChapterUpdates = (
+    novelId: string,
+    target: 'translated' | 'raw',
+    updates: Record<string, string>
+  ) => {
+    const entries = Object.entries(updates);
+    if (entries.length === 0) return;
+    if (onBatchUpdateChapters) {
+      onBatchUpdateChapters(novelId, target, updates);
+    } else {
+      for (const [chapterId, nextText] of entries) {
+        onUpdateChapterText(novelId, chapterId, target, nextText);
+      }
+    }
+  };
   const novel = novels.find((n) => n.id === activeNovelId) || novels[0];
   const scopedGlossary = useMemo(
     () => getEffectiveGlossaryForNovel(glossary, novel?.id),
@@ -129,10 +153,9 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
     done: number;
     total: number;
     currentLabel: string;
-    reducedChars?: number;
-    repairedParagraphs?: number;
     isWholeBook?: boolean;
   } | null>(null);
+  const isBatchRunning = batchProgress !== null;
   const cancelBatchRef = useRef(false);
 
   const [notice, setNotice] = useState<string | null>(null);
@@ -141,24 +164,31 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
 
   const matchRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
-  // Run multi-chapter range scan over committed range
+  const emptyRangeScan = useMemo(
+    () => ({
+      issues: [] as RangeAuditIssue[],
+      stats: {
+        chaptersScanned: 0,
+        chaptersWithIssues: 0,
+        affectedParagraphs: 0,
+        totalIssues: 0,
+        hanziCount: 0,
+        parentheticalCount: 0,
+        punctCount: 0,
+        signatureCount: 0,
+      },
+    }),
+    []
+  );
+  const lastRangeScanRef = useRef(emptyRangeScan);
+
+  // Run multi-chapter range scan over committed range (paused while hidden, switching novels, or batch-editing)
   const rangeScan = useMemo(() => {
-    if (!novel) {
-      return {
-        issues: [] as RangeAuditIssue[],
-        stats: {
-          chaptersScanned: 0,
-          chaptersWithIssues: 0,
-          affectedParagraphs: 0,
-          totalIssues: 0,
-          hanziCount: 0,
-          parentheticalCount: 0,
-          punctCount: 0,
-          signatureCount: 0,
-        },
-      };
+    if (!novel) return emptyRangeScan;
+    if (!isActive || isBatchRunning || committedRange.novelId !== novel.id) {
+      return lastRangeScanRef.current;
     }
-    return scanChapterRange(
+    const res = scanChapterRange(
       novel,
       committedRange.fromIdx,
       committedRange.toIdx,
@@ -166,7 +196,9 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
       committedRange.includePunct,
       scopedGlossary
     );
-  }, [novel, committedRange, scopedGlossary]);
+    lastRangeScanRef.current = res;
+    return res;
+  }, [novel, committedRange, scopedGlossary, isActive, isBatchRunning, emptyRangeScan]);
 
   // Seed drafts with glossary matches
   useEffect(() => {
@@ -214,9 +246,15 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
       : inspectedChapter.rawText;
   }, [inspectedChapter, committedRange.target]);
 
+  const lastInspectedScanRef = useRef<ReturnType<typeof scanLeftoverHanzi> | null>(null);
   const inspectedScan = useMemo(() => {
-    return scanLeftoverHanzi(inspectedText, committedRange.includePunct, scopedGlossary);
-  }, [inspectedText, committedRange.includePunct, scopedGlossary]);
+    if ((!isActive || isBatchRunning) && lastInspectedScanRef.current) {
+      return lastInspectedScanRef.current;
+    }
+    const res = scanLeftoverHanzi(inspectedText, committedRange.includePunct, scopedGlossary);
+    lastInspectedScanRef.current = res;
+    return res;
+  }, [inspectedText, committedRange.includePunct, scopedGlossary, isActive, isBatchRunning]);
 
   const inspectedNonEmptyParaByLine = useMemo(() => {
     const map = new Map<number, number>();
@@ -231,6 +269,121 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
     }
     return map;
   }, [inspectedText]);
+
+  const focusedLocalId =
+    focusedIssue && focusedIssue.chapterId === inspectedChapter?.id
+      ? focusedIssue.id.split('::')[1] || null
+      : null;
+
+  // Memoize highlighted manuscript split by paragraph so scrolling/checkboxes/batch ticks never rebuild the DOM
+  const highlightedManuscriptNode = useMemo(() => {
+    if (!inspectedText) {
+      return (
+        <div className="py-16 text-center text-sm text-[#78716C]">
+          Chương này chưa có nội dung để hiển thị.
+        </div>
+      );
+    }
+
+    // Group matches by starting line/paragraph index for fast O(N) paragraph rendering
+    const matchesByLine = new Map<number, typeof inspectedScan.matches>();
+    for (const m of inspectedScan.matches) {
+      const list = matchesByLine.get(m.paragraphIndex);
+      if (list) list.push(m);
+      else matchesByLine.set(m.paragraphIndex, [m]);
+    }
+
+    const lines = inspectedText.split('\n');
+    let lineOffset = 0;
+
+    return (
+      <div className="font-display text-[19px] leading-[1.9] text-[#26221F] dark:text-[#DDD8CE] space-y-2">
+        {lines.map((line, lineIdx) => {
+          const currentLineStart = lineOffset;
+          lineOffset += line.length + 1;
+
+          if (line.length === 0) {
+            return <div key={lineIdx} className="h-2" />;
+          }
+
+          const lineMatches = matchesByLine.get(lineIdx);
+          if (!lineMatches || lineMatches.length === 0) {
+            return (
+              <p
+                key={lineIdx}
+                className="[content-visibility:auto] [contain-intrinsic-size:auto_42px] break-words"
+              >
+                {line}
+              </p>
+            );
+          }
+
+          const segs: React.ReactNode[] = [];
+          let localCursor = 0;
+          for (const match of lineMatches) {
+            const relStart = Math.max(0, match.start - currentLineStart);
+            const relEnd = Math.min(line.length, match.end - currentLineStart);
+            if (relEnd <= relStart) continue;
+            if (relStart > localCursor) {
+              segs.push(line.slice(localCursor, relStart));
+            }
+            const isSelected = focusedLocalId === match.id;
+            const colorCls =
+              match.kind === 'signature'
+                ? isSelected
+                  ? 'bg-[#334155] text-[#FBF9F5] dark:bg-[#94A3B8] dark:text-[#0D0F0E] ring-2 ring-[#334155]/40'
+                  : 'bg-[#334155]/12 text-[#334155] dark:bg-[#94A3B8]/20 dark:text-[#CBD5E1] border-b border-dashed border-[#475569]/60'
+                : match.kind === 'punctuation'
+                ? isSelected
+                  ? 'bg-[#B45309] text-[#FBF9F5] ring-2 ring-[#B45309]/40'
+                  : 'bg-[#B45309]/12 text-[#B45309] dark:text-[#FCD34D] border-b border-[#B45309]/40'
+                : isSelected
+                ? 'bg-[#9A3412] text-[#FBF9F5] dark:bg-[#E07A5F] dark:text-[#0D0F0E] ring-2 ring-[#9A3412]/40'
+                : 'bg-[#9A3412]/12 text-[#9A3412] dark:bg-[#E07A5F]/20 dark:text-[#FCA5A5] border-b border-[#9A3412]/50';
+
+            segs.push(
+              <button
+                key={match.id}
+                ref={(el) => {
+                  matchRefs.current[match.id] = el;
+                }}
+                type="button"
+                onClick={() => {
+                  const fullId = `${inspectedChapter?.id}::${match.id}`;
+                  const found = rangeScan.issues.find((x) => x.id === fullId);
+                  if (found) setFocusedIssue(found);
+                }}
+                title={`Đoạn ${inspectedNonEmptyParaByLine.get(match.paragraphIndex) ?? match.paragraphIndex + 1}: "${match.text}"`}
+                className={`inline px-1 py-0.5 mx-0.5 rounded-sm font-medium cursor-pointer ${colorCls}`}
+              >
+                {line.slice(relStart, relEnd)}
+              </button>
+            );
+            localCursor = relEnd;
+          }
+          if (localCursor < line.length) {
+            segs.push(line.slice(localCursor));
+          }
+
+          return (
+            <p
+              key={lineIdx}
+              className="[content-visibility:auto] [contain-intrinsic-size:auto_48px] break-words"
+            >
+              {segs}
+            </p>
+          );
+        })}
+      </div>
+    );
+  }, [
+    inspectedText,
+    inspectedScan.matches,
+    focusedLocalId,
+    inspectedChapter?.id,
+    inspectedNonEmptyParaByLine,
+    rangeScan.issues,
+  ]);
 
   const formatChapterLabel = (chapterNumber: number, chapterTitle: string): string => {
     const clean = chapterTitle.trim();
@@ -361,22 +514,46 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
     [rangeScan.issues]
   );
 
+  const chaptersWithHanziCacheRef = useRef<Map<string, { text: string; leftoverCount: number }>>(
+    new Map()
+  );
+  const lastChaptersWithHanziRef = useRef<
+    Array<{ id: string; number: number; title: string; leftoverCount: number }>
+  >([]);
+
   const chaptersWithHanziInNovel = useMemo(() => {
     if (!novel) return [];
+    if (!isActive || isBatchRunning) return lastChaptersWithHanziRef.current;
+    const cache = chaptersWithHanziCacheRef.current;
     const list: Array<{ id: string; number: number; title: string; leftoverCount: number }> = [];
     for (const ch of novel.chapters) {
       const text = committedRange.target === 'translated' ? ch.translatedText : ch.rawText;
-      if (!text.trim()) continue;
-      const hanziMatches = scanLeftoverHanzi(text, false, scopedGlossary).matches.filter(
-        (m) => m.kind === 'hanzi' || m.kind === 'parenthetical_note'
-      );
-      if (hanziMatches.length > 0) {
-        const totalChars = hanziMatches.reduce((sum, m) => sum + m.text.length, 0);
+      if (!text.trim() || !hasAnyHanziChar(text)) continue;
+      const cacheKey = `${committedRange.target}:${ch.id}`;
+      const cached = cache.get(cacheKey);
+      let totalChars = 0;
+      if (cached && cached.text === text) {
+        totalChars = cached.leftoverCount;
+      } else {
+        const hanziMatches = scanLeftoverHanzi(text, false, scopedGlossary).matches.filter(
+          (m) => m.kind === 'hanzi' || m.kind === 'parenthetical_note'
+        );
+        totalChars = hanziMatches.reduce((sum, m) => sum + m.text.length, 0);
+        cache.set(cacheKey, { text, leftoverCount: totalChars });
+      }
+      if (totalChars > 0) {
         list.push({ id: ch.id, number: ch.number, title: ch.title, leftoverCount: totalChars });
       }
     }
+    lastChaptersWithHanziRef.current = list;
     return list;
-  }, [novel, committedRange.target, scopedGlossary]);
+  }, [novel, committedRange.target, scopedGlossary, isActive, isBatchRunning]);
+
+  const INITIAL_VISIBLE_ISSUES = 80;
+  const [visibleIssueLimit, setVisibleIssueLimit] = useState(INITIAL_VISIBLE_ISSUES);
+  useEffect(() => {
+    setVisibleIssueLimit(INITIAL_VISIBLE_ISSUES);
+  }, [committedRange, kindFilter, searchQuery]);
 
   const focusIssueInPane = (issue: RangeAuditIssue) => {
     setFocusedIssue(issue);
@@ -396,7 +573,8 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
   const repairParagraphWithAI = async (
     chapterId: string,
     paragraphIndex: number,
-    latestNovelSnapshot: Novel
+    latestNovelSnapshot: Novel,
+    options?: { deferCommit?: boolean; pendingUpdates?: Record<string, string> }
   ): Promise<Novel> => {
     const ch = latestNovelSnapshot.chapters.find((c) => c.id === chapterId);
     if (!ch) return latestNovelSnapshot;
@@ -452,7 +630,12 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
     }
 
     const updatedChapterText = replaceParagraphAtLine(currentChapterText, paragraphIndex, cleaned);
-    onUpdateChapterText(latestNovelSnapshot.id, ch.id, committedRange.target, updatedChapterText);
+    if (options?.pendingUpdates) {
+      options.pendingUpdates[ch.id] = updatedChapterText;
+    }
+    if (!options?.deferCommit) {
+      onUpdateChapterText(latestNovelSnapshot.id, ch.id, committedRange.target, updatedChapterText);
+    }
 
     return {
       ...latestNovelSnapshot,
@@ -491,61 +674,70 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
     cancelBatchRef.current = false;
     setErrorMsg(null);
     setNotice(null);
+    const totalUnits = selectedParagraphUnits.length;
+    const pendingUpdates: Record<string, string> = {};
+    const targetMode = committedRange.target;
+    const targetNovelId = novel.id;
+
     setBatchProgress({
       running: true,
       done: 0,
-      total: selectedParagraphUnits.length,
-      currentLabel: '',
+      total: totalUnits,
+      currentLabel: 'Đang chuẩn bị danh sách đoạn cần sửa...',
     });
 
     let workingNovel = novel;
     let successCount = 0;
 
     try {
-      for (let i = 0; i < selectedParagraphUnits.length; i++) {
+      for (let i = 0; i < totalUnits; i++) {
         if (cancelBatchRef.current) {
-          setNotice(
-            `Đã dừng theo yêu cầu. Hoàn tất sửa ${successCount}/${selectedParagraphUnits.length} đoạn.`
-          );
           break;
         }
         const unit = selectedParagraphUnits[i];
         setBatchProgress({
           running: true,
           done: i,
-          total: selectedParagraphUnits.length,
+          total: totalUnits,
           currentLabel: `Chương ${unit.chapterNumber} · Đoạn ${unit.paragraphNumber}`,
         });
 
         workingNovel = await repairParagraphWithAI(
           unit.chapterId,
           unit.paragraphIndex,
-          workingNovel
+          workingNovel,
+          { deferCommit: true, pendingUpdates }
         );
         successCount++;
       }
 
-      if (!cancelBatchRef.current) {
+      if (cancelBatchRef.current) {
+        setNotice(
+          `Đã dừng theo yêu cầu. Đã lưu kết quả ${successCount}/${totalUnits} đoạn đã sửa (${Object.keys(pendingUpdates).length} chương).`
+        );
+      } else {
         setSelectedIds(new Set());
         setNotice(
-          `Hoàn tất! AI đã đọc ngữ cảnh trước/sau và sửa sạch ${successCount} đoạn bị sót chữ Trung Quốc.`
+          `Hoàn tất! AI đã đọc ngữ cảnh trước/sau và sửa sạch ${successCount} đoạn trên ${Object.keys(pendingUpdates).length} chương.`
         );
       }
     } catch (err) {
       setErrorMsg(
-        `Đã sửa ${successCount}/${selectedParagraphUnits.length} đoạn thì gặp lỗi: ${
+        `Đã xử lý ${successCount}/${totalUnits} đoạn (đã lưu phần đã sửa) thì gặp lỗi: ${
           err instanceof Error ? err.message : 'Lỗi không xác định'
         }`
       );
     } finally {
+      commitChapterUpdates(targetNovelId, targetMode, pendingUpdates);
       setBatchProgress(null);
     }
   };
 
-  // Auto-fix leftover Hanzi across all affected chapters in the novel
+  // Auto-fix leftover Hanzi across all affected chapters in the novel (commits once on finish!)
   const handleAutoFixAllChapters = async () => {
     if (!novel) return;
-    if (chaptersWithHanziInNovel.length === 0) {
+    const targetChapters = chaptersWithHanziInNovel;
+    if (targetChapters.length === 0) {
       setNotice('Không còn chương nào bị sót Hán tự để tự sửa.');
       return;
     }
@@ -554,69 +746,68 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
     setErrorMsg(null);
     setNotice(null);
 
+    const targetMode = committedRange.target;
+    const targetNovelId = novel.id;
+    const pendingUpdates: Record<string, string> = {};
+    const changedChapterIds = new Set<string>();
+    const totalChapters = targetChapters.length;
+
     const countHanziChars = (txt: string) =>
-      scanLeftoverHanzi(txt, false, scopedGlossary)
-        .matches.filter((m) => m.kind === 'hanzi' || m.kind === 'parenthetical_note')
-        .reduce((sum, m) => sum + m.text.length, 0);
+      hasAnyHanziChar(txt)
+        ? scanLeftoverHanzi(txt, false, scopedGlossary)
+            .matches.filter((m) => m.kind === 'hanzi' || m.kind === 'parenthetical_note')
+            .reduce((sum, m) => sum + m.text.length, 0)
+        : 0;
 
     let workingNovel = novel;
-    let changedChapters = 0;
-    let totalReducedChars = 0;
     let totalAiParagraphs = 0;
-    const totalChapters = chaptersWithHanziInNovel.length;
+    const originalTextByChapter = new Map<string, string>();
 
     setBatchProgress({
       running: true,
       done: 0,
       total: totalChapters,
-      currentLabel: '',
-      reducedChars: 0,
-      repairedParagraphs: 0,
+      currentLabel: 'Đang khởi chạy tự sửa...',
       isWholeBook: true,
     });
 
     try {
       for (let idx = 0; idx < totalChapters; idx++) {
         if (cancelBatchRef.current) {
-          setNotice(
-            `Đã dừng sau ${idx}/${totalChapters} chương · Đã giảm ${totalReducedChars} Hán tự sót${
-              totalAiParagraphs > 0 ? ` · AI sửa ${totalAiParagraphs} đoạn` : ''
-            }.`
-          );
           break;
         }
 
-        const targetMeta = chaptersWithHanziInNovel[idx];
+        const targetMeta = targetChapters[idx];
         const ch = workingNovel.chapters.find((c) => c.id === targetMeta.id);
         if (!ch) continue;
 
-        const originalText = committedRange.target === 'translated' ? ch.translatedText : ch.rawText;
-        const beforeChars = countHanziChars(originalText);
+        const originalText = targetMode === 'translated' ? ch.translatedText : ch.rawText;
+        originalTextByChapter.set(ch.id, originalText);
 
         setBatchProgress({
           running: true,
           done: idx,
           total: totalChapters,
           currentLabel: `Chương ${targetMeta.number}: lọc ngoặc chú thích`,
-          reducedChars: totalReducedChars,
-          repairedParagraphs: totalAiParagraphs,
           isWholeBook: true,
         });
 
+        // Yield once so progress bar paints smoothly before synchronous regex work
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
         let localCleaned = stripParentheticalHanziNotes(originalText);
-        if (committedRange.target === 'translated') {
+        if (targetMode === 'translated') {
           localCleaned = normalizeCjkPunctuation(localCleaned);
         }
 
-        let chapterChanged = false;
         if (localCleaned !== originalText) {
-          chapterChanged = true;
-          onUpdateChapterText(workingNovel.id, ch.id, committedRange.target, localCleaned);
+          pendingUpdates[ch.id] = localCleaned;
+          changedChapterIds.add(ch.id);
           workingNovel = {
             ...workingNovel,
             chapters: workingNovel.chapters.map((c) =>
               c.id === ch.id
-                ? committedRange.target === 'translated'
+                ? targetMode === 'translated'
                   ? { ...c, translatedText: localCleaned }
                   : { ...c, rawText: localCleaned }
                 : c
@@ -624,14 +815,13 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
           };
         }
 
-        let afterChars = countHanziChars(localCleaned);
-
-        if (autoFixAllMode === 'local_and_ai' && afterChars > 0) {
+        if (autoFixAllMode === 'local_and_ai' && hasAnyHanziChar(localCleaned)) {
           const lines = localCleaned.split('\n');
           const paragraphIndices: number[] = [];
           lines.forEach((line, lineIdx) => {
             if (
               line.trim() &&
+              hasAnyHanziChar(line) &&
               scanLeftoverHanzi(line, false, scopedGlossary).matches.some(
                 (m) => m.kind === 'hanzi' || m.kind === 'parenthetical_note'
               )
@@ -647,54 +837,50 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
               running: true,
               done: idx,
               total: totalChapters,
-              currentLabel: `Chương ${targetMeta.number} · AI sửa đoạn ${pPos + 1}/${paragraphIndices.length}`,
-              reducedChars: totalReducedChars,
-              repairedParagraphs: totalAiParagraphs,
+              currentLabel: `Chương ${targetMeta.number} · Đoạn ${pPos + 1}/${paragraphIndices.length}`,
               isWholeBook: true,
             });
-            workingNovel = await repairParagraphWithAI(ch.id, pIdx, workingNovel);
+            workingNovel = await repairParagraphWithAI(ch.id, pIdx, workingNovel, {
+              deferCommit: true,
+              pendingUpdates,
+            });
             totalAiParagraphs++;
-            chapterChanged = true;
+            changedChapterIds.add(ch.id);
           }
-
-          const refreshedCh = workingNovel.chapters.find((c) => c.id === ch.id);
-          const refreshedText = refreshedCh
-            ? committedRange.target === 'translated'
-              ? refreshedCh.translatedText
-              : refreshedCh.rawText
-            : localCleaned;
-          afterChars = countHanziChars(refreshedText);
         }
-
-        const delta = Math.max(0, beforeChars - afterChars);
-        totalReducedChars += delta;
-        if (chapterChanged) changedChapters++;
-
-        setBatchProgress({
-          running: true,
-          done: idx + 1,
-          total: totalChapters,
-          currentLabel: `Hoàn tất Chương ${targetMeta.number}`,
-          reducedChars: totalReducedChars,
-          repairedParagraphs: totalAiParagraphs,
-          isWholeBook: true,
-        });
       }
 
-      if (!cancelBatchRef.current) {
+      // Compute final summary once at completion (no real-time rescanning during loop)
+      let totalReducedChars = 0;
+      for (const chId of changedChapterIds) {
+        const beforeText = originalTextByChapter.get(chId) || '';
+        const afterText = pendingUpdates[chId] ?? beforeText;
+        if (afterText !== beforeText) {
+          totalReducedChars += Math.max(0, countHanziChars(beforeText) - countHanziChars(afterText));
+        }
+      }
+
+      if (cancelBatchRef.current) {
         setNotice(
-          `Hoàn tất tự sửa ${changedChapters}/${totalChapters} chương · Đã giảm ${totalReducedChars} Hán tự sót${
+          `Đã dừng và lưu kết quả ${changedChapterIds.size}/${totalChapters} chương đã xử lý · Đã giảm ${totalReducedChars} Hán tự sót${
+            totalAiParagraphs > 0 ? ` · AI vá ${totalAiParagraphs} đoạn` : ''
+          }.`
+        );
+      } else {
+        setNotice(
+          `Hoàn tất tự sửa ${changedChapterIds.size}/${totalChapters} chương · Đã giảm ${totalReducedChars} Hán tự sót${
             totalAiParagraphs > 0 ? ` · AI vá ${totalAiParagraphs} đoạn` : ''
           }.`
         );
       }
     } catch (err) {
       setErrorMsg(
-        `Đã xử lý ${changedChapters}/${totalChapters} chương (giảm ${totalReducedChars} Hán tự) thì gặp lỗi: ${
+        `Đã xử lý ${changedChapterIds.size}/${totalChapters} chương (đã lưu phần hoàn tất) thì gặp lỗi: ${
           err instanceof Error ? err.message : 'Lỗi không xác định'
         }`
       );
     } finally {
+      commitChapterUpdates(targetNovelId, targetMode, pendingUpdates);
       setBatchProgress(null);
     }
   };
@@ -722,9 +908,9 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
     );
   };
 
-  // Bulk punctuation normalization across the entire committed chapter range
+  // Bulk punctuation normalization across the entire committed chapter range (1 atomic commit)
   const handleNormalizePunctuationRange = () => {
-    let changedChapters = 0;
+    const updates: Record<string, string> = {};
     const startIdx = Math.min(committedRange.fromIdx, committedRange.toIdx);
     const endIdx = Math.max(committedRange.fromIdx, committedRange.toIdx);
     for (let i = startIdx; i <= endIdx; i++) {
@@ -733,9 +919,12 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
       const text = committedRange.target === 'translated' ? ch.translatedText : ch.rawText;
       const next = normalizeCjkPunctuation(text);
       if (next !== text) {
-        onUpdateChapterText(novel.id, ch.id, committedRange.target, next);
-        changedChapters++;
+        updates[ch.id] = next;
       }
+    }
+    const changedChapters = Object.keys(updates).length;
+    if (changedChapters > 0) {
+      commitChapterUpdates(novel.id, committedRange.target, updates);
     }
     setNotice(
       changedChapters > 0
@@ -744,8 +933,9 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
     );
   };
 
-  // Bulk glossary apply across the entire committed chapter range
+  // Bulk glossary apply across the entire committed chapter range (1 atomic commit)
   const handleApplyGlossaryRange = () => {
+    const updates: Record<string, string> = {};
     let totalReplaced = 0;
     const startIdx = Math.min(committedRange.fromIdx, committedRange.toIdx);
     const endIdx = Math.max(committedRange.fromIdx, committedRange.toIdx);
@@ -755,20 +945,23 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
       const text = committedRange.target === 'translated' ? ch.translatedText : ch.rawText;
       const { updatedText, replacedCount } = applyGlossaryToText(text, scopedGlossary);
       if (replacedCount > 0) {
-        onUpdateChapterText(novel.id, ch.id, committedRange.target, updatedText);
+        updates[ch.id] = updatedText;
         totalReplaced += replacedCount;
       }
     }
+    if (totalReplaced > 0) {
+      commitChapterUpdates(novel.id, committedRange.target, updates);
+    }
     setNotice(
       totalReplaced > 0
-        ? `Đã tự động thay ${totalReplaced} cụm Hán tự theo Từ điển trên toàn dải chương.`
+        ? `Đã tự động thay ${totalReplaced} cụm Hán tự theo Từ điển trên ${Object.keys(updates).length} chương.`
         : 'Không có cụm Hán tự nào khớp với Từ điển hiện tại.'
     );
   };
 
-  // Bulk strip round parenthetical notes after Hanzi across range, keeping Hanzi intact for translation
+  // Bulk strip round parenthetical notes after Hanzi across range (1 atomic commit)
   const handleStripParentheticalRange = () => {
-    let changedChapters = 0;
+    const updates: Record<string, string> = {};
     const startIdx = Math.min(committedRange.fromIdx, committedRange.toIdx);
     const endIdx = Math.max(committedRange.fromIdx, committedRange.toIdx);
     for (let i = startIdx; i <= endIdx; i++) {
@@ -777,9 +970,12 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
       const text = committedRange.target === 'translated' ? ch.translatedText : ch.rawText;
       const next = stripParentheticalHanziNotes(text);
       if (next !== text) {
-        onUpdateChapterText(novel.id, ch.id, committedRange.target, next);
-        changedChapters++;
+        updates[ch.id] = next;
       }
+    }
+    const changedChapters = Object.keys(updates).length;
+    if (changedChapters > 0) {
+      commitChapterUpdates(novel.id, committedRange.target, updates);
     }
     setNotice(
       changedChapters > 0
@@ -788,7 +984,7 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
     );
   };
 
-  // Delete one, selected, or all detected website signature lines/tags cleanly
+  // Delete one, selected, or all detected website signature lines/tags cleanly (1 atomic commit)
   const deleteSignatureIssues = (issuesToDelete: RangeAuditIssue[]) => {
     if (issuesToDelete.length === 0) {
       setErrorMsg('Chưa có chữ ký website nào được chọn để xóa.');
@@ -802,7 +998,7 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
       byChapter.set(item.chapterId, list);
     }
 
-    let changedChapters = 0;
+    const updates: Record<string, string> = {};
     let deletedCount = 0;
     for (const [chapterId, ranges] of byChapter.entries()) {
       const ch = novel.chapters.find((c) => c.id === chapterId);
@@ -810,10 +1006,13 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
       const text = committedRange.target === 'translated' ? ch.translatedText : ch.rawText;
       const next = removeSignaturesAtOffsets(text, ranges);
       if (next !== text) {
-        onUpdateChapterText(novel.id, ch.id, committedRange.target, next);
-        changedChapters++;
+        updates[ch.id] = next;
         deletedCount += ranges.length;
       }
+    }
+    const changedChapters = Object.keys(updates).length;
+    if (changedChapters > 0) {
+      commitChapterUpdates(novel.id, committedRange.target, updates);
     }
 
     const removedIds = new Set(issuesToDelete.map((i) => i.id));
@@ -830,69 +1029,6 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
       deletedCount > 0
         ? `Đã xóa sạch ${deletedCount} chữ ký website trên ${changedChapters} chương.`
         : 'Không có chữ ký website nào thay đổi.'
-    );
-  };
-
-  const renderHighlightedManuscript = () => {
-    if (!inspectedText) {
-      return (
-        <div className="py-16 text-center text-sm text-[#78716C]">
-          Chương này chưa có nội dung để hiển thị.
-        </div>
-      );
-    }
-
-    const segments: React.ReactNode[] = [];
-    let cursor = 0;
-    const focusedLocalId = focusedIssue && focusedIssue.chapterId === inspectedChapter?.id ? focusedIssue.id.split('::')[1] : null;
-
-    for (const match of inspectedScan.matches) {
-      if (match.start > cursor) {
-        segments.push(<span key={`txt-${cursor}`}>{inspectedText.slice(cursor, match.start)}</span>);
-      }
-      const isSelected = focusedLocalId === match.id;
-      const colorCls =
-        match.kind === 'signature'
-          ? isSelected
-            ? 'bg-[#334155] text-[#FBF9F5] dark:bg-[#94A3B8] dark:text-[#0D0F0E] ring-2 ring-[#334155]/40'
-            : 'bg-[#334155]/12 text-[#334155] dark:bg-[#94A3B8]/20 dark:text-[#CBD5E1] border-b border-dashed border-[#475569]/60 hover:bg-[#334155]/20'
-          : match.kind === 'punctuation'
-          ? isSelected
-            ? 'bg-[#B45309] text-[#FBF9F5] ring-2 ring-[#B45309]/40'
-            : 'bg-[#B45309]/12 text-[#B45309] dark:text-[#FCD34D] border-b border-[#B45309]/40'
-          : isSelected
-          ? 'bg-[#9A3412] text-[#FBF9F5] dark:bg-[#E07A5F] dark:text-[#0D0F0E] ring-2 ring-[#9A3412]/40'
-          : 'bg-[#9A3412]/12 text-[#9A3412] dark:bg-[#E07A5F]/20 dark:text-[#FCA5A5] border-b border-[#9A3412]/50 hover:bg-[#9A3412]/20';
-
-      segments.push(
-        <button
-          key={match.id}
-          ref={(el) => {
-            matchRefs.current[match.id] = el;
-          }}
-          type="button"
-          onClick={() => {
-            const fullId = `${inspectedChapter?.id}::${match.id}`;
-            const found = rangeScan.issues.find((x) => x.id === fullId);
-            if (found) setFocusedIssue(found);
-          }}
-          title={`Đoạn ${inspectedNonEmptyParaByLine.get(match.paragraphIndex) ?? match.paragraphIndex + 1}: "${match.text}"`}
-          className={`inline px-1 py-0.5 mx-0.5 rounded-sm font-medium transition-colors cursor-pointer ${colorCls}`}
-        >
-          {match.text}
-        </button>
-      );
-      cursor = match.end;
-    }
-
-    if (cursor < inspectedText.length) {
-      segments.push(<span key="txt-end">{inspectedText.slice(cursor)}</span>);
-    }
-
-    return (
-      <div className="whitespace-pre-wrap font-display text-[19px] leading-[1.9] text-[#26221F] dark:text-[#DDD8CE]">
-        {segments}
-      </div>
     );
   };
 
@@ -1243,29 +1379,24 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
               <span className="tabular-nums truncate">
                 {batchProgress.isWholeBook ? (
                   <>
-                    Đang tự sửa chương {Math.min(batchProgress.done + 1, batchProgress.total)}/
-                    {batchProgress.total}: <strong>{batchProgress.currentLabel}</strong>
+                    Đang xử lý ({Math.min(batchProgress.done + 1, batchProgress.total)}/
+                    {batchProgress.total}): <strong>{batchProgress.currentLabel}</strong>
                   </>
                 ) : (
                   <>
-                    Đang đọc ngữ cảnh trước/sau và dịch lại đoạn {batchProgress.done + 1}/
-                    {batchProgress.total}: <strong>{batchProgress.currentLabel}</strong>
+                    Đang sửa đoạn ({Math.min(batchProgress.done + 1, batchProgress.total)}/
+                    {batchProgress.total}): <strong>{batchProgress.currentLabel}</strong>
                   </>
                 )}
               </span>
             </div>
-            {batchProgress.isWholeBook && (
-              <span className="font-mono-code tabular-nums text-[11px] shrink-0">
-                Giảm {batchProgress.reducedChars ?? 0} Hán tự
-                {(batchProgress.repairedParagraphs ?? 0) > 0
-                  ? ` · AI ${batchProgress.repairedParagraphs} đoạn`
-                  : ''}
-              </span>
-            )}
+            <span className="text-[11px] opacity-80 shrink-0">
+              Sẽ tổng kết sau khi hoàn tất
+            </span>
           </div>
           <div className="w-full h-1.5 rounded-full bg-[#2C5E4F]/15 overflow-hidden">
             <div
-              className="h-full bg-[#2C5E4F] dark:bg-[#6EE7B7] transition-all duration-300"
+              className="h-full bg-[#2C5E4F] dark:bg-[#6EE7B7]"
               style={{
                 width: `${
                   batchProgress.total > 0
@@ -1357,7 +1488,7 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto divide-y divide-[#E5DFD3] dark:divide-[#242826]">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain [contain:layout_paint_style] divide-y divide-[#E5DFD3] dark:divide-[#242826]">
             {filteredIssues.length === 0 ? (
               <div className="py-16 px-6 text-center space-y-2">
                 <p className="font-display text-2xl font-semibold text-[#2C5E4F] dark:text-[#4D8B76]">
@@ -1372,7 +1503,7 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
                 </p>
               </div>
             ) : (
-              filteredIssues.map((issue, idx) => {
+              filteredIssues.slice(0, visibleIssueLimit).map((issue, idx) => {
                 const isChecked = selectedIds.has(issue.id);
                 const isFocused = focusedIssue?.id === issue.id;
                 const isFixingThis = singleFixingId === issue.id;
@@ -1381,7 +1512,7 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
                 return (
                   <div
                     key={issue.id}
-                    className={`p-4 space-y-2.5 transition-colors ${
+                    className={`p-4 space-y-2.5 [content-visibility:auto] [contain-intrinsic-size:auto_136px] ${
                       isFocused
                         ? 'bg-[#F3EFE6] dark:bg-[#1A1F1C]'
                         : 'hover:bg-[#F7F4EE]/60 dark:hover:bg-[#151917]'
@@ -1576,6 +1707,17 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
                 );
               })
             )}
+            {filteredIssues.length > visibleIssueLimit && (
+              <div className="px-4 py-3 text-center bg-[#F7F4EE]/60 dark:bg-[#141715]/60">
+                <button
+                  type="button"
+                  onClick={() => setVisibleIssueLimit((prev) => prev + 120)}
+                  className="px-4 py-1.5 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#161A18] text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#F1EDE4] dark:hover:bg-[#1E2320] cursor-pointer"
+                >
+                  Hiển thị thêm ({filteredIssues.length - visibleIssueLimit} lỗi còn lại)
+                </button>
+              </div>
+            )}
           </div>
         </section>
 
@@ -1643,7 +1785,7 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
             </div>
           </div>
 
-          <div className="p-6 flex-1 overflow-y-auto">
+          <div className="p-6 flex-1 min-h-0 overflow-y-auto overscroll-contain [contain:layout_paint_style]">
             {rightPaneMode === 'context_3' ? (
               focusedIssue ? (
                 <div className="space-y-6">
@@ -1691,7 +1833,7 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
                 </div>
               )
             ) : rightPaneMode === 'highlighted' ? (
-              renderHighlightedManuscript()
+              highlightedManuscriptNode
             ) : (
               <textarea
                 value={inspectedText}
