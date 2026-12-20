@@ -52,11 +52,14 @@ import { scanLeftoverHanzi, stripParentheticalHanziNotes } from '../utils/hanziS
 import { getEffectiveGlossaryForNovel } from '../utils/novelFrequency';
 import {
   buildContextualParagraphRepairPrompt,
+  buildInlinePolishPrompt,
   buildXianxiaTranslationPrompt,
+  type InlinePolishTone,
   type KeyAttemptLog,
   runAICompletion,
   TRANSLATION_STYLE_META,
 } from '../services/aiClient';
+import { saveBulkEditSnapshot } from '../utils/snapshotStore';
 import {
   getNovelProfile,
   loadAllNovelProfiles,
@@ -263,6 +266,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [quickNoteCategory, setQuickNoteCategory] = useState<BookmarkCategory>('Tình tiết đắt giá');
   const [quickNoteSaved, setQuickNoteSaved] = useState(false);
   const [lookupCopied, setLookupCopied] = useState(false);
+  const [inlinePolishOpen, setInlinePolishOpen] = useState(false);
+  const [inlinePolishBusy, setInlinePolishBusy] = useState(false);
 
   useEffect(() => {
     let timer: number | undefined;
@@ -352,6 +357,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     | {
         kind: 'paragraph';
         paraIdx: number;
+        oldText: string;
+        newText: string;
+        metaLabel: string;
+      }
+    | {
+        kind: 'selection';
         oldText: string;
         newText: string;
         metaLabel: string;
@@ -542,23 +553,32 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setActiveTtsParaIdx(null);
   }, []);
 
-  // Load Web Speech voices & ensure strict cleanup on unmount
+  // Load Web Speech voices & ensure strict cleanup on unmount (prioritizes natural Vietnamese voices)
   useEffect(() => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     const synth = window.speechSynthesis;
+    const scoreVoice = (v: SpeechSynthesisVoice): number => {
+      const lang = v.lang.toLowerCase();
+      const name = v.name.toLowerCase();
+      const isVi = lang.startsWith('vi');
+      if (!isVi) return 0;
+      let score = 100;
+      if (/natural|neural|online/.test(name)) score += 60;
+      if (/hoaimy|namminh|google|linh|\ban\b/.test(name)) score += 35;
+      if (!v.localService) score += 10;
+      return score;
+    };
     const loadVoices = () => {
       const voices = synth.getVoices() || [];
       const sorted = [...voices].sort((a, b) => {
-        const aVi = a.lang.toLowerCase().startsWith('vi') ? 0 : 1;
-        const bVi = b.lang.toLowerCase().startsWith('vi') ? 0 : 1;
-        if (aVi !== bVi) return aVi - bVi;
+        const diff = scoreVoice(b) - scoreVoice(a);
+        if (diff !== 0) return diff;
         return a.name.localeCompare(b.name);
       });
       setTtsVoices(sorted);
       setSelectedVoiceURI((cur) => {
         if (cur && sorted.some((v) => v.voiceURI === cur)) return cur;
-        const viVoice = sorted.find((v) => v.lang.toLowerCase().startsWith('vi'));
-        return viVoice?.voiceURI || sorted[0]?.voiceURI || '';
+        return sorted[0]?.voiceURI || '';
       });
     };
     loadVoices();
@@ -1541,11 +1561,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             {ttsVoices.length === 0 ? (
               <option value="">Giọng mặc định hệ thống</option>
             ) : (
-              ttsVoices.map((v) => (
-                <option key={v.voiceURI} value={v.voiceURI}>
-                  {v.name} ({v.lang})
-                </option>
-              ))
+              ttsVoices.map((v) => {
+                const isNaturalVi =
+                  v.lang.toLowerCase().startsWith('vi') &&
+                  /natural|neural|online|hoaimy|namminh|google|linh/i.test(v.name);
+                return (
+                  <option key={v.voiceURI} value={v.voiceURI}>
+                    {isNaturalVi ? '★ ' : ''}
+                    {v.name} ({v.lang})
+                  </option>
+                );
+              })
             )}
           </select>
         </label>
@@ -3760,11 +3786,31 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               </div>
             </div>
             <div className="flex items-center gap-1 shrink-0">
+              {isAdmin && chapter?.translatedText && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInlinePolishOpen((v) => !v);
+                    setQuickNoteOpen(false);
+                    setQuickAddOpen(false);
+                  }}
+                  style={{
+                    borderColor: inlinePolishOpen ? theme.accent : theme.border,
+                    color: inlinePolishOpen ? theme.accent : theme.heading,
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border hover:opacity-80 cursor-pointer text-[11px]"
+                  title="Chỉnh mượt đoạn bôi đen bằng AI"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>Chỉnh mượt</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
                   setQuickNoteOpen((v) => !v);
                   setQuickAddOpen(false);
+                  setInlinePolishOpen(false);
                   setQuickNoteSaved(false);
                 }}
                 style={{
@@ -3811,6 +3857,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   setLookupTerm('');
                   setQuickAddOpen(false);
                   setQuickNoteOpen(false);
+                  setInlinePolishOpen(false);
                 }}
                 aria-label="Đóng tra cứu"
                 className="p-1 rounded-md opacity-70 hover:opacity-100 cursor-pointer"
@@ -3819,6 +3866,73 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               </button>
             </div>
           </div>
+
+          {inlinePolishOpen && isAdmin && novel && chapter && (
+            <div
+              style={{ borderColor: theme.border }}
+              className="rounded-lg border p-2.5 space-y-2 bg-black/[0.02] dark:bg-white/[0.03]"
+            >
+              <div style={{ color: theme.heading }} className="text-[11px] font-semibold">
+                Chọn giọng văn AI chỉnh mượt đoạn đang bôi đen:
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    { tone: 'smooth', label: 'Mượt thuần Việt' },
+                    { tone: 'classical', label: 'Cổ phong' },
+                    { tone: 'concise', label: 'Súc tích' },
+                  ] as Array<{ tone: InlinePolishTone; label: string }>
+                ).map((opt) => (
+                  <button
+                    key={opt.tone}
+                    type="button"
+                    disabled={inlinePolishBusy}
+                    onClick={async () => {
+                      const targetText = lookupTerm.trim();
+                      if (!targetText || !chapter.translatedText) return;
+                      setInlinePolishBusy(true);
+                      setErrorMsg(null);
+                      try {
+                        const { systemInstruction, prompt } = buildInlinePolishPrompt({
+                          selectedText: targetText,
+                          tone: opt.tone,
+                        });
+                        const res = await runAICompletion(
+                          prompt,
+                          systemInstruction,
+                          aiConfig,
+                          onKeyAttempts
+                        );
+                        const polished = res.text.trim().replace(/^["“]|["”]$/g, '');
+                        if (!polished) {
+                          setErrorMsg('AI không trả về văn bản hiệu đính.');
+                          return;
+                        }
+                        setPendingDiff({
+                          kind: 'selection',
+                          oldText: targetText,
+                          newText: polished,
+                          metaLabel: `${opt.label} · ${res.provider.toUpperCase()} (${res.model})`,
+                        });
+                        setInlinePolishOpen(false);
+                      } catch (err) {
+                        setErrorMsg(
+                          err instanceof Error ? err.message : 'Lỗi khi chỉnh mượt bằng AI.'
+                        );
+                      } finally {
+                        setInlinePolishBusy(false);
+                      }
+                    }}
+                    style={{ borderColor: theme.accent, color: theme.accent }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium hover:opacity-85 disabled:opacity-50 cursor-pointer"
+                  >
+                    {inlinePolishBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>{opt.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {quickNoteOpen && novel && chapter && (
             <div
@@ -4185,22 +4299,55 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         title={
           pendingDiff?.kind === 'paragraph'
             ? `Kiểm tra thay đổi hiệu đính đoạn ${pendingDiff.paraIdx + 1}`
+            : pendingDiff?.kind === 'selection'
+            ? 'Kiểm tra bản chỉnh mượt AI cho đoạn đã chọn'
             : 'Kiểm tra thay đổi trước khi ghi đè bản dịch chương'
         }
         subtitle={pendingDiff?.metaLabel}
         oldText={pendingDiff?.oldText || ''}
         newText={pendingDiff?.newText || ''}
         confirmLabel={
-          pendingDiff?.kind === 'paragraph' ? 'Áp dụng đoạn mới' : 'Áp dụng bản dịch mới'
+          pendingDiff?.kind === 'paragraph'
+            ? 'Áp dụng đoạn mới'
+            : pendingDiff?.kind === 'selection'
+            ? 'Thay đoạn đã chọn'
+            : 'Áp dụng bản dịch mới'
         }
         onAccept={(finalText) => {
           if (!pendingDiff) return;
+          if (chapter.translatedText) {
+            saveBulkEditSnapshot({
+              novelId: novel.id,
+              novelTitle: novel.title,
+              target: 'translated',
+              label:
+                pendingDiff.kind === 'selection'
+                  ? `Chỉnh mượt AI (${chapter.title})`
+                  : pendingDiff.kind === 'paragraph'
+                  ? `Hiệu đính đoạn ${pendingDiff.paraIdx + 1} (${chapter.title})`
+                  : `Ghi đè bản dịch (${chapter.title})`,
+              previousTexts: { [chapter.id]: chapter.translatedText },
+            });
+          }
           if (pendingDiff.kind === 'paragraph') {
             const nextParas = [...translatedParagraphs];
             nextParas[pendingDiff.paraIdx] = finalText;
             onUpdateChapterTranslation(novel.id, chapter.id, nextParas.join('\n\n'));
             setInspectedHanzi(null);
             setStatusMsg(`Đã áp dụng bản hiệu đính mới cho đoạn ${pendingDiff.paraIdx + 1}.`);
+          } else if (pendingDiff.kind === 'selection') {
+            const sourceText = chapter.translatedText || '';
+            if (sourceText.includes(pendingDiff.oldText)) {
+              onUpdateChapterTranslation(
+                novel.id,
+                chapter.id,
+                sourceText.replace(pendingDiff.oldText, finalText)
+              );
+              setLookupTerm('');
+              setStatusMsg('Đã áp dụng bản chỉnh mượt AI vào chương.');
+            } else {
+              setErrorMsg('Không tìm thấy nguyên văn đoạn đã chọn để thay thế (văn bản có thể đã đổi).');
+            }
           } else {
             onUpdateChapterTranslation(novel.id, chapter.id, finalText);
             setViewMode('translated');

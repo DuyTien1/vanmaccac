@@ -2,6 +2,7 @@ import type {
   AIConfig,
   AIModelSlot,
   AIProviderType,
+  CharacterPairRule,
   GeminiKeyItem,
   GlossaryEntry,
   HanVietLevel,
@@ -11,6 +12,12 @@ import type {
   TranslationStyle,
   XingchiConfig,
 } from '../types/xianxia';
+import {
+  clearKeyCooldown,
+  getActiveCooldownUntil,
+  recordKeyCooldown,
+  recordModelCallStat,
+} from '../utils/keyStats';
 
 export interface KeyAttemptLog {
   keyId?: string;
@@ -20,6 +27,7 @@ export interface KeyAttemptLog {
   source: 'db' | 'vault' | 'server_env';
   status: 'success' | 'quota_exhausted' | 'invalid' | 'error';
   message?: string;
+  latencyMs?: number;
 }
 
 export interface DbKeyVaultState {
@@ -169,6 +177,13 @@ function updateLocalCacheFromAttempts(
   attempts?: KeyAttemptLog[]
 ): void {
   if (!attempts || attempts.length === 0) return;
+  for (const a of attempts) {
+    if (a.status === 'success') {
+      clearKeyCooldown(provider, a.maskedKey);
+    } else if (a.status === 'quota_exhausted') {
+      recordKeyCooldown(provider, a.maskedKey);
+    }
+  }
   const cache = getLocalKeyCache();
   if (!cache) return;
   const list = provider === 'gemini' ? cache.geminiKeys : cache.xingchiKeys;
@@ -605,15 +620,32 @@ export function buildXianxiaTranslationPrompt(
     hanVietLevel?: HanVietLevel;
     pacingMode?: PacingMode;
     characterVoices?: string;
+    characterPairs?: CharacterPairRule[];
+    storyBible?: string;
     referenceNovelTitle?: string;
     referenceTranslatedSample?: string;
     referenceRawSample?: string;
   }
 ): { systemInstruction: string; prompt: string } {
-  const glossaryLines = glossary
-    .filter((g) => g.hanzi.trim() && g.vietnamese.trim())
-    .map((g) => `- ${g.hanzi} => ${g.vietnamese}`)
-    .join('\n');
+  const hasRaw = rawText.trim().length > 0;
+  const mandatoryLines: string[] = [];
+  const contextualLines: string[] = [];
+
+  for (const g of glossary) {
+    const h = g.hanzi.trim();
+    const v = g.vietnamese.trim();
+    if (!h || !v) continue;
+    const mode = g.mode || 'exact';
+    if (mode === 'pinned') {
+      mandatoryLines.push(`- ${h} => ${v}`);
+    } else if (!hasRaw || rawText.includes(h)) {
+      if (mode === 'contextual') {
+        contextualLines.push(`- ${h} ≈ ${v} (linh hoạt theo ngữ cảnh)`);
+      } else {
+        mandatoryLines.push(`- ${h} => ${v}`);
+      }
+    }
+  }
 
   const styleGuide = resolveStyleGuide(style);
   const tuningSection = [
@@ -624,16 +656,40 @@ export function buildXianxiaTranslationPrompt(
     .map((line) => `- ${line}`)
     .join('\n');
 
+  const validPairs = (options?.characterPairs || []).filter(
+    (p) => p.charA.trim() && p.charB.trim() && (p.aToB.trim() || p.bToA.trim())
+  );
+  const pairsBlock =
+    validPairs.length > 0
+      ? `\n\nMA TRẬN XƯNG HÔ CẶP NHÂN VẬT:\n${validPairs
+          .map((p) => {
+            const parts: string[] = [];
+            if (p.aToB.trim()) parts.push(`${p.charA} gọi ${p.charB}: ${p.aToB.trim()}`);
+            if (p.bToA.trim()) parts.push(`${p.charB} gọi ${p.charA}: ${p.bToA.trim()}`);
+            const note = p.note?.trim() ? ` (${p.note.trim()})` : '';
+            return `- ${parts.join(' | ')}${note}`;
+          })
+          .join('\n')}`
+      : '';
+
   const characterSection = options?.characterVoices?.trim()
     ? `\n\nQUY ƯỚC NHÂN VẬT & XƯNG HÔ RIÊNG CỦA TRUYỆN NÀY:\n${options.characterVoices.trim()}`
+    : '';
+
+  const storyBibleSection = options?.storyBible?.trim()
+    ? `\n\nSTORY BIBLE (TÓM TẮT BỐI CẢNH & DIỄN BIẾN GẦN NHẤT — dùng để giữ mạch truyện nhất quán, KHÔNG dịch lại):\n${options.storyBible.trim()}`
     : '';
 
   const customSection = options?.customRules?.trim()
     ? `\n\nYÊU CẦU BỔ SUNG CỦA DỊCH GIẢ:\n${options.customRules.trim()}`
     : '';
 
-  const glossarySection = glossaryLines
-    ? `\n\nTỪ ĐIỂN TÊN RIÊNG & THUẬT NGỮ BẮT BUỘC TUÂN THỦ:\n${glossaryLines}`
+  const glossarySection = mandatoryLines.length > 0
+    ? `\n\nTỪ ĐIỂN TÊN RIÊNG & THUẬT NGỮ BẮT BUỘC TUÂN THỦ:\n${mandatoryLines.join('\n')}`
+    : '';
+
+  const contextualGlossarySection = contextualLines.length > 0
+    ? `\n\nTỪ ĐIỂN THAM CHIẾU THEO NGỮ CẢNH (ưu tiên nhưng có thể uyển chuyển theo sắc thái câu):\n${contextualLines.join('\n')}`
     : '';
 
   let referenceStyleSection = '';
@@ -658,7 +714,7 @@ TINH CHỈNH DIỄN ĐẠT:
 ${tuningSection}
 
 QUY TẮC DỊCH THUẬT CHUYÊN NGHIỆP:
-${DEFAULT_XIANXIA_MASTER_RULES}${characterSection}${customSection}${glossarySection}${referenceStyleSection}`;
+${DEFAULT_XIANXIA_MASTER_RULES}${storyBibleSection}${characterSection}${pairsBlock}${customSection}${glossarySection}${contextualGlossarySection}${referenceStyleSection}`;
 
   const prevCtx = options?.previousContext?.trim()
     ? `[NGỮ CẢNH LIÊN MẠCH TỪ PHẦN TRƯỚC — Chỉ dùng để giữ thống nhất xưng hô & mạch truyện, KHÔNG dịch lại phần này]:\n${options.previousContext.trim()}\n\n`
@@ -669,6 +725,57 @@ ${DEFAULT_XIANXIA_MASTER_RULES}${characterSection}${customSection}${glossarySect
     : '';
 
   const prompt = `${prevCtx}${titleHint}[NỘI DUNG CẦN DỊCH SANG TIẾNG VIỆT]:\n${rawText}`;
+  return { systemInstruction, prompt };
+}
+
+export function buildStoryBibleUpdatePrompt(params: {
+  novelTitle: string;
+  previousBible: string;
+  chapterTitle: string;
+  chapterExcerpt: string;
+}): { systemInstruction: string; prompt: string } {
+  const systemInstruction = `Bạn là biên tập viên quản lý hồ sơ cốt truyện (Story Bible) cho tiểu thuyết Tiên Hiệp.
+Nhiệm vụ: Dựa trên Story Bible cũ và nội dung chương mới dịch, hãy viết lại một bản Story Bible cô đọng tối đa 5–7 câu tiếng Việt gồm:
+- Nhân vật chính đang ở đâu, cảnh giới hiện tại và mục tiêu gần nhất.
+- Các mối quan hệ, mâu thuẫn hoặc đồng minh mới xuất hiện.
+- Chi tiết quan trọng cần nhớ để dịch nhất quán các chương tiếp theo.
+CHỈ xuất nội dung tóm tắt thuần văn bản, không tiêu đề thừa hay markdown.`;
+
+  const prompt = `Truyện: ${params.novelTitle}
+Story Bible hiện tại:
+${params.previousBible.trim() || '(Chưa có)'}
+
+Chương mới (${params.chapterTitle}):
+${params.chapterExcerpt.slice(0, 4500)}`;
+
+  return { systemInstruction, prompt };
+}
+
+export type InlinePolishTone = 'smooth' | 'classical' | 'concise';
+
+export function buildInlinePolishPrompt(params: {
+  selectedText: string;
+  tone: InlinePolishTone;
+  rawReference?: string;
+}): { systemInstruction: string; prompt: string } {
+  const toneGuide =
+    params.tone === 'classical'
+      ? 'Trau chuốt đậm chất cổ phong tiên hiệp, trang nhã, hàm súc, giàu khí vận Hán-Việt.'
+      : params.tone === 'concise'
+      ? 'Rút gọn câu rườm rà, làm nhịp văn súc tích, gọn gàng, dứt khoát và dễ đọc.'
+      : 'Chuốt lại lời văn mượt mà, tự nhiên thuần Việt, loại bỏ dấu vết dịch convert cứng nhắc nhưng giữ nguyên 100% ý nghĩa.';
+
+  const systemInstruction = `Bạn là tổng biên tập tiểu thuyết Tiên Hiệp tiếng Việt.
+Nhiệm vụ: Hiệu đính và viết mượt [ĐOẠN CẦN CHỈNH] theo hướng: ${toneGuide}
+Quy tắc bắt buộc:
+- Giữ nguyên tên riêng, xưng hô và sự kiện gốc; không thêm/bớt tình tiết.
+- Tuyệt đối không để sót chữ Hán hay dấu câu Trung Quốc.
+- CHỈ xuất duy nhất đoạn văn đã chỉnh sửa, không kèm lời dẫn, giải thích hay dấu ngoặc kép bao ngoài.`;
+
+  const rawBlock = params.rawReference?.trim()
+    ? `[NGUYÊN TÁC THAM CHIẾU NẾU CẦN]:\n${params.rawReference.trim().slice(0, 1200)}\n\n`
+    : '';
+  const prompt = `${rawBlock}[ĐOẠN CẦN CHỈNH]:\n${params.selectedText.trim()}`;
   return { systemInstruction, prompt };
 }
 
@@ -934,17 +1041,29 @@ async function callGeminiWithModel(
     (k) => k.status !== 'invalid' && k.key.trim().length > 0
   );
   const useLocalFastPath = cachedGemini.length > 0;
+  const pickBestStartIndex = (
+    list: Array<{ status: GeminiKeyItem['status']; masked: string }>,
+    provider: 'gemini' | 'xingchi'
+  ): number => {
+    const now = Date.now();
+    const healthyIdx = list.findIndex(
+      (k) =>
+        (k.status === 'active' || k.status === 'ready') &&
+        getActiveCooldownUntil(provider, k.masked) <= now
+    );
+    if (healthyIdx >= 0) return healthyIdx;
+    const anyReady = list.findIndex((k) => k.status === 'active' || k.status === 'ready');
+    return Math.max(0, anyReady);
+  };
   const dispatch = useLocalFastPath
     ? {
         keys: cachedGemini.map((k) => k.key.trim()),
-        startIndex: Math.max(
-          0,
-          cachedGemini.findIndex((k) => k.status === 'active' || k.status === 'ready')
-        ),
+        startIndex: pickBestStartIndex(cachedGemini, 'gemini'),
         mapAttempts: (attempts?: KeyAttemptLog[]) => attempts,
       }
     : prepareVaultDispatch(config.geminiKeys, 'gemini');
 
+  const reqStart = Date.now();
   const res = await fetch('/api/ai/gemini', {
     method: 'POST',
     headers: buildAdminJsonHeaders(),
@@ -962,17 +1081,25 @@ async function callGeminiWithModel(
     text?: string;
     error?: string;
     code?: string;
+    errorCode?: string;
     model?: string;
+    latencyMs?: number;
     usedKeyIndex?: number;
     keyAttempts?: KeyAttemptLog[];
   }>(res, `Gemini (${modelName})`);
 
+  const elapsed = typeof data.latencyMs === 'number' ? data.latencyMs : Date.now() - reqStart;
   const mappedAttempts = dispatch.mapAttempts(data.keyAttempts);
-  if (useLocalFastPath) {
-    updateLocalCacheFromAttempts('gemini', data.keyAttempts);
-  }
+  updateLocalCacheFromAttempts('gemini', useLocalFastPath ? data.keyAttempts : mappedAttempts);
 
   if (!res.ok) {
+    recordModelCallStat({
+      provider: 'gemini',
+      model: modelName,
+      ok: false,
+      latencyMs: elapsed,
+      rateLimited: res.status === 429 || data.errorCode === 'QUOTA_EXHAUSTED',
+    });
     handleIfAdminAuthFailure(res.status, data);
     const err = new Error(data.error || `Gemini lỗi HTTP ${res.status}`) as Error & {
       keyAttempts?: KeyAttemptLog[];
@@ -980,6 +1107,13 @@ async function callGeminiWithModel(
     err.keyAttempts = mappedAttempts;
     throw err;
   }
+
+  recordModelCallStat({
+    provider: 'gemini',
+    model: data.model || modelName,
+    ok: true,
+    latencyMs: elapsed,
+  });
 
   return {
     text: data.text ?? '',
@@ -1001,13 +1135,25 @@ async function callXingchiWithModel(
     (k) => k.status !== 'invalid' && k.key.trim().length > 0
   );
   const useLocalFastPath = cachedXingchi.length > 0;
+  const now = Date.now();
+  const xStartIdx = useLocalFastPath
+    ? (() => {
+        const healthyIdx = cachedXingchi.findIndex(
+          (k) =>
+            (k.status === 'active' || k.status === 'ready') &&
+            getActiveCooldownUntil('xingchi', k.masked) <= now
+        );
+        if (healthyIdx >= 0) return healthyIdx;
+        return Math.max(
+          0,
+          cachedXingchi.findIndex((k) => k.status === 'active' || k.status === 'ready')
+        );
+      })()
+    : 0;
   const dispatch = useLocalFastPath
     ? {
         keys: cachedXingchi.map((k) => k.key.trim()),
-        startIndex: Math.max(
-          0,
-          cachedXingchi.findIndex((k) => k.status === 'active' || k.status === 'ready')
-        ),
+        startIndex: xStartIdx,
         mapAttempts: (attempts?: KeyAttemptLog[]) => attempts,
       }
     : prepareVaultDispatch(config.xingchi.apiKeys || [], 'xingchi');
@@ -1015,6 +1161,7 @@ async function callXingchiWithModel(
   const hasDbXingchiKeys =
     !useLocalFastPath && (config.xingchi.apiKeys || []).some((k) => k.source === 'db');
 
+  const reqStart = Date.now();
   const res = await fetch('/api/ai/xingchi', {
     method: 'POST',
     headers: buildAdminJsonHeaders(),
@@ -1039,17 +1186,25 @@ async function callXingchiWithModel(
     text?: string;
     error?: string;
     code?: string;
+    errorCode?: string;
     model?: string;
+    latencyMs?: number;
     usedKeyIndex?: number;
     keyAttempts?: KeyAttemptLog[];
   }>(res, `XingchiAPI (${modelName})`);
 
+  const elapsed = typeof data.latencyMs === 'number' ? data.latencyMs : Date.now() - reqStart;
   const mappedAttempts = dispatch.mapAttempts(data.keyAttempts);
-  if (useLocalFastPath) {
-    updateLocalCacheFromAttempts('xingchi', data.keyAttempts);
-  }
+  updateLocalCacheFromAttempts('xingchi', useLocalFastPath ? data.keyAttempts : mappedAttempts);
 
   if (!res.ok) {
+    recordModelCallStat({
+      provider: 'xingchi',
+      model: modelName,
+      ok: false,
+      latencyMs: elapsed,
+      rateLimited: res.status === 429 || data.errorCode === 'QUOTA_EXHAUSTED',
+    });
     handleIfAdminAuthFailure(res.status, data);
     const err = new Error(data.error || `XingchiAPI lỗi HTTP ${res.status}`) as Error & {
       keyAttempts?: KeyAttemptLog[];
@@ -1057,6 +1212,13 @@ async function callXingchiWithModel(
     err.keyAttempts = mappedAttempts;
     throw err;
   }
+
+  recordModelCallStat({
+    provider: 'xingchi',
+    model: data.model || modelName,
+    ok: true,
+    latencyMs: elapsed,
+  });
 
   return {
     text: data.text ?? '',

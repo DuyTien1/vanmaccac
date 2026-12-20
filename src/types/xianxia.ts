@@ -13,6 +13,15 @@ export type PronounMode = 'co_trang' | 'kiem_hiep' | 'linh_hoat' | 'do_thi';
 export type HanVietLevel = 'thuan_viet' | 'can_bang' | 'dam_han_viet';
 export type PacingMode = 'mac_dinh' | 'cham_rai' | 'nhanh_gon';
 
+export interface CharacterPairRule {
+  id: string;
+  charA: string;
+  charB: string;
+  aToB: string;
+  bToA: string;
+  note?: string;
+}
+
 export interface NovelTranslationProfile {
   novelId: string;
   style: TranslationStyle;
@@ -21,6 +30,9 @@ export interface NovelTranslationProfile {
   pacingMode: PacingMode;
   characterVoices: string;
   customRules: string;
+  storyBible?: string;
+  autoUpdateStoryBible?: boolean;
+  characterPairs?: CharacterPairRule[];
   referenceNovelId: string;
   referenceChapterId: string;
   referenceMaxChars: number;
@@ -42,6 +54,7 @@ export interface Chapter {
 }
 
 export type NovelSyncStatus = 'local_only' | 'dirty' | 'synced';
+export type LibraryReadingStatus = 'unread' | 'reading' | 'completed' | 'paused';
 
 export interface NovelMediaItem {
   id: string;
@@ -73,6 +86,8 @@ export interface Novel {
   updatedAt: number;
 }
 
+export type GlossaryMatchMode = 'exact' | 'contextual' | 'pinned';
+
 export interface GlossaryEntry {
   id: string;
   hanzi: string;
@@ -80,6 +95,8 @@ export interface GlossaryEntry {
   category: 'Cảnh Giới' | 'Nhân Vật' | 'Tông Môn' | 'Công Pháp' | 'Khác';
   /** Undefined or empty string means shared across all novels; otherwise scoped to that novelId */
   novelId?: string;
+  /** 'exact' = match when raw contains hanzi (default); 'contextual' = soft context hint; 'pinned' = always include in prompt */
+  mode?: GlossaryMatchMode;
 }
 
 export interface BatchCheckpoint {
@@ -111,6 +128,7 @@ export interface GeminiKeyItem {
   createdAt?: number;
   label?: string;
   source?: 'db' | 'local';
+  cooldownUntil?: number;
 }
 
 export type APIKeyItem = GeminiKeyItem;

@@ -24,10 +24,18 @@ import {
   Search,
   SearchCheck,
   Sparkles,
+  Star,
   Trash2,
   X,
 } from 'lucide-react';
-import type { AppView, Chapter, Novel, NovelMediaItem, NovelReadingProgress } from '../types/xianxia';
+import type {
+  AppView,
+  Chapter,
+  LibraryReadingStatus,
+  Novel,
+  NovelMediaItem,
+  NovelReadingProgress,
+} from '../types/xianxia';
 import type { RawNovelUpdateInfo } from '../services/chapterRawSource';
 import { countQuickHanziOccurrences } from '../utils/hanziScanner';
 import { detectChapterNumberGaps } from '../utils/chapterImporter';
@@ -46,8 +54,21 @@ import {
 } from '../utils/offlineNovelCache';
 
 const STORAGE_LIBRARY_LAYOUT_KEY = 'vanmaccac_library_layout_v1';
+const STORAGE_LIBRARY_STATUS_KEY = 'vanmaccac_library_status_v1';
 const INITIAL_VISIBLE_CHAPTERS = 30;
 const CHAPTER_EXPAND_STEP = 120;
+
+interface LibraryStatusEntry {
+  status?: LibraryReadingStatus;
+  favorite?: boolean;
+}
+
+const READING_STATUS_LABELS: Record<LibraryReadingStatus, string> = {
+  unread: 'Chưa đọc',
+  reading: 'Đang đọc',
+  completed: 'Hoàn thành',
+  paused: 'Tạm dừng',
+};
 
 interface CachedChapterHanzi {
   text: string;
@@ -173,6 +194,32 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   >({});
   const [offlineMetaMap, setOfflineMetaMap] = useState<Record<string, OfflineNovelMeta>>({});
   const [offlineBusyId, setOfflineBusyId] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'favorite' | LibraryReadingStatus>('all');
+  const [libraryStatusMap, setLibraryStatusMap] = useState<Record<string, LibraryStatusEntry>>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_LIBRARY_STATUS_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as unknown;
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, LibraryStatusEntry>) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const updateNovelStatusEntry = (novelId: string, patch: Partial<LibraryStatusEntry>) => {
+    setLibraryStatusMap((prev) => {
+      const next: Record<string, LibraryStatusEntry> = {
+        ...prev,
+        [novelId]: { ...prev[novelId], ...patch },
+      };
+      try {
+        localStorage.setItem(STORAGE_LIBRARY_STATUS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore quota errors
+      }
+      return next;
+    });
+  };
   const [offlineFeedback, setOfflineFeedback] = useState<{
     kind: 'ok' | 'error';
     text: string;
@@ -473,6 +520,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         }
       }
 
+      if (statusFilter !== 'all') {
+        const entry = libraryStatusMap[n.id];
+        if (statusFilter === 'favorite' && !entry?.favorite) return false;
+        if (statusFilter !== 'favorite') {
+          const effStatus: LibraryReadingStatus = entry?.status || 'unread';
+          if (effStatus !== statusFilter) return false;
+        }
+      }
+
       if (!q) return true;
       if (
         n.title.toLowerCase().includes(q) ||
@@ -483,7 +539,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       }
       return n.chapters.some((c) => c.title.toLowerCase().includes(q));
     });
-  }, [isAdmin, novels, categoryFilter, searchQuery, novelMetrics]);
+  }, [isAdmin, novels, categoryFilter, statusFilter, libraryStatusMap, searchQuery, novelMetrics]);
 
   const sidebarQueue = useMemo(() => {
     const priority: Array<{
@@ -1331,6 +1387,32 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               )}
             </div>
 
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {(
+                [
+                  { id: 'all', label: 'Mọi trạng thái' },
+                  { id: 'favorite', label: '★ Yêu thích' },
+                  { id: 'reading', label: 'Đang đọc' },
+                  { id: 'completed', label: 'Hoàn thành' },
+                  { id: 'paused', label: 'Tạm dừng' },
+                  { id: 'unread', label: 'Chưa đọc' },
+                ] as Array<{ id: 'all' | 'favorite' | LibraryReadingStatus; label: string }>
+              ).map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setStatusFilter(chip.id)}
+                  className={`px-2.5 py-1 text-[11.5px] font-medium rounded-full border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    statusFilter === chip.id
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                      : 'border-[var(--line)] bg-transparent text-[var(--muted)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+
             {rawPullFeedback && (
               <div
                 className={`px-3.5 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
@@ -1560,18 +1642,63 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       </div>
 
                       <div className="pt-2.5 border-t border-[var(--line)] flex flex-wrap items-center justify-between gap-2">
-                        {firstChapter ? (
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {firstChapter ? (
+                            <button
+                              type="button"
+                              onClick={() => onSelectChapter(novel.id, firstChapter.id, 'reader')}
+                              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer whitespace-nowrap"
+                            >
+                              <BookOpen className="w-3.5 h-3.5" />
+                              <span>Đọc ngay</span>
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-[var(--muted)]">Chưa có chương</span>
+                          )}
                           <button
                             type="button"
-                            onClick={() => onSelectChapter(novel.id, firstChapter.id, 'reader')}
-                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer whitespace-nowrap"
+                            onClick={() =>
+                              updateNovelStatusEntry(novel.id, {
+                                favorite: !libraryStatusMap[novel.id]?.favorite,
+                              })
+                            }
+                            aria-label="Đánh dấu yêu thích"
+                            title={
+                              libraryStatusMap[novel.id]?.favorite
+                                ? 'Bỏ yêu thích'
+                                : 'Thêm vào yêu thích'
+                            }
+                            className={`p-1 rounded hover:bg-[var(--card-2)] cursor-pointer ${
+                              libraryStatusMap[novel.id]?.favorite
+                                ? 'text-amber-500'
+                                : 'text-[var(--muted)]'
+                            }`}
                           >
-                            <BookOpen className="w-3.5 h-3.5" />
-                            <span>Đọc ngay</span>
+                            <Star
+                              className={`w-3.5 h-3.5 ${
+                                libraryStatusMap[novel.id]?.favorite ? 'fill-current' : ''
+                              }`}
+                            />
                           </button>
-                        ) : (
-                          <span className="text-[11px] text-[var(--muted)]">Chưa có chương</span>
-                        )}
+                          <select
+                            aria-label={`Trạng thái đọc ${novel.title}`}
+                            value={libraryStatusMap[novel.id]?.status || 'unread'}
+                            onChange={(e) =>
+                              updateNovelStatusEntry(novel.id, {
+                                status: e.target.value as LibraryReadingStatus,
+                              })
+                            }
+                            className="px-1.5 py-0.5 text-[11px] rounded border border-[var(--line)] bg-[var(--card-2)] text-[var(--muted)] focus:outline-none cursor-pointer"
+                          >
+                            {(Object.keys(READING_STATUS_LABELS) as LibraryReadingStatus[]).map(
+                              (st) => (
+                                <option key={st} value={st}>
+                                  {READING_STATUS_LABELS[st]}
+                                </option>
+                              )
+                            )}
+                          </select>
+                        </div>
 
                         {isAdmin && (
                           <div className="flex flex-wrap items-center gap-1">
@@ -1806,6 +1933,49 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           </h3>
 
                           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateNovelStatusEntry(novel.id, {
+                                  favorite: !libraryStatusMap[novel.id]?.favorite,
+                                })
+                              }
+                              aria-label="Đánh dấu yêu thích"
+                              title={
+                                libraryStatusMap[novel.id]?.favorite
+                                  ? 'Bỏ yêu thích'
+                                  : 'Thêm vào yêu thích'
+                              }
+                              className={`p-1.5 rounded-full border border-[var(--line)] hover:bg-[var(--card-2)] cursor-pointer ${
+                                libraryStatusMap[novel.id]?.favorite
+                                  ? 'text-amber-500 border-amber-500/40'
+                                  : 'text-[var(--muted)]'
+                              }`}
+                            >
+                              <Star
+                                className={`w-3.5 h-3.5 ${
+                                  libraryStatusMap[novel.id]?.favorite ? 'fill-current' : ''
+                                }`}
+                              />
+                            </button>
+                            <select
+                              aria-label={`Trạng thái đọc ${novel.title}`}
+                              value={libraryStatusMap[novel.id]?.status || 'unread'}
+                              onChange={(e) =>
+                                updateNovelStatusEntry(novel.id, {
+                                  status: e.target.value as LibraryReadingStatus,
+                                })
+                              }
+                              className="px-2 py-1 text-[11px] rounded-full border border-[var(--line)] bg-[var(--card-2)] text-[var(--ink)] focus:outline-none cursor-pointer"
+                            >
+                              {(Object.keys(READING_STATUS_LABELS) as LibraryReadingStatus[]).map(
+                                (st) => (
+                                  <option key={st} value={st}>
+                                    {READING_STATUS_LABELS[st]}
+                                  </option>
+                                )
+                              )}
+                            </select>
                             <button
                               type="button"
                               disabled={offlineBusyId === novel.id}

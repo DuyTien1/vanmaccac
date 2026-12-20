@@ -40,6 +40,12 @@ import {
   testAllApiKeys,
   updateDbKeyStatus,
 } from '../services/aiClient';
+import {
+  clearAllKeyCooldowns,
+  getAiPerformanceSnapshot,
+  resetAllAiStats,
+  type AiPerformanceStore,
+} from '../utils/keyStats';
 
 interface AISettingsViewProps {
   aiConfig: AIConfig;
@@ -89,6 +95,9 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
     results: ApiKeyTestResult[];
   } | null>(null);
   const [localCache, setLocalCache] = useState<LocalKeyCacheState | null>(() => getLocalKeyCache());
+  const [perfSnapshot, setPerfSnapshot] = useState<AiPerformanceStore>(() =>
+    getAiPerformanceSnapshot()
+  );
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -987,6 +996,154 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
           <span>Thử luồng Chính → Phụ</span>
         </button>
       </div>
+
+      {/* Model Latency / Reliability & 429 Cooldown Pool */}
+      {(() => {
+        const modelStats = Object.values(perfSnapshot.models).sort(
+          (a, b) => b.lastUsedAt - a.lastUsedAt
+        );
+        const now = Date.now();
+        const cooldownEntries = Object.entries(perfSnapshot.cooldowns)
+          .map(([id, rec]) => ({
+            id,
+            remainingSec: Math.max(0, Math.ceil((rec.cooldownUntil - now) / 1000)),
+            strikes: rec.strikes,
+          }))
+          .filter((e) => e.remainingSec > 0)
+          .sort((a, b) => b.remainingSec - a.remainingSec);
+
+        return (
+          <div className="tendly-card p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Activity className="w-4 h-4 text-[var(--accent-text)]" />
+                <div>
+                  <h2 className="text-sm font-semibold text-[var(--ink)]">
+                    Hiệu suất Model &amp; Cooldown 429
+                  </h2>
+                  <p className="text-[11.5px] text-[var(--muted)]">
+                    Theo dõi độ trễ trung bình, tỷ lệ thành công và các API Key đang tạm nghỉ do chạm giới hạn 429.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPerfSnapshot(getAiPerformanceSnapshot())}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-[var(--line)] text-[var(--ink)] hover:bg-[var(--card)] cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Làm mới</span>
+                </button>
+                {cooldownEntries.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearAllKeyCooldowns();
+                      setPerfSnapshot(getAiPerformanceSnapshot());
+                      setStatusMsg('Đã xóa toàn bộ thời gian tạm nghỉ (cooldown 429) của API Key.');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-[#9A3412]/30 text-[#9A3412] dark:text-[#FCA5A5] hover:bg-[#9A3412]/10 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Xóa cooldown ({cooldownEntries.length})</span>
+                  </button>
+                )}
+                {modelStats.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetAllAiStats();
+                      setPerfSnapshot(getAiPerformanceSnapshot());
+                      setStatusMsg('Đã đặt lại thống kê hiệu suất model.');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-[var(--line)] text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Đặt lại thống kê</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {modelStats.length === 0 && cooldownEntries.length === 0 ? (
+              <p className="text-xs text-[var(--muted)] py-1">
+                Chưa có số liệu cuộc gọi nào trên trình duyệt này. Thống kê sẽ tự cập nhật sau khi bạn dịch hoặc kiểm tra AI.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {modelStats.length > 0 && (
+                  <div className="overflow-x-auto border border-[var(--line)] rounded-lg">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="bg-[var(--card)]/70 border-b border-[var(--line)] text-[var(--muted)]">
+                          <th className="text-left px-3 py-2 font-medium">Provider</th>
+                          <th className="text-left px-3 py-2 font-medium">Model</th>
+                          <th className="text-right px-3 py-2 font-medium">Độ trễ TB</th>
+                          <th className="text-right px-3 py-2 font-medium">Thành công</th>
+                          <th className="text-right px-3 py-2 font-medium">Lỗi</th>
+                          <th className="text-right px-3 py-2 font-medium">429</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--line)]">
+                        {modelStats.slice(0, 12).map((st) => {
+                          const avgMs =
+                            st.successCount > 0
+                              ? Math.round(st.totalLatencyMs / st.successCount)
+                              : null;
+                          return (
+                            <tr key={st.key}>
+                              <td className="px-3 py-2 uppercase text-[10.5px] font-semibold text-[var(--muted)]">
+                                {st.provider}
+                              </td>
+                              <td className="px-3 py-2 font-mono-code text-[11.5px] text-[var(--ink)]">
+                                {st.model}
+                              </td>
+                              <td className="px-3 py-2 text-right tabular-nums text-[var(--ink)]">
+                                {avgMs !== null ? `${avgMs} ms` : '—'}
+                              </td>
+                              <td className="px-3 py-2 text-right tabular-nums text-[#2C5E4F] dark:text-[#6EE7B7] font-medium">
+                                {st.successCount}
+                              </td>
+                              <td className="px-3 py-2 text-right tabular-nums text-[var(--muted)]">
+                                {st.failCount}
+                              </td>
+                              <td className="px-3 py-2 text-right tabular-nums text-[#9A3412] dark:text-[#FCA5A5]">
+                                {st.rateLimitCount}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {cooldownEntries.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="font-medium text-[#9A3412] dark:text-[#FCA5A5]">
+                      Key đang tạm nghỉ 429:
+                    </span>
+                    {cooldownEntries.slice(0, 10).map((entry) => (
+                      <span
+                        key={entry.id}
+                        className="px-2 py-0.5 rounded border border-[#9A3412]/30 bg-[#9A3412]/5 text-[#9A3412] dark:text-[#FCA5A5] font-mono-code tabular-nums"
+                      >
+                        {entry.id} · {entry.remainingSec}s (×{entry.strikes})
+                      </span>
+                    ))}
+                    {cooldownEntries.length > 10 && (
+                      <span className="text-[var(--muted)]">
+                        +{cooldownEntries.length - 10} key khác
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Database Key Vault & Zero Plaintext Security Banner */}
       <div className="tendly-card p-5 space-y-3">

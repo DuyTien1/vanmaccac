@@ -14,7 +14,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { AIConfig, GlossaryEntry, Novel } from '../types/xianxia';
+import type { AIConfig, GlossaryEntry, GlossaryMatchMode, Novel } from '../types/xianxia';
 import {
   buildGlossarySuggestionPrompt,
   type KeyAttemptLog,
@@ -27,6 +27,8 @@ import {
   type TermFrequencyItem,
 } from '../utils/novelFrequency';
 import { analyzeGlossaryHanViet } from '../utils/hanVietGlossaryStats';
+import { applyFindReplaceInNovel, previewFindReplaceInNovel } from '../utils/regexReplace';
+import { saveBulkEditSnapshot } from '../utils/snapshotStore';
 import { FrequencyCharts } from './FrequencyCharts';
 import { GlossaryHanVietChart } from './GlossaryHanVietChart';
 
@@ -40,14 +42,16 @@ interface GlossaryViewProps {
     hanzi: string,
     vietnamese: string,
     category: GlossaryEntry['category'],
-    novelId?: string
+    novelId?: string,
+    mode?: GlossaryMatchMode
   ) => void;
   onUpdateEntry: (
     id: string,
     hanzi: string,
     vietnamese: string,
     category: GlossaryEntry['category'],
-    novelId?: string
+    novelId?: string,
+    mode?: GlossaryMatchMode
   ) => void;
   onDeleteEntry: (id: string) => void;
   onBulkImport: (
@@ -64,6 +68,11 @@ interface GlossaryViewProps {
     newTerm: string,
     options: { caseSensitive: boolean; updateGlossary: boolean }
   ) => { replacedCount: number; affectedChapters: number };
+  onBatchUpdateChapters?: (
+    novelId: string,
+    target: 'translated' | 'raw',
+    updates: Record<string, string>
+  ) => void;
   onMergeDuplicates?: (keepEntries: GlossaryEntry[], removeIds: string[]) => void;
 }
 
@@ -141,12 +150,14 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
   onDeleteEntry,
   onBulkImport,
   onBulkRenameInNovel,
+  onBatchUpdateChapters,
   onMergeDuplicates,
 }) => {
   const [hanzi, setHanzi] = useState('');
   const [vietnamese, setVietnamese] = useState('');
   const [category, setCategory] = useState<GlossaryEntry['category']>('Cảnh Giới');
   const [entryNovelId, setEntryNovelId] = useState<string>('');
+  const [entryMode, setEntryMode] = useState<GlossaryMatchMode>('exact');
   const [scopeFilter, setScopeFilter] = useState<string>('all');
   const [categoryFilter, setCategoryFilter] = useState<'all' | GlossaryEntry['category']>('all');
   const [search, setSearch] = useState('');
@@ -158,8 +169,14 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
   const [renameOld, setRenameOld] = useState('');
   const [renameNew, setRenameNew] = useState('');
   const [renameCaseSensitive, setRenameCaseSensitive] = useState(true);
+  const [renameUseRegex, setRenameUseRegex] = useState(false);
   const [renameUpdateGlossary, setRenameUpdateGlossary] = useState(true);
   const [renameFeedback, setRenameFeedback] = useState<string | null>(null);
+  const [lastRenameUndo, setLastRenameUndo] = useState<{
+    novelId: string;
+    previousTexts: Record<string, string>;
+    label: string;
+  } | null>(null);
   const [showMergeDupes, setShowMergeDupes] = useState(false);
   const [dupeChoices, setDupeChoices] = useState<Record<string, string>>({});
   const [dupeFeedback, setDupeFeedback] = useState<string | null>(null);
@@ -189,7 +206,7 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
     if (!hanzi.trim() || !vietnamese.trim()) return;
-    onAddEntry(hanzi.trim(), vietnamese.trim(), category, entryNovelId || undefined);
+    onAddEntry(hanzi.trim(), vietnamese.trim(), category, entryNovelId || undefined, entryMode);
     setHanzi('');
     setVietnamese('');
   };
@@ -226,46 +243,70 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
   };
 
   const renamePreview = useMemo(() => {
-    const oldVal = renameOld;
-    if (!oldVal || !renameNovelId) {
-      return { totalHits: 0, affectedChapters: 0, sampleSnippet: '' };
+    if (!showBulkRename || !renameOld || !renameNovelId) {
+      return { valid: true, totalHits: 0, affectedChapters: 0, samples: [] as Array<{ chapterId: string; chapterNumber: number; before: string; after: string }>, error: undefined as string | undefined };
     }
     const targetNovel = novels.find((n) => n.id === renameNovelId);
-    if (!targetNovel) {
-      return { totalHits: 0, affectedChapters: 0, sampleSnippet: '' };
-    }
-    const escaped = oldVal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(escaped, renameCaseSensitive ? 'g' : 'gi');
-    let totalHits = 0;
-    let affectedChapters = 0;
-    let sampleSnippet = '';
-    for (const ch of targetNovel.chapters) {
-      if (!ch.translatedText) continue;
-      const matches = ch.translatedText.match(regex);
-      if (matches && matches.length > 0) {
-        totalHits += matches.length;
-        affectedChapters++;
-        if (!sampleSnippet) {
-          const idx = renameCaseSensitive
-            ? ch.translatedText.indexOf(oldVal)
-            : ch.translatedText.toLowerCase().indexOf(oldVal.toLowerCase());
-          if (idx >= 0) {
-            const start = Math.max(0, idx - 32);
-            const end = Math.min(ch.translatedText.length, idx + oldVal.length + 32);
-            sampleSnippet = `Ch.${ch.number}: …${ch.translatedText.slice(start, end).replace(/\s+/g, ' ')}…`;
-          }
-        }
-      }
-    }
-    return { totalHits, affectedChapters, sampleSnippet };
-  }, [novels, renameNovelId, renameOld, renameCaseSensitive]);
+    return previewFindReplaceInNovel(
+      targetNovel,
+      renameOld,
+      renameNew,
+      { useRegex: renameUseRegex, caseSensitive: renameCaseSensitive },
+      6
+    );
+  }, [showBulkRename, novels, renameNovelId, renameOld, renameNew, renameUseRegex, renameCaseSensitive]);
 
   const handleApplyBulkRename = () => {
-    if (!onBulkRenameInNovel || !renameNovelId || !renameOld || !renameNew) return;
-    if (renameOld === renameNew) {
+    if (!renameNovelId || !renameOld || !renamePreview.valid) return;
+    if (!renameUseRegex && renameOld === renameNew) {
       setRenameFeedback('Tên cũ và tên mới đang giống nhau.');
       return;
     }
+    const targetNovel = novels.find((n) => n.id === renameNovelId);
+    if (!targetNovel) return;
+
+    if (onBatchUpdateChapters) {
+      const res = applyFindReplaceInNovel(targetNovel, renameOld, renameNew, {
+        useRegex: renameUseRegex,
+        caseSensitive: renameCaseSensitive,
+      });
+      if (res.replacedCount === 0) {
+        setRenameFeedback(`Không tìm thấy "${renameOld}" trong các chương đã dịch của truyện này.`);
+        return;
+      }
+      saveBulkEditSnapshot({
+        novelId: targetNovel.id,
+        novelTitle: targetNovel.title,
+        target: 'translated',
+        label: `Đổi hàng loạt: "${renameOld}" → "${renameNew}" (${res.replacedCount} vị trí)`,
+        previousTexts: res.previousTexts,
+      });
+      setLastRenameUndo({
+        novelId: targetNovel.id,
+        previousTexts: res.previousTexts,
+        label: `"${renameOld}" → "${renameNew}"`,
+      });
+      onBatchUpdateChapters(targetNovel.id, 'translated', res.nextTexts);
+      if (renameUpdateGlossary && !renameUseRegex) {
+        glossary.forEach((g) => {
+          const inScope = !g.novelId || g.novelId === targetNovel.id;
+          const matches = renameCaseSensitive
+            ? g.vietnamese === renameOld
+            : g.vietnamese.toLowerCase() === renameOld.toLowerCase();
+          if (inScope && matches) {
+            onUpdateEntry(g.id, g.hanzi, renameNew, g.category, g.novelId, g.mode);
+          }
+        });
+      }
+      setRenameFeedback(
+        `Đã đổi "${renameOld}" → "${renameNew}" tại ${res.replacedCount} vị trí trong ${res.affectedChapters} chương (đã lưu Snapshot để hoàn tác).`
+      );
+      setRenameOld('');
+      setRenameNew('');
+      return;
+    }
+
+    if (!onBulkRenameInNovel) return;
     const result = onBulkRenameInNovel(renameNovelId, renameOld, renameNew, {
       caseSensitive: renameCaseSensitive,
       updateGlossary: renameUpdateGlossary,
@@ -281,6 +322,13 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
     );
     setRenameOld('');
     setRenameNew('');
+  };
+
+  const handleUndoLastRename = () => {
+    if (!lastRenameUndo || !onBatchUpdateChapters) return;
+    onBatchUpdateChapters(lastRenameUndo.novelId, 'translated', lastRenameUndo.previousTexts);
+    setRenameFeedback(`Đã hoàn tác thao tác đổi tên ${lastRenameUndo.label}.`);
+    setLastRenameUndo(null);
   };
 
   const duplicateGroups = useMemo(() => {
@@ -784,26 +832,37 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
               <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
                 <input
                   type="checkbox"
+                  checked={renameUseRegex}
+                  onChange={(e) => setRenameUseRegex(e.target.checked)}
+                  className="rounded accent-[#2C5E4F]"
+                />
+                <span>Chế độ Regex (hỗ trợ $1, $2)</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
                   checked={renameCaseSensitive}
                   onChange={(e) => setRenameCaseSensitive(e.target.checked)}
                   className="rounded accent-[#2C5E4F]"
                 />
                 <span>Phân biệt HOA/thường</span>
               </label>
-              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={renameUpdateGlossary}
-                  onChange={(e) => setRenameUpdateGlossary(e.target.checked)}
-                  className="rounded accent-[#2C5E4F]"
-                />
-                <span>Cập nhật cả Từ điển nếu trùng</span>
-              </label>
+              {!renameUseRegex && (
+                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={renameUpdateGlossary}
+                    onChange={(e) => setRenameUpdateGlossary(e.target.checked)}
+                    className="rounded accent-[#2C5E4F]"
+                  />
+                  <span>Cập nhật cả Từ điển nếu trùng</span>
+                </label>
+              )}
             </div>
 
             <button
               type="button"
-              disabled={!renameOld || !renameNew || renamePreview.totalHits === 0}
+              disabled={!renameOld || !renamePreview.valid || renamePreview.totalHits === 0}
               onClick={handleApplyBulkRename}
               className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-[var(--accent)] text-[var(--accent-ink)] text-xs font-semibold hover:bg-[var(--accent-hi)] disabled:opacity-45 cursor-pointer"
             >
@@ -815,24 +874,49 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
           </div>
 
           {renameOld && (
-            <div className="px-3.5 py-2.5 rounded-lg border border-[var(--line)] bg-[var(--card-2)] text-xs space-y-1">
-              <div className="text-[var(--ink)] font-medium tabular-nums">
-                {renamePreview.totalHits > 0
-                  ? `Xem trước: tìm thấy ${renamePreview.totalHits} vị trí trong ${renamePreview.affectedChapters} chương đã dịch.`
-                  : `Không tìm thấy "${renameOld}" trong bản dịch hiện tại của truyện này.`}
-              </div>
-              {renamePreview.sampleSnippet && (
-                <div className="text-[11px] text-[var(--muted)] truncate">
-                  {renamePreview.sampleSnippet}
+            <div className="px-3.5 py-2.5 rounded-lg border border-[var(--line)] bg-[var(--card-2)] text-xs space-y-2">
+              {!renamePreview.valid ? (
+                <div className="text-[#9A3412] dark:text-[#FCA5A5] font-medium">
+                  Lỗi cú pháp Regex: {renamePreview.error}
                 </div>
+              ) : (
+                <>
+                  <div className="text-[var(--ink)] font-medium tabular-nums">
+                    {renamePreview.totalHits > 0
+                      ? `Xem trước: tìm thấy ${renamePreview.totalHits} vị trí trong ${renamePreview.affectedChapters} chương đã dịch.`
+                      : `Không tìm thấy "${renameOld}" trong bản dịch hiện tại của truyện này.`}
+                  </div>
+                  {renamePreview.samples.length > 0 && (
+                    <div className="space-y-1 max-h-36 overflow-y-auto pr-1">
+                      {renamePreview.samples.map((s, idx) => (
+                        <div key={`${s.chapterId}-${idx}`} className="text-[11px] leading-snug text-[var(--muted)] border-t border-[var(--line)]/60 pt-1">
+                          <span className="font-semibold text-[var(--ink)] mr-1.5">Ch.{s.chapterNumber}:</span>
+                          <span className="line-through opacity-75 mr-1.5">{s.before}</span>
+                          <span className="text-[var(--accent-text)] font-medium">→ {s.after}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}
 
           {renameFeedback && (
-            <div className="px-3.5 py-2 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] text-xs flex items-center gap-2">
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-              <span>{renameFeedback}</span>
+            <div className="px-3.5 py-2 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] text-xs flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{renameFeedback}</span>
+              </div>
+              {lastRenameUndo && onBatchUpdateChapters && (
+                <button
+                  type="button"
+                  onClick={handleUndoLastRename}
+                  className="px-2.5 py-1 rounded-md border border-[var(--accent)]/40 bg-[var(--card)] text-[11px] font-semibold text-[var(--ink)] hover:bg-[var(--card-2)] cursor-pointer"
+                >
+                  Hoàn tác
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -930,9 +1014,20 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
             </option>
           ))}
         </select>
+        <select
+          aria-label="Chế độ áp dụng khi dịch"
+          value={entryMode}
+          onChange={(e) => setEntryMode(e.target.value as GlossaryMatchMode)}
+          title="Chính xác: chỉ gửi khi Raw có chữ Hán · Ngữ cảnh: gợi ý mềm · Ghim: luôn gửi vào prompt"
+          className="sm:col-span-1 px-2 py-2 text-xs rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+        >
+          <option value="exact">Chính xác</option>
+          <option value="contextual">Ngữ cảnh</option>
+          <option value="pinned">Ghim</option>
+        </select>
         <button
           type="submit"
-          className="sm:col-span-2 inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E] whitespace-nowrap cursor-pointer"
+          className="sm:col-span-1 inline-flex items-center justify-center gap-1 px-3 py-2 text-sm font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E] whitespace-nowrap cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>Thêm</span>
@@ -1005,6 +1100,7 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
                 <th className="py-2.5 px-4">Nghĩa Tiếng Việt</th>
                 <th className="py-2.5 px-4">Phân Loại</th>
                 <th className="py-2.5 px-4">Phạm Vi</th>
+                <th className="py-2.5 px-4">Chế Độ</th>
                 <th className="py-2.5 px-4 text-right">Thao Tác</th>
               </tr>
             </thead>
@@ -1021,7 +1117,8 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
                           e.target.value,
                           entry.vietnamese,
                           entry.category,
-                          entry.novelId
+                          entry.novelId,
+                          entry.mode
                         )
                       }
                       className="w-full bg-transparent focus:outline-none"
@@ -1037,7 +1134,8 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
                           entry.hanzi,
                           e.target.value,
                           entry.category,
-                          entry.novelId
+                          entry.novelId,
+                          entry.mode
                         )
                       }
                       className="w-full bg-transparent focus:outline-none"
@@ -1052,7 +1150,8 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
                           entry.hanzi,
                           entry.vietnamese,
                           e.target.value as GlossaryEntry['category'],
-                          entry.novelId
+                          entry.novelId,
+                          entry.mode
                         )
                       }
                       className="bg-transparent focus:outline-none"
@@ -1074,7 +1173,8 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
                           entry.hanzi,
                           entry.vietnamese,
                           entry.category,
-                          e.target.value || undefined
+                          e.target.value || undefined,
+                          entry.mode
                         )
                       }
                       className="max-w-[165px] bg-transparent focus:outline-none truncate"
@@ -1085,6 +1185,27 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
                           {n.title}
                         </option>
                       ))}
+                    </select>
+                  </td>
+                  <td className="py-2 px-4 text-xs text-[#6B655E] dark:text-[#9D978E]">
+                    <select
+                      aria-label={`Chế độ dịch của ${entry.hanzi}`}
+                      value={entry.mode || 'exact'}
+                      onChange={(e) =>
+                        onUpdateEntry(
+                          entry.id,
+                          entry.hanzi,
+                          entry.vietnamese,
+                          entry.category,
+                          entry.novelId,
+                          e.target.value as GlossaryMatchMode
+                        )
+                      }
+                      className="bg-transparent focus:outline-none"
+                    >
+                      <option value="exact">Chính xác</option>
+                      <option value="contextual">Ngữ cảnh</option>
+                      <option value="pinned">Ghim</option>
                     </select>
                   </td>
                   <td className="py-2 px-4 text-right">

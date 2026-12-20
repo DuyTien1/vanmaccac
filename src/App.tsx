@@ -1030,7 +1030,8 @@ export default function App() {
     hanzi: string,
     vietnamese: string,
     category: GlossaryEntry['category'] = 'Khác',
-    novelId?: string
+    novelId?: string,
+    mode?: GlossaryEntry['mode']
   ) => {
     if (!isAdmin) return;
     const cleanHanzi = hanzi.trim();
@@ -1043,7 +1044,7 @@ export default function App() {
         (g) => (g.novelId || undefined) === scope && g.hanzi.trim() === cleanHanzi
       );
       if (existing) {
-        syncedEntry = { ...existing, vietnamese: cleanViet, category };
+        syncedEntry = { ...existing, vietnamese: cleanViet, category, ...(mode ? { mode } : {}) };
         return prev.map((g) => (g.id === existing.id ? syncedEntry! : g));
       }
       syncedEntry = {
@@ -1052,6 +1053,7 @@ export default function App() {
         vietnamese: cleanViet,
         category,
         ...(scope ? { novelId: scope } : {}),
+        ...(mode && mode !== 'exact' ? { mode } : {}),
       };
       return [syncedEntry, ...prev];
     });
@@ -2276,7 +2278,7 @@ export default function App() {
             aiConfig={aiConfig}
             onKeyAttempts={handleKeyAttempts}
             onAddEntry={handleAddGlossaryEntry}
-            onUpdateEntry={(id, hanzi, vietnamese, category, novelId) => {
+            onUpdateEntry={(id, hanzi, vietnamese, category, novelId, mode) => {
               let updatedEntry: GlossaryEntry | null = null;
               setGlossary((prev) =>
                 prev.map((g) => {
@@ -2288,6 +2290,7 @@ export default function App() {
                     category,
                   };
                   if (novelId) next.novelId = novelId;
+                  if (mode && mode !== 'exact') next.mode = mode;
                   updatedEntry = next;
                   return next;
                 })
@@ -2296,6 +2299,7 @@ export default function App() {
                 void syncGlossaryEntriesUnified(supabaseUser?.id, [updatedEntry]).catch(() => {});
               }
             }}
+            onBatchUpdateChapters={handleBatchUpdateChapters}
             onDeleteEntry={(id) => {
               setGlossary((prev) => prev.filter((g) => g.id !== id));
               if (autoCloudSync) {

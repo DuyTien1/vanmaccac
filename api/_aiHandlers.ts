@@ -42,6 +42,46 @@ export interface KeyAttempt {
   source: 'db' | 'vault' | 'server_env';
   status: 'success' | 'quota_exhausted' | 'invalid' | 'error';
   message?: string;
+  latencyMs?: number;
+}
+
+const SERVER_COOLDOWN_MS = 60_000;
+const serverKeyCooldowns = new Map<string, number>();
+
+function markServerKeyCooldown(provider: 'gemini' | 'xingchi', key: string, cooldownMs = SERVER_COOLDOWN_MS): void {
+  const id = `${provider}:${maskApiKey(key)}`;
+  if (serverKeyCooldowns.size > 400) {
+    const now = Date.now();
+    for (const [k, exp] of serverKeyCooldowns.entries()) {
+      if (exp <= now) serverKeyCooldowns.delete(k);
+    }
+  }
+  serverKeyCooldowns.set(id, Date.now() + cooldownMs);
+}
+
+function clearServerKeyCooldown(provider: 'gemini' | 'xingchi', key: string): void {
+  serverKeyCooldowns.delete(`${provider}:${maskApiKey(key)}`);
+}
+
+function prioritizeHealthyKeys(
+  provider: 'gemini' | 'xingchi',
+  keys: ExecutionCandidateKey[]
+): ExecutionCandidateKey[] {
+  if (keys.length <= 1) return keys;
+  const now = Date.now();
+  const healthy: ExecutionCandidateKey[] = [];
+  const cooling: Array<{ item: ExecutionCandidateKey; until: number }> = [];
+  for (const item of keys) {
+    const until = serverKeyCooldowns.get(`${provider}:${maskApiKey(item.key)}`) || 0;
+    if (until > now) {
+      cooling.push({ item, until });
+    } else {
+      if (until > 0) serverKeyCooldowns.delete(`${provider}:${maskApiKey(item.key)}`);
+      healthy.push(item);
+    }
+  }
+  cooling.sort((a, b) => a.until - b.until);
+  return [...healthy, ...cooling.map((c) => c.item)];
 }
 
 function maskApiKey(key: string): string {
@@ -582,7 +622,8 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
     let lastClassified: ClassifiedAiError | null = null;
     let consecutiveUnavailable = 0;
 
-    for (const candidate of orderedKeys) {
+    const prioritizedGeminiKeys = prioritizeHealthyKeys('gemini', orderedKeys);
+    for (const candidate of prioritizedGeminiKeys) {
       const remainingMs = deadline - Date.now();
       if (remainingMs < 3500) {
         lastStatus = 504;
@@ -605,6 +646,7 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
       const perAttemptTimeoutMs = Math.min(28000, Math.max(5000, remainingMs - 2000));
       const controller = new AbortController();
       const abortTimer = setTimeout(() => controller.abort(), perAttemptTimeoutMs);
+      const attemptStartedAt = Date.now();
 
       try {
         // Do not override User-Agent header for Google GenAI SDK requests
@@ -629,12 +671,15 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
         );
 
         const text = response.text ?? '';
+        const latencyMs = Date.now() - attemptStartedAt;
+        clearServerKeyCooldown('gemini', candidate.key);
         attempts.push({
           keyId: candidate.keyId,
           index: candidate.vaultIndex,
           maskedKey: maskApiKey(candidate.key),
           source: candidate.source,
           status: 'success',
+          latencyMs,
         });
 
         if (!bypassDb) {
@@ -647,14 +692,20 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
           provider: 'gemini',
           usedKeyIndex: candidate.vaultIndex,
           usedSource: candidate.source,
+          latencyMs,
           keyAttempts: attempts,
         });
         return;
       } catch (err) {
+        const latencyMs = Date.now() - attemptStartedAt;
         const classified = classifyGeminiError(err);
         lastClassified = classified;
         lastStatus = classified.httpStatus || 502;
         lastErrorMessage = classified.rawDetail;
+
+        if (classified.attemptStatus === 'quota_exhausted') {
+          markServerKeyCooldown('gemini', candidate.key);
+        }
 
         const attemptMessage = classified.rawDetail
           ? `${classified.shortLabel}: ${classified.rawDetail}`.slice(0, 220)
@@ -667,6 +718,7 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
           source: candidate.source,
           status: classified.attemptStatus,
           message: attemptMessage,
+          latencyMs,
         });
 
         if (classified.code === 'UPSTREAM_UNAVAILABLE') {
@@ -799,7 +851,8 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
     let lastErrorMessage = 'Tất cả XingchiAPI Key trong danh sách đều đã hết quota hoặc gặp lỗi.';
     let lastClassified: ClassifiedAiError | null = null;
 
-    for (const candidate of orderedKeys) {
+    const prioritizedXingchiKeys = prioritizeHealthyKeys('xingchi', orderedKeys);
+    for (const candidate of prioritizedXingchiKeys) {
       const remainingMs = deadline - Date.now();
       if (remainingMs < 4000) {
         lastStatus = 504;
@@ -808,6 +861,7 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
       }
       const perAttemptTimeoutMs = Math.max(8000, Math.min(26000, remainingMs - 2000));
       const headers = buildXingchiHeaders(candidate.key, httpHeaders, true);
+      const attemptStartedAt = Date.now();
 
       const tryResponsesEndpoint = async (useListInput: boolean, stream: boolean) => {
         const inputPayload = useListInput
@@ -896,6 +950,7 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
           source: candidate.source,
           status: 'error',
           message: msg.slice(0, 180),
+          latencyMs: Date.now() - attemptStartedAt,
         });
         if (!bypassDb) await recordVaultAttemptsSafe('xingchi', attempts);
         res.status(502).json({
@@ -907,6 +962,7 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
 
       const rawText = upstream.text;
       const contentType = upstream.contentType;
+      const latencyMs = Date.now() - attemptStartedAt;
 
       if (contentType.includes('text/event-stream') || /^event:\s|^data:\s/m.test(rawText)) {
         const sse = extractSseText(rawText);
@@ -916,6 +972,9 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
           lastClassified = classified;
           lastStatus = classified.httpStatus;
           lastErrorMessage = classified.rawDetail;
+          if (classified.attemptStatus === 'quota_exhausted') {
+            markServerKeyCooldown('xingchi', candidate.key);
+          }
           attempts.push({
             keyId: candidate.keyId,
             index: candidate.vaultIndex,
@@ -923,17 +982,20 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
             source: candidate.source,
             status: classified.attemptStatus,
             message: `${classified.shortLabel}: ${classified.rawDetail}`.slice(0, 220),
+            latencyMs,
           });
           if (classified.stopRotation) break;
           continue;
         }
 
+        clearServerKeyCooldown('xingchi', candidate.key);
         attempts.push({
           keyId: candidate.keyId,
           index: candidate.vaultIndex,
           maskedKey: maskApiKey(candidate.key),
           source: candidate.source,
           status: 'success',
+          latencyMs,
         });
         if (!bypassDb) await recordVaultAttemptsSafe('xingchi', attempts);
         res.status(200).json({
@@ -942,6 +1004,7 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
           provider: 'xingchi',
           usedKeyIndex: candidate.vaultIndex,
           usedSource: candidate.source,
+          latencyMs,
           keyAttempts: attempts,
         });
         return;
@@ -966,6 +1029,9 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
         lastClassified = classified;
         lastStatus = classified.httpStatus;
         lastErrorMessage = classified.rawDetail;
+        if (classified.attemptStatus === 'quota_exhausted') {
+          markServerKeyCooldown('xingchi', candidate.key);
+        }
         attempts.push({
           keyId: candidate.keyId,
           index: candidate.vaultIndex,
@@ -973,18 +1039,21 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
           source: candidate.source,
           status: classified.attemptStatus,
           message: `${classified.shortLabel}: ${classified.rawDetail}`.slice(0, 220),
+          latencyMs,
         });
         if (classified.stopRotation) break;
         continue;
       }
 
       const text = jsonOk ? extractResponsesText(parsed) : rawText;
+      clearServerKeyCooldown('xingchi', candidate.key);
       attempts.push({
         keyId: candidate.keyId,
         index: candidate.vaultIndex,
         maskedKey: maskApiKey(candidate.key),
         source: candidate.source,
         status: 'success',
+        latencyMs,
       });
       if (!bypassDb) await recordVaultAttemptsSafe('xingchi', attempts);
       res.status(200).json({
@@ -993,6 +1062,7 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
         provider: 'xingchi',
         usedKeyIndex: candidate.vaultIndex,
         usedSource: candidate.source,
+        latencyMs,
         keyAttempts: attempts,
       });
       return;

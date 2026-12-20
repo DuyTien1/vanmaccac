@@ -28,6 +28,7 @@ import type {
   AIProviderType,
   BatchCheckpoint,
   Chapter,
+  CharacterPairRule,
   GlossaryEntry,
   HanVietLevel,
   Novel,
@@ -39,6 +40,7 @@ import type {
 import {
   buildContextualParagraphRepairPrompt,
   buildRawTermExtractionPrompt,
+  buildStoryBibleUpdatePrompt,
   buildXianxiaTranslationPrompt,
   DEFAULT_XIANXIA_MASTER_RULES,
   type KeyAttemptLog,
@@ -596,6 +598,8 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
     return buildXianxiaTranslationPrompt('林尘立于断崖之前...', scopedGlossary, currentProfile.style, {
       customRules: currentProfile.customRules,
       characterVoices: currentProfile.characterVoices,
+      characterPairs: currentProfile.characterPairs,
+      storyBible: currentProfile.storyBible,
       pronounMode: currentProfile.pronounMode,
       hanVietLevel: currentProfile.hanVietLevel,
       pacingMode: currentProfile.pacingMode,
@@ -604,6 +608,68 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
       referenceRawSample: resolvedReferenceSample?.rawSample,
     });
   }, [scopedGlossary, currentProfile, resolvedReferenceSample]);
+
+  const [updatingBible, setUpdatingBible] = useState(false);
+  const rollingBibleRef = useRef<string>('');
+  rollingBibleRef.current = currentProfile.storyBible || '';
+
+  const handleManualUpdateStoryBible = async () => {
+    if (!novel || updatingBible) return;
+    const latestTranslated = [...novel.chapters]
+      .filter((c) => c.translatedText.trim().length > 80)
+      .sort((a, b) => b.number - a.number)[0];
+    if (!latestTranslated) {
+      setNotice('Cần ít nhất 1 chương đã dịch để AI tạo Story Bible.');
+      return;
+    }
+    setUpdatingBible(true);
+    setErrorMsg(null);
+    try {
+      const { systemInstruction, prompt } = buildStoryBibleUpdatePrompt({
+        novelTitle: novel.title,
+        previousBible: currentProfile.storyBible || '',
+        chapterTitle: latestTranslated.title,
+        chapterExcerpt: latestTranslated.translatedText,
+      });
+      const res = await runAICompletion(prompt, systemInstruction, aiConfig, forwardKeyAttempts);
+      const nextBible = res.text.trim();
+      if (nextBible) {
+        updateCurrentProfile({ storyBible: nextBible });
+        setNotice(`Đã cập nhật Story Bible từ ${latestTranslated.title}.`);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Không thể cập nhật Story Bible.');
+    } finally {
+      setUpdatingBible(false);
+    }
+  };
+
+  const handleAddCharacterPair = () => {
+    const nextPair: CharacterPairRule = {
+      id: `pair-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      charA: '',
+      charB: '',
+      aToB: '',
+      bToA: '',
+    };
+    updateCurrentProfile({
+      characterPairs: [...(currentProfile.characterPairs || []), nextPair],
+    });
+  };
+
+  const handleUpdateCharacterPair = (id: string, patch: Partial<CharacterPairRule>) => {
+    updateCurrentProfile({
+      characterPairs: (currentProfile.characterPairs || []).map((p) =>
+        p.id === id ? { ...p, ...patch } : p
+      ),
+    });
+  };
+
+  const handleDeleteCharacterPair = (id: string) => {
+    updateCurrentProfile({
+      characterPairs: (currentProfile.characterPairs || []).filter((p) => p.id !== id),
+    });
+  };
 
   if (!novel) {
     return (
@@ -954,6 +1020,8 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
             {
               customRules: currentProfile.customRules,
               characterVoices: currentProfile.characterVoices,
+              characterPairs: currentProfile.characterPairs,
+              storyBible: rollingBibleRef.current || currentProfile.storyBible,
               pronounMode: currentProfile.pronounMode,
               hanVietLevel: currentProfile.hanVietLevel,
               pacingMode: currentProfile.pacingMode,
@@ -1128,6 +1196,31 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
               }
             : prev
         );
+
+        // Rolling Story Bible auto-update (non-fatal, single-thread friendly)
+        if (currentProfile.autoUpdateStoryBible && concurrency === 1 && !cancelRef.current && fullTranslated.trim()) {
+          try {
+            const biblePrompt = buildStoryBibleUpdatePrompt({
+              novelTitle: novel.title,
+              previousBible: rollingBibleRef.current || currentProfile.storyBible || '',
+              chapterTitle: ch.title,
+              chapterExcerpt: fullTranslated,
+            });
+            const bibleRes = await runAICompletion(
+              biblePrompt.prompt,
+              biblePrompt.systemInstruction,
+              aiConfig,
+              forwardKeyAttempts
+            );
+            const nextBible = bibleRes.text.trim();
+            if (nextBible) {
+              rollingBibleRef.current = nextBible;
+              updateCurrentProfile({ storyBible: nextBible });
+            }
+          } catch {
+            // ignore non-fatal Story Bible update errors so batch keeps running
+          }
+        }
 
         if (nextCursor < queue.length && delayBetweenChaptersMs > 0 && !cancelRef.current && !stoppedByError) {
           let waited = 0;
@@ -1904,35 +1997,185 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
               </div>
             )}
 
-            {/* Tab 2: Character Voices & Per-Novel Directives */}
+            {/* Tab 2: Character Voices, Pronoun Matrix, Story Bible & Per-Novel Directives */}
             {activeStudioTab === 'characters' && (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF]">
-                    Bảng xưng hô &amp; giọng điệu nhân vật (riêng cho {novel.title})
-                  </label>
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                      Bảng xưng hô &amp; giọng điệu nhân vật (riêng cho {novel.title})
+                    </label>
+                    <textarea
+                      rows={5}
+                      disabled={isBatchRunning}
+                      value={currentProfile.characterVoices}
+                      onChange={(e) => updateCurrentProfile({ characterVoices: e.target.value })}
+                      placeholder={`Ví dụ:\n- Lâm Trần: tính trầm ổn, gặp trưởng bối xưng "đệ tử/vãn bối", đối địch xưng "ta/ngươi".\n- Tiểu sư muội: hoạt bát hay trêu chọc, gọi Lâm Trần là "sư huynh".\n- Hệ thống (nếu có): giọng lạnh lùng, dứt khoát.`}
+                      className="w-full p-3 text-xs leading-relaxed rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                      Chỉ thị dịch thuật bổ sung (riêng cho {novel.title})
+                    </label>
+                    <textarea
+                      rows={5}
+                      disabled={isBatchRunning}
+                      value={currentProfile.customRules}
+                      onChange={(e) => updateCurrentProfile({ customRules: e.target.value })}
+                      placeholder={`Ví dụ:\n- Giữ nguyên âm Hán-Việt cho tên chiêu thức và pháp bảo.\n- Các câu thơ / kệ ngữ trích dẫn xuống dòng và viết hoa đầu câu trang trọng.\n- Tránh lặp từ "nhất thời", "tức thì".`}
+                      className="w-full p-3 text-xs leading-relaxed rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                    />
+                  </div>
+                </div>
+
+                {/* Story Bible (Rolling Context Summary) */}
+                <div className="p-3.5 rounded-lg border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/80 dark:bg-[#0D0F0E]/60 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                        Story Bible — Tóm tắt bối cảnh lũy tiến
+                      </div>
+                      <p className="text-[11px] text-[#666058] dark:text-[#9D978E]">
+                        Gửi kèm tóm tắt diễn biến gần nhất vào prompt giúp AI nhớ quan hệ, cảnh giới và mục tiêu nhân vật xuyên suốt hàng trăm chương.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-[#57524C] dark:text-[#A8A29B] cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          disabled={isBatchRunning}
+                          checked={Boolean(currentProfile.autoUpdateStoryBible)}
+                          onChange={(e) =>
+                            updateCurrentProfile({ autoUpdateStoryBible: e.target.checked })
+                          }
+                          className="rounded accent-[#2C5E4F]"
+                        />
+                        <span>Tự cập nhật khi dịch 1 luồng</span>
+                      </label>
+                      <button
+                        type="button"
+                        disabled={isBatchRunning || updatingBible}
+                        onClick={() => void handleManualUpdateStoryBible()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold rounded-md border border-[#2C5E4F]/40 text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/10 disabled:opacity-50 cursor-pointer"
+                      >
+                        {updatingBible ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3 h-3" />
+                        )}
+                        <span>Tóm tắt từ chương mới nhất</span>
+                      </button>
+                    </div>
+                  </div>
                   <textarea
-                    rows={6}
+                    rows={3}
                     disabled={isBatchRunning}
-                    value={currentProfile.characterVoices}
-                    onChange={(e) => updateCurrentProfile({ characterVoices: e.target.value })}
-                    placeholder={`Ví dụ:\n- Lâm Trần: tính trầm ổn, gặp trưởng bối xưng "đệ tử/vãn bối", đối địch xưng "ta/ngươi".\n- Tiểu sư muội: hoạt bát hay trêu chọc, gọi Lâm Trần là "sư huynh".\n- Hệ thống (nếu có): giọng lạnh lùng, dứt khoát.`}
-                    className="w-full p-3 text-xs leading-relaxed rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                    value={currentProfile.storyBible || ''}
+                    onChange={(e) => updateCurrentProfile({ storyBible: e.target.value })}
+                    placeholder="Nhân vật chính đang ở tông môn nào, cảnh giới gì, quan hệ đồng minh/địch thủ nổi bật..."
+                    className="w-full p-2.5 text-xs leading-relaxed rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
                   />
                 </div>
 
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF]">
-                    Chỉ thị dịch thuật bổ sung (riêng cho {novel.title})
-                  </label>
-                  <textarea
-                    rows={6}
-                    disabled={isBatchRunning}
-                    value={currentProfile.customRules}
-                    onChange={(e) => updateCurrentProfile({ customRules: e.target.value })}
-                    placeholder={`Ví dụ:\n- Giữ nguyên âm Hán-Việt cho tên chiêu thức và pháp bảo.\n- Các câu thơ / kệ ngữ trích dẫn xuống dòng và viết hoa đầu câu trang trọng.\n- Tránh lặp từ "nhất thời", "tức thì".`}
-                    className="w-full p-3 text-xs leading-relaxed rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
-                  />
+                {/* Character-pair Pronoun Matrix */}
+                <div className="p-3.5 rounded-lg border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/80 dark:bg-[#0D0F0E]/60 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                        Ma trận xưng hô theo cặp nhân vật
+                      </div>
+                      <p className="text-[11px] text-[#666058] dark:text-[#9D978E]">
+                        Cố định cách gọi qua lại giữa hai nhân vật để không bị đổi giọng giữa các chương.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isBatchRunning}
+                      onClick={handleAddCharacterPair}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-[11px] font-semibold rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] dark:bg-[#5B9A84] dark:text-[#0D0F0E] disabled:opacity-50 cursor-pointer"
+                    >
+                      <span>+ Thêm cặp</span>
+                    </button>
+                  </div>
+
+                  {(currentProfile.characterPairs || []).length === 0 ? (
+                    <div className="text-[11px] text-[#78716C] dark:text-[#9D978E] italic">
+                      Chưa có cặp nhân vật nào. Bấm "+ Thêm cặp" để cố định xưng hô (ví dụ: Lâm Trần ↔ Tô Vãn Tình).
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {(currentProfile.characterPairs || []).map((pair) => (
+                        <div
+                          key={pair.id}
+                          className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center p-2 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#141715]"
+                        >
+                          <input
+                            type="text"
+                            disabled={isBatchRunning}
+                            value={pair.charA}
+                            onChange={(e) =>
+                              handleUpdateCharacterPair(pair.id, { charA: e.target.value })
+                            }
+                            placeholder="Nhân vật A"
+                            className="sm:col-span-2 px-2 py-1 text-xs rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-transparent text-[#1C1917] dark:text-[#EAE6DF]"
+                          />
+                          <input
+                            type="text"
+                            disabled={isBatchRunning}
+                            value={pair.charB}
+                            onChange={(e) =>
+                              handleUpdateCharacterPair(pair.id, { charB: e.target.value })
+                            }
+                            placeholder="Nhân vật B"
+                            className="sm:col-span-2 px-2 py-1 text-xs rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-transparent text-[#1C1917] dark:text-[#EAE6DF]"
+                          />
+                          <input
+                            type="text"
+                            disabled={isBatchRunning}
+                            value={pair.aToB}
+                            onChange={(e) =>
+                              handleUpdateCharacterPair(pair.id, { aToB: e.target.value })
+                            }
+                            placeholder="A gọi B (vd: sư muội / ta-muội)"
+                            className="sm:col-span-3 px-2 py-1 text-xs rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-transparent text-[#1C1917] dark:text-[#EAE6DF]"
+                          />
+                          <input
+                            type="text"
+                            disabled={isBatchRunning}
+                            value={pair.bToA}
+                            onChange={(e) =>
+                              handleUpdateCharacterPair(pair.id, { bToA: e.target.value })
+                            }
+                            placeholder="B gọi A (vd: sư huynh / muội-huynh)"
+                            className="sm:col-span-3 px-2 py-1 text-xs rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-transparent text-[#1C1917] dark:text-[#EAE6DF]"
+                          />
+                          <div className="sm:col-span-2 flex items-center gap-1">
+                            <input
+                              type="text"
+                              disabled={isBatchRunning}
+                              value={pair.note || ''}
+                              onChange={(e) =>
+                                handleUpdateCharacterPair(pair.id, { note: e.target.value })
+                              }
+                              placeholder="Ghi chú"
+                              className="w-full min-w-0 px-2 py-1 text-xs rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-transparent text-[#1C1917] dark:text-[#EAE6DF]"
+                            />
+                            <button
+                              type="button"
+                              disabled={isBatchRunning}
+                              onClick={() => handleDeleteCharacterPair(pair.id)}
+                              aria-label="Xóa cặp xưng hô"
+                              className="p-1 text-[#78716C] hover:text-[#9A3412] dark:hover:text-[#E07A5F] cursor-pointer shrink-0"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             )}

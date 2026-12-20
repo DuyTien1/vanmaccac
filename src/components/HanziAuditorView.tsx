@@ -3,14 +3,18 @@ import {
   BookMarked,
   Check,
   CloudUpload,
+  Columns2,
   Copy,
   Eraser,
+  History,
   Loader2,
   Search,
+  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
   Wand2,
+  X,
 } from 'lucide-react';
 import type { AIConfig, GlossaryEntry, Novel, RangeAuditIssue } from '../types/xianxia';
 import {
@@ -32,6 +36,18 @@ import {
   runAICompletion,
 } from '../services/aiClient';
 import { getEffectiveGlossaryForNovel } from '../utils/novelFrequency';
+import {
+  deleteSnapshotById,
+  formatSnapshotTime,
+  listSnapshotsForNovel,
+  saveBulkEditSnapshot,
+  type BulkEditSnapshot,
+} from '../utils/snapshotStore';
+import {
+  QA_TYPE_LABELS,
+  scanChaptersQA,
+  type QAReportSummary,
+} from '../utils/qaScanner';
 
 interface HanziAuditorViewProps {
   novels: Novel[];
@@ -74,10 +90,36 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
   const commitChapterUpdates = (
     novelId: string,
     target: 'translated' | 'raw',
-    updates: Record<string, string>
+    updates: Record<string, string>,
+    options?: { label?: string; skipSnapshot?: boolean }
   ) => {
     const entries = Object.entries(updates);
     if (entries.length === 0) return;
+
+    if (!options?.skipSnapshot) {
+      const targetNovel = novels.find((n) => n.id === novelId);
+      if (targetNovel) {
+        const previousTexts: Record<string, string> = {};
+        for (const [chapterId, nextText] of entries) {
+          const ch = targetNovel.chapters.find((c) => c.id === chapterId);
+          if (!ch) continue;
+          const prevText = target === 'translated' ? ch.translatedText : ch.rawText;
+          if (prevText !== nextText) {
+            previousTexts[chapterId] = prevText;
+          }
+        }
+        if (Object.keys(previousTexts).length > 0) {
+          saveBulkEditSnapshot({
+            novelId: targetNovel.id,
+            novelTitle: targetNovel.title,
+            target,
+            label: options?.label || `Sửa hàng loạt (${Object.keys(previousTexts).length} chương)`,
+            previousTexts,
+          });
+        }
+      }
+    }
+
     if (onBatchUpdateChapters) {
       onBatchUpdateChapters(novelId, target, updates);
     } else {
@@ -142,7 +184,19 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [focusedIssue, setFocusedIssue] = useState<RangeAuditIssue | null>(null);
-  const [rightPaneMode, setRightPaneMode] = useState<'context_3' | 'highlighted' | 'raw_edit'>('highlighted');
+  const [rightPaneMode, setRightPaneMode] = useState<'context_3' | 'highlighted' | 'bilingual' | 'raw_edit'>('highlighted');
+
+  // Undo Snapshots modal (lazy-loaded on open, never parsed on mount/tab switch)
+  const [showSnapshotsModal, setShowSnapshotsModal] = useState(false);
+  const [snapshotsList, setSnapshotsList] = useState<BulkEditSnapshot[]>([]);
+
+  // On-demand QA checker panel (only scans when user explicitly clicks button)
+  const [showQaPanel, setShowQaPanel] = useState(false);
+  const [qaReport, setQaReport] = useState<QAReportSummary | null>(null);
+
+  // Bilingual quick-edit paragraph state (avoids mounting dozens of textareas at once)
+  const [editingBilingualIdx, setEditingBilingualIdx] = useState<number | null>(null);
+  const [bilingualDraft, setBilingualDraft] = useState('');
 
   // Manual quick replacements keyed by issue.id
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -728,7 +782,9 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
         }`
       );
     } finally {
-      commitChapterUpdates(targetNovelId, targetMode, pendingUpdates);
+      commitChapterUpdates(targetNovelId, targetMode, pendingUpdates, {
+        label: `AI sửa ${successCount} đoạn đã chọn`,
+      });
       setBatchProgress(null);
     }
   };
@@ -880,7 +936,9 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
         }`
       );
     } finally {
-      commitChapterUpdates(targetNovelId, targetMode, pendingUpdates);
+      commitChapterUpdates(targetNovelId, targetMode, pendingUpdates, {
+        label: `Tự sửa ${changedChapterIds.size} chương`,
+      });
       setBatchProgress(null);
     }
   };
@@ -924,7 +982,9 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
     }
     const changedChapters = Object.keys(updates).length;
     if (changedChapters > 0) {
-      commitChapterUpdates(novel.id, committedRange.target, updates);
+      commitChapterUpdates(novel.id, committedRange.target, updates, {
+        label: `Chuẩn hóa dấu câu (${changedChapters} chương)`,
+      });
     }
     setNotice(
       changedChapters > 0
@@ -950,7 +1010,9 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
       }
     }
     if (totalReplaced > 0) {
-      commitChapterUpdates(novel.id, committedRange.target, updates);
+      commitChapterUpdates(novel.id, committedRange.target, updates, {
+        label: `Áp dụng Từ điển (${Object.keys(updates).length} chương)`,
+      });
     }
     setNotice(
       totalReplaced > 0
@@ -975,7 +1037,9 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
     }
     const changedChapters = Object.keys(updates).length;
     if (changedChapters > 0) {
-      commitChapterUpdates(novel.id, committedRange.target, updates);
+      commitChapterUpdates(novel.id, committedRange.target, updates, {
+        label: `Xóa ngoặc () giữ Hán (${changedChapters} chương)`,
+      });
     }
     setNotice(
       changedChapters > 0
@@ -1012,7 +1076,9 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
     }
     const changedChapters = Object.keys(updates).length;
     if (changedChapters > 0) {
-      commitChapterUpdates(novel.id, committedRange.target, updates);
+      commitChapterUpdates(novel.id, committedRange.target, updates, {
+        label: `Xóa ${deletedCount} chữ ký website (${changedChapters} chương)`,
+      });
     }
 
     const removedIds = new Set(issuesToDelete.map((i) => i.id));
@@ -1040,6 +1106,67 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
     } catch {
       // ignore
     }
+  };
+
+  const handleOpenSnapshots = () => {
+    setSnapshotsList(listSnapshotsForNovel(novel.id));
+    setShowSnapshotsModal(true);
+  };
+
+  const handleRestoreSnapshot = (snap: BulkEditSnapshot) => {
+    commitChapterUpdates(snap.novelId, snap.target, snap.previousTexts, {
+      skipSnapshot: true,
+    });
+    setShowSnapshotsModal(false);
+    setErrorMsg(null);
+    setNotice(
+      `Đã khôi phục bản lưu "${snap.label}" (${snap.chapterCount} chương).`
+    );
+  };
+
+  const handleDeleteSnapshot = (snapshotId: string) => {
+    deleteSnapshotById(snapshotId);
+    setSnapshotsList(listSnapshotsForNovel(novel.id));
+  };
+
+  const handleRunQAScan = () => {
+    const startIdx = Math.min(committedRange.fromIdx, committedRange.toIdx);
+    const endIdx = Math.max(committedRange.fromIdx, committedRange.toIdx);
+    const slice = novel.chapters.slice(startIdx, endIdx + 1);
+    const report = scanChaptersQA(slice, scopedGlossary, { maxIssues: 250 });
+    setQaReport(report);
+    setShowQaPanel(true);
+    setNotice(
+      `Kiểm tra QA hoàn tất (${report.scannedChapters} chương): ${report.issues.length} cảnh báo cần lưu ý.`
+    );
+  };
+
+  const handleSaveBilingualParagraph = (paraIdx: number) => {
+    if (!inspectedChapter) return;
+    const rawLines = (inspectedChapter.translatedText || '').split('\n');
+    let nonEmptyCursor = 0;
+    let targetLine = -1;
+    for (let i = 0; i < rawLines.length; i++) {
+      if (rawLines[i].trim().length > 0) {
+        if (nonEmptyCursor === paraIdx) {
+          targetLine = i;
+          break;
+        }
+        nonEmptyCursor += 1;
+      }
+    }
+    if (targetLine >= 0) {
+      rawLines[targetLine] = bilingualDraft.trim();
+      onUpdateChapterText(
+        novel.id,
+        inspectedChapter.id,
+        'translated',
+        rawLines.join('\n')
+      );
+      setNotice(`Đã lưu đoạn ${paraIdx + 1} trong ${formatChapterLabel(inspectedChapter.number, inspectedChapter.title)}.`);
+    }
+    setEditingBilingualIdx(null);
+    setBilingualDraft('');
   };
 
   const getKindLabel = (kind: RangeAuditIssue['kind']) => {
@@ -1314,6 +1441,26 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
               <span>Áp dụng Từ điển</span>
             </button>
 
+            <button
+              type="button"
+              onClick={handleRunQAScan}
+              title="Quét nhanh lỗi cụt bản dịch, lặp đoạn, rò rỉ lời dẫn AI và lệch từ điển trong dải chương"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer whitespace-nowrap"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#6EE7B7]" />
+              <span>Kiểm tra QA</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenSnapshots}
+              title="Xem và khôi phục bản lưu tự động trước các lần chỉnh sửa hàng loạt"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer whitespace-nowrap"
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>Hoàn tác</span>
+            </button>
+
             {!batchProgress && chaptersWithHanziInNovel.length > 0 && (
               <div className="inline-flex items-center rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] overflow-hidden shrink-0">
                 <select
@@ -1418,6 +1565,92 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
         <div className="px-4 py-2.5 text-xs rounded-lg border border-[#9A3412]/30 bg-[#9A3412]/5 text-[#9A3412] dark:text-[#FCA5A5]">
           {errorMsg}
         </div>
+      )}
+
+      {showQaPanel && qaReport && (
+        <section className="rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5] dark:bg-[#111412] p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-[#2C5E4F] dark:text-[#6EE7B7]" />
+              <h3 className="text-sm font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                Báo cáo QA ({qaReport.scannedChapters} chương · {qaReport.issues.length} cảnh báo)
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowQaPanel(false)}
+              className="inline-flex items-center gap-1 text-xs text-[#6B655E] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Đóng</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-2 text-[11px]">
+            {(Object.keys(QA_TYPE_LABELS) as Array<keyof typeof QA_TYPE_LABELS>).map((typeKey) => {
+              const count = qaReport.countsByType[typeKey];
+              if (count === 0) return null;
+              return (
+                <span
+                  key={typeKey}
+                  className="px-2.5 py-1 rounded-md border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE] dark:bg-[#161A18] text-[#1C1917] dark:text-[#EAE6DF] tabular-nums"
+                >
+                  {QA_TYPE_LABELS[typeKey]}: <strong>{count}</strong>
+                </span>
+              );
+            })}
+            {qaReport.issues.length === 0 && (
+              <span className="text-xs text-[#2C5E4F] dark:text-[#6EE7B7]">
+                Không phát hiện dấu hiệu cụt đoạn, lặp đoạn, rò rỉ lời dẫn AI hay lệch từ điển trong dải chương này.
+              </span>
+            )}
+          </div>
+
+          {qaReport.issues.length > 0 && (
+            <div className="max-h-56 overflow-y-auto divide-y divide-[#E5DFD3] dark:divide-[#242826] border border-[#E5DFD3] dark:border-[#242826] rounded-lg">
+              {qaReport.issues.slice(0, 80).map((issue) => (
+                <button
+                  key={issue.id}
+                  type="button"
+                  onClick={() => {
+                    onSelectChapter(novel.id, issue.chapterId);
+                    setFocusedIssue(null);
+                    setRightPaneMode('bilingual');
+                  }}
+                  className="w-full text-left px-3.5 py-2.5 hover:bg-[#F1EDE4]/70 dark:hover:bg-[#1A1F1C] flex flex-wrap items-start justify-between gap-2 cursor-pointer"
+                >
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex items-center gap-2 text-xs">
+                      <span
+                        className={`font-semibold ${
+                          issue.severity === 'high'
+                            ? 'text-[#9A3412] dark:text-[#FCA5A5]'
+                            : 'text-[#8C6D3F] dark:text-[#D4AF6A]'
+                        }`}
+                      >
+                        [{QA_TYPE_LABELS[issue.type]}]
+                      </span>
+                      <span className="font-medium text-[#1C1917] dark:text-[#EAE6DF] truncate">
+                        {formatChapterLabel(issue.chapterNumber, issue.chapterTitle)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#57524C] dark:text-[#9D978E]">
+                      {issue.summary}
+                    </p>
+                    {issue.snippet && (
+                      <p className="text-[11px] text-[#6B655E] dark:text-[#8E887E] italic truncate max-w-2xl">
+                        “{issue.snippet}”
+                      </p>
+                    )}
+                  </div>
+                  <span className="text-[11px] text-[#2C5E4F] dark:text-[#6EE7B7] shrink-0">
+                    Mở song ngữ →
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
       )}
 
       {/* 2-Column Precision Split: Left Selectable Multi-Chapter Issue List / Right Context & Manuscript */}
@@ -1763,6 +1996,21 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    setEditingBilingualIdx(null);
+                    setRightPaneMode('bilingual');
+                  }}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded cursor-pointer ${
+                    rightPaneMode === 'bilingual'
+                      ? 'bg-[#FBF9F5] dark:bg-[#2A302C] text-[#1C1917] dark:text-[#EAE6DF]'
+                      : 'text-[#6B655E] dark:text-[#9D978E]'
+                  }`}
+                >
+                  <Columns2 className="w-3 h-3" />
+                  <span>Song ngữ</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setRightPaneMode('raw_edit')}
                   className={`px-2.5 py-1 text-[11px] font-medium rounded cursor-pointer ${
                     rightPaneMode === 'raw_edit'
@@ -1834,6 +2082,104 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
               )
             ) : rightPaneMode === 'highlighted' ? (
               highlightedManuscriptNode
+            ) : rightPaneMode === 'bilingual' ? (
+              (() => {
+                if (!inspectedChapter) {
+                  return (
+                    <div className="py-16 text-center text-xs text-[#6B655E] dark:text-[#9D978E]">
+                      Chưa có chương để đối chiếu song ngữ.
+                    </div>
+                  );
+                }
+                const rawParas = (inspectedChapter.rawText || '')
+                  .split(/\n+/)
+                  .map((p) => p.trim())
+                  .filter(Boolean);
+                const transParas = (inspectedChapter.translatedText || '')
+                  .split(/\n+/)
+                  .map((p) => p.trim())
+                  .filter(Boolean);
+                const maxRows = Math.min(Math.max(rawParas.length, transParas.length), 220);
+                if (maxRows === 0) {
+                  return (
+                    <div className="py-16 text-center text-xs text-[#6B655E] dark:text-[#9D978E]">
+                      Chương này chưa có nội dung gốc hoặc bản dịch.
+                    </div>
+                  );
+                }
+                return (
+                  <div className="space-y-3">
+                    <div className="text-[11px] text-[#6B655E] dark:text-[#9D978E]">
+                      Nhấn vào bất kỳ đoạn tiếng Việt nào để chỉnh sửa nhanh.
+                    </div>
+                    {Array.from({ length: maxRows }).map((_, idx) => {
+                      const rawP = rawParas[idx] || '';
+                      const transP = transParas[idx] || '';
+                      const isEditing = editingBilingualIdx === idx;
+                      return (
+                        <div
+                          key={`${inspectedChapter.id}-bi-${idx}`}
+                          className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/50 dark:bg-[#151917] [content-visibility:auto] [contain-intrinsic-size:auto_92px]"
+                        >
+                          <div className="text-[13px] leading-relaxed text-[#57524C] dark:text-[#9D978E] break-words border-b sm:border-b-0 sm:border-r border-[#E5DFD3] dark:border-[#242826] pb-2 sm:pb-0 sm:pr-3">
+                            <span className="text-[10px] font-mono-code text-[#8E887E] mr-1.5 tabular-nums">
+                              #{idx + 1}
+                            </span>
+                            {rawP || <span className="italic opacity-60">(trống)</span>}
+                          </div>
+                          <div>
+                            {isEditing ? (
+                              <div className="space-y-2">
+                                <textarea
+                                  value={bilingualDraft}
+                                  onChange={(e) => setBilingualDraft(e.target.value)}
+                                  rows={3}
+                                  autoFocus
+                                  className="w-full p-2 text-sm rounded border border-[#2C5E4F] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF] focus:outline-none"
+                                />
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSaveBilingualParagraph(idx)}
+                                    className="px-2.5 py-1 text-[11px] font-medium rounded bg-[#2C5E4F] text-[#FBF9F5] cursor-pointer"
+                                  >
+                                    Lưu đoạn
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingBilingualIdx(null);
+                                      setBilingualDraft('');
+                                    }}
+                                    className="px-2.5 py-1 text-[11px] rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#6B655E] dark:text-[#9D978E] cursor-pointer"
+                                  >
+                                    Hủy
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingBilingualIdx(idx);
+                                  setBilingualDraft(transP);
+                                }}
+                                className="w-full text-left font-display text-[16px] leading-relaxed text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0]/60 dark:hover:bg-[#1E2320] rounded px-1 -mx-1 transition-colors cursor-text break-words"
+                              >
+                                {transP || (
+                                  <span className="italic text-xs text-[#8E887E]">
+                                    (Nhấn để nhập bản dịch cho đoạn này)
+                                  </span>
+                                )}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()
             ) : (
               <textarea
                 value={inspectedText}
@@ -1854,6 +2200,76 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
           </div>
         </section>
       </div>
+
+      {showSnapshotsModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setShowSnapshotsModal(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5] dark:bg-[#111412] p-5 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <History className="w-4 h-4 text-[#2C5E4F] dark:text-[#6EE7B7]" />
+                <h3 className="text-sm font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                  Bản lưu Hoàn tác — {novel.title}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSnapshotsModal(false)}
+                className="p-1 rounded hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {snapshotsList.length === 0 ? (
+              <p className="text-xs text-[#6B655E] dark:text-[#9D978E] py-6 text-center">
+                Chưa có bản lưu nào cho bộ truyện này. Hệ thống sẽ tự lưu mỗi khi bạn thực hiện chỉnh sửa hàng loạt.
+              </p>
+            ) : (
+              <div className="max-h-72 overflow-y-auto divide-y divide-[#E5DFD3] dark:divide-[#242826] border border-[#E5DFD3] dark:border-[#242826] rounded-lg">
+                {snapshotsList.map((snap) => (
+                  <div
+                    key={snap.id}
+                    className="px-3.5 py-3 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF] truncate">
+                        {snap.label}
+                      </div>
+                      <div className="text-[11px] text-[#6B655E] dark:text-[#9D978E] tabular-nums">
+                        {formatSnapshotTime(snap.createdAt)} · {snap.chapterCount} chương ·{' '}
+                        {snap.target === 'translated' ? 'Bản dịch' : 'Bản gốc'}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleRestoreSnapshot(snap)}
+                        className="px-2.5 py-1 text-[11px] font-medium rounded bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] cursor-pointer"
+                      >
+                        Khôi phục
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSnapshot(snap.id)}
+                        aria-label="Xóa bản lưu"
+                        className="p-1.5 rounded text-[#6B655E] hover:text-[#9A3412] cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
