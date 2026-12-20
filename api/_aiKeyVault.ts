@@ -3,6 +3,7 @@ import type { IncomingMessage } from 'node:http';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { Pool } from 'pg';
 import { requireAdminAuth } from './_adminAuth.ts';
+import { classifyGeminiError, classifyXingchiErrorDetailed } from './_aiErrors.ts';
 
 export type VaultProvider = 'gemini' | 'xingchi';
 export type VaultKeyStatus = 'active' | 'ready' | 'quota_exhausted' | 'invalid';
@@ -1509,62 +1510,48 @@ export async function handleAiKeysRequest(
                   message: `Key hợp lệ (model ${geminiModel} không hỗ trợ)`,
                 };
               }
-              if (listResp.status === 400 || listResp.status === 401 || listResp.status === 403) {
-                return {
-                  provider: 'gemini',
-                  id: item.id,
-                  masked: item.masked,
-                  status: 'invalid',
-                  latencyMs: totalMs,
-                  message: `Key không hợp lệ (HTTP ${listResp.status})`,
-                };
-              }
+              const listErrText = await listResp.text().catch(() => '');
+              const listClassified = classifyGeminiError(listErrText, listResp.status);
+              return {
+                provider: 'gemini',
+                id: item.id,
+                masked: item.masked,
+                status:
+                  listClassified.code === 'QUOTA_EXHAUSTED'
+                    ? 'quota_exhausted'
+                    : listClassified.attemptStatus === 'invalid'
+                    ? 'invalid'
+                    : listClassified.code === 'UPSTREAM_UNAVAILABLE'
+                    ? 'unavailable_503'
+                    : 'error',
+                latencyMs: totalMs,
+                message: `[${listClassified.code}] ${listClassified.shortLabel}${
+                  listClassified.rawDetail ? ` — ${listClassified.rawDetail}` : ''
+                }`.slice(0, 220),
+              };
             }
 
             const errText = await resp.text().catch(() => '');
-            const lower = errText.toLowerCase();
-            if (resp.status === 429 || lower.includes('quota') || lower.includes('resource_exhausted')) {
-              return {
-                provider: 'gemini',
-                id: item.id,
-                masked: item.masked,
-                status: 'quota_exhausted',
-                latencyMs,
-                message: 'Hết quota / giới hạn tần suất (429)',
-              };
-            }
-            if (
-              resp.status === 401 ||
-              resp.status === 403 ||
-              lower.includes('api_key_invalid') ||
-              lower.includes('api key not valid')
-            ) {
-              return {
-                provider: 'gemini',
-                id: item.id,
-                masked: item.masked,
-                status: 'invalid',
-                latencyMs,
-                message: `Sai key hoặc không có quyền (HTTP ${resp.status})`,
-              };
-            }
-            if (resp.status === 503 || resp.status === 502 || resp.status === 504) {
-              return {
-                provider: 'gemini',
-                id: item.id,
-                masked: item.masked,
-                status: 'unavailable_503',
-                latencyMs,
-                message: `Máy chủ Gemini quá tải (HTTP ${resp.status})`,
-              };
-            }
+            const classified = classifyGeminiError(errText, resp.status);
+            const testStatus: KeyTestItem['status'] =
+              classified.code === 'QUOTA_EXHAUSTED'
+                ? 'quota_exhausted'
+                : classified.attemptStatus === 'invalid'
+                ? 'invalid'
+                : classified.code === 'UPSTREAM_UNAVAILABLE'
+                ? 'unavailable_503'
+                : classified.code === 'TIMEOUT'
+                ? 'timeout'
+                : 'error';
             return {
               provider: 'gemini',
               id: item.id,
               masked: item.masked,
-              status: 'error',
+              status: testStatus,
               latencyMs,
-              message: `HTTP ${resp.status}`,
+              message: `[${classified.code}] ${classified.shortLabel}${
+                classified.rawDetail ? ` — ${classified.rawDetail}` : ''
+              }`.slice(0, 220),
             };
           } catch (err) {
             const latencyMs = Date.now() - started;
@@ -1575,7 +1562,11 @@ export async function handleAiKeysRequest(
               masked: item.masked,
               status: isAbort ? 'timeout' : 'error',
               latencyMs,
-              message: isAbort ? 'Quá thời gian chờ (9s)' : err instanceof Error ? err.message.slice(0, 80) : 'Lỗi kết nối',
+              message: isAbort
+                ? 'Quá thời gian chờ (9s)'
+                : err instanceof Error
+                ? err.message.slice(0, 120)
+                : 'Lỗi kết nối',
             };
           }
         };
@@ -1606,43 +1597,27 @@ export async function handleAiKeysRequest(
                 message: 'Sống (kết nối API thành công)',
               };
             }
-            if (resp.status === 429) {
-              return {
-                provider: 'xingchi',
-                id: item.id,
-                masked: item.masked,
-                status: 'quota_exhausted',
-                latencyMs,
-                message: 'Hết quota / giới hạn tần suất (429)',
-              };
-            }
-            if (resp.status === 401 || resp.status === 403) {
-              return {
-                provider: 'xingchi',
-                id: item.id,
-                masked: item.masked,
-                status: 'invalid',
-                latencyMs,
-                message: `Sai key hoặc bị khóa (HTTP ${resp.status})`,
-              };
-            }
-            if (resp.status === 503 || resp.status === 502 || resp.status === 504) {
-              return {
-                provider: 'xingchi',
-                id: item.id,
-                masked: item.masked,
-                status: 'unavailable_503',
-                latencyMs,
-                message: `Xingchi quá tải / bảo trì (HTTP ${resp.status})`,
-              };
-            }
+            const errText = await resp.text().catch(() => '');
+            const classified = classifyXingchiErrorDetailed(resp.status, errText);
+            const testStatus: KeyTestItem['status'] =
+              classified.code === 'QUOTA_EXHAUSTED' || classified.code === 'BALANCE_EXHAUSTED'
+                ? 'quota_exhausted'
+                : classified.attemptStatus === 'invalid'
+                ? 'invalid'
+                : classified.code === 'UPSTREAM_UNAVAILABLE'
+                ? 'unavailable_503'
+                : classified.code === 'TIMEOUT'
+                ? 'timeout'
+                : 'error';
             return {
               provider: 'xingchi',
               id: item.id,
               masked: item.masked,
-              status: 'error',
+              status: testStatus,
               latencyMs,
-              message: `HTTP ${resp.status}`,
+              message: `[${classified.code}] ${classified.shortLabel}${
+                classified.rawDetail ? ` — ${classified.rawDetail}` : ''
+              }`.slice(0, 220),
             };
           } catch (err) {
             const latencyMs = Date.now() - started;
@@ -1653,7 +1628,11 @@ export async function handleAiKeysRequest(
               masked: item.masked,
               status: isAbort ? 'timeout' : 'error',
               latencyMs,
-              message: isAbort ? 'Quá thời gian chờ (9s)' : err instanceof Error ? err.message.slice(0, 80) : 'Lỗi kết nối',
+              message: isAbort
+                ? 'Quá thời gian chờ (9s)'
+                : err instanceof Error
+                ? err.message.slice(0, 120)
+                : 'Lỗi kết nối',
             };
           }
         };

@@ -1148,9 +1148,13 @@ export async function runAICompletion(
       };
     } catch (secondaryErr) {
       const secMsg = secondaryErr instanceof Error ? secondaryErr.message : String(secondaryErr);
-      throw new Error(
-        `Model chính ${primarySlot.provider.toUpperCase()} (${primarySlot.model}) lỗi: ${primaryMsg} — Model phụ ${secondary.provider.toUpperCase()} (${secondaryModel}) cũng lỗi: ${secMsg}`
-      );
+      const primaryFormatted = primaryMsg.startsWith('[')
+        ? `• Model chính: ${primaryMsg}`
+        : `• Model chính ${primarySlot.provider.toUpperCase()} (${primarySlot.model}): ${primaryMsg}`;
+      const secondaryFormatted = secMsg.startsWith('[')
+        ? `• Model phụ: ${secMsg}`
+        : `• Model phụ ${secondary.provider.toUpperCase()} (${secondaryModel}): ${secMsg}`;
+      throw new Error(`${primaryFormatted}\n${secondaryFormatted}`);
     }
   }
 }

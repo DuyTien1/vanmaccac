@@ -8,6 +8,14 @@ import {
   loadVaultExecutionKeys,
   recordVaultExecutionAttempts,
 } from './_aiKeyVault.ts';
+import {
+  classifyGeminiError,
+  classifyXingchiErrorDetailed,
+  formatStandardizedErrorMessage,
+  sanitizeErrorDetail,
+  summarizeAttempts,
+  type ClassifiedAiError,
+} from './_aiErrors.ts';
 
 try {
   dns.setDefaultResultOrder('ipv4first');
@@ -69,41 +77,7 @@ async function recordVaultAttemptsSafe(provider: 'gemini' | 'xingchi', attempts:
   }
 }
 
-function isModelNotFoundError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  const lower = msg.toLowerCase();
-  return (
-    lower.includes('model not found') ||
-    lower.includes('is not found for api version') ||
-    lower.includes('not supported for generatecontent') ||
-    (lower.includes('404') && lower.includes('model'))
-  );
-}
-
-function isQuotaError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  const lower = msg.toLowerCase();
-  return (
-    lower.includes('429') ||
-    lower.includes('resource_exhausted') ||
-    lower.includes('quota') ||
-    lower.includes('rate limit') ||
-    lower.includes('too many requests')
-  );
-}
-
-function isInvalidKeyError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  const lower = msg.toLowerCase();
-  return (
-    lower.includes('api_key_invalid') ||
-    lower.includes('api key not valid') ||
-    lower.includes('permission_denied') ||
-    lower.includes('403') ||
-    lower.includes('401') ||
-    lower.includes('unauthorized')
-  );
-}
+// Strict error classification is centralized in ./_aiErrors.ts
 
 export function validateExternalHttpsUrl(rawUrl: string): URL {
   let parsed: URL;
@@ -494,38 +468,7 @@ async function buildOrderedXingchiKeys(
   return ordered;
 }
 
-function classifyXingchiError(status: number, message: string): 'quota_exhausted' | 'invalid' | 'error' {
-  const lower = message.toLowerCase();
-  if (
-    status === 429 ||
-    status === 402 ||
-    lower.includes('429') ||
-    lower.includes('quota') ||
-    lower.includes('rate limit') ||
-    lower.includes('rate_limit') ||
-    lower.includes('too many requests') ||
-    lower.includes('insufficient') ||
-    lower.includes('exceeded') ||
-    lower.includes('balance') ||
-    lower.includes('credit')
-  ) {
-    return 'quota_exhausted';
-  }
-  if (
-    status === 401 ||
-    status === 403 ||
-    lower.includes('invalid_api_key') ||
-    lower.includes('incorrect api key') ||
-    lower.includes('api key') ||
-    lower.includes('unauthorized') ||
-    lower.includes('permission') ||
-    lower.includes('revoked') ||
-    lower.includes('expired')
-  ) {
-    return 'invalid';
-  }
-  return 'error';
-}
+// Xingchi error classification is centralized in ./_aiErrors.ts
 
 export async function handleHealthRequest(req: ApiRequestLike, res: ApiResponseLike): Promise<void> {
   if (req.method && req.method !== 'GET') {
@@ -636,20 +579,25 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
     const attempts: KeyAttempt[] = [];
     let lastErrorMessage = 'Tất cả Gemini API Key trong danh sách đều đã hết quota hoặc gặp lỗi.';
     let lastStatus = 429;
-    let modelNotFound = false;
+    let lastClassified: ClassifiedAiError | null = null;
+    let consecutiveUnavailable = 0;
 
     for (const candidate of orderedKeys) {
       const remainingMs = deadline - Date.now();
       if (remainingMs < 3500) {
         lastStatus = 504;
-        lastErrorMessage = `Hết thời gian chờ máy chủ (timeout) khi gọi Gemini model "${model}". Hãy chia nhỏ đoạn văn hoặc kiểm tra model/key.`;
+        lastClassified = classifyGeminiError(
+          `Hết ngân sách thời gian request (Vercel 60s limit) khi gọi Gemini (${model}).`,
+          504
+        );
+        lastErrorMessage = lastClassified.rawDetail;
         attempts.push({
           keyId: candidate.keyId,
           index: candidate.vaultIndex,
           maskedKey: maskApiKey(candidate.key),
           source: candidate.source,
           status: 'error',
-          message: 'Hết ngân sách thời gian request (Vercel 60s limit).',
+          message: lastClassified.shortLabel,
         });
         break;
       }
@@ -659,13 +607,11 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
       const abortTimer = setTimeout(() => controller.abort(), perAttemptTimeoutMs);
 
       try {
+        // Do not override User-Agent header for Google GenAI SDK requests
         const ai = new GoogleGenAI({
           apiKey: candidate.key,
           httpOptions: {
             timeout: perAttemptTimeoutMs,
-            headers: {
-              'User-Agent': 'vanmaccac-app',
-            },
           },
         });
 
@@ -705,59 +651,33 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
         });
         return;
       } catch (err) {
-        const rawMsg = err instanceof Error ? err.message : String(err);
-        const msg =
-          rawMsg.includes('abort') || rawMsg.toLowerCase().includes('aborted')
-            ? `Gemini (${model}) quá thời gian chờ (${Math.round(perAttemptTimeoutMs / 1000)}s).`
-            : rawMsg;
-        lastErrorMessage = msg;
+        const classified = classifyGeminiError(err);
+        lastClassified = classified;
+        lastStatus = classified.httpStatus || 502;
+        lastErrorMessage = classified.rawDetail;
 
-        if (isQuotaError(err)) {
-          lastStatus = 429;
-          attempts.push({
-            keyId: candidate.keyId,
-            index: candidate.vaultIndex,
-            maskedKey: maskApiKey(candidate.key),
-            source: candidate.source,
-            status: 'quota_exhausted',
-            message: 'Hết quota (429 / RESOURCE_EXHAUSTED)',
-          });
-          continue;
-        }
-        if (isInvalidKeyError(err)) {
-          lastStatus = 401;
-          attempts.push({
-            keyId: candidate.keyId,
-            index: candidate.vaultIndex,
-            maskedKey: maskApiKey(candidate.key),
-            source: candidate.source,
-            status: 'invalid',
-            message: 'Key không hợp lệ hoặc bị từ chối (401/403)',
-          });
-          continue;
-        }
-        if (isModelNotFoundError(err)) {
-          lastStatus = 404;
-          modelNotFound = true;
-          attempts.push({
-            keyId: candidate.keyId,
-            index: candidate.vaultIndex,
-            maskedKey: maskApiKey(candidate.key),
-            source: candidate.source,
-            status: 'error',
-            message: `Model "${model}" không tồn tại hoặc không hỗ trợ generateContent.`,
-          });
-          break;
-        }
-        lastStatus = msg.includes('quá thời gian') || msg.includes('quá lâu') ? 504 : 502;
+        const attemptMessage = classified.rawDetail
+          ? `${classified.shortLabel}: ${classified.rawDetail}`.slice(0, 220)
+          : classified.shortLabel;
+
         attempts.push({
           keyId: candidate.keyId,
           index: candidate.vaultIndex,
           maskedKey: maskApiKey(candidate.key),
           source: candidate.source,
-          status: 'error',
-          message: msg.slice(0, 180),
+          status: classified.attemptStatus,
+          message: attemptMessage,
         });
+
+        if (classified.code === 'UPSTREAM_UNAVAILABLE') {
+          consecutiveUnavailable++;
+        } else {
+          consecutiveUnavailable = 0;
+        }
+
+        if (classified.stopRotation || consecutiveUnavailable >= 3) {
+          break;
+        }
       } finally {
         clearTimeout(abortTimer);
       }
@@ -767,16 +687,26 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
       await recordVaultAttemptsSafe('gemini', attempts);
     }
 
-    const lastDetail =
-      attempts[attempts.length - 1]?.message || lastErrorMessage;
+    const fallbackClassified =
+      lastClassified || classifyGeminiError(lastErrorMessage, lastStatus);
+    const summary = summarizeAttempts(attempts);
+    const formattedError = formatStandardizedErrorMessage({
+      provider: 'GEMINI',
+      model,
+      classified: fallbackClassified,
+      attemptsCount: attempts.length,
+      summary,
+    });
+
+    const isUpstreamKeyAuth = fallbackClassified.isKeyAuthError || lastStatus === 401;
     const responseStatus = lastStatus === 401 ? 403 : lastStatus;
     res.status(responseStatus).json({
-      error: modelNotFound
-        ? `Gemini model "${model}" không khả dụng (${lastDetail}). Hãy đổi sang model Gemini hợp lệ trong Cài đặt AI.`
-        : attempts.length > 1
-        ? `Tất cả ${attempts.length} Gemini API Key đều gặp lỗi (${lastDetail}).`
-        : lastDetail,
-      code: lastStatus === 401 ? 'UPSTREAM_AI_KEY_ERROR' : undefined,
+      error: formattedError,
+      code: isUpstreamKeyAuth ? 'UPSTREAM_AI_KEY_ERROR' : undefined,
+      errorCode: fallbackClassified.code,
+      httpStatus: fallbackClassified.httpStatus,
+      reason: fallbackClassified.reason,
+      rawDetail: fallbackClassified.rawDetail,
       keyAttempts: attempts,
     });
   } catch (err) {
@@ -867,6 +797,7 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
     const attempts: KeyAttempt[] = [];
     let lastStatus = 429;
     let lastErrorMessage = 'Tất cả XingchiAPI Key trong danh sách đều đã hết quota hoặc gặp lỗi.';
+    let lastClassified: ClassifiedAiError | null = null;
 
     for (const candidate of orderedKeys) {
       const remainingMs = deadline - Date.now();
@@ -981,17 +912,19 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
         const sse = extractSseText(rawText);
         if (!upstream.ok || sse.error) {
           const errMsg = sse.error || `XingchiAPI lỗi HTTP ${upstream.status}`;
-          const errKind = classifyXingchiError(upstream.status, errMsg);
-          lastStatus = upstream.ok ? 502 : upstream.status;
-          lastErrorMessage = errMsg;
+          const classified = classifyXingchiErrorDetailed(upstream.ok ? 502 : upstream.status, errMsg);
+          lastClassified = classified;
+          lastStatus = classified.httpStatus;
+          lastErrorMessage = classified.rawDetail;
           attempts.push({
             keyId: candidate.keyId,
             index: candidate.vaultIndex,
             maskedKey: maskApiKey(candidate.key),
             source: candidate.source,
-            status: errKind,
-            message: errMsg.slice(0, 180),
+            status: classified.attemptStatus,
+            message: `${classified.shortLabel}: ${classified.rawDetail}`.slice(0, 220),
           });
+          if (classified.stopRotation) break;
           continue;
         }
 
@@ -1027,19 +960,21 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
         const errMsg =
           (errObj && typeof errObj.message === 'string' && errObj.message) ||
           (typeof parsed.message === 'string' && parsed.message) ||
-          (rawText ? rawText.slice(0, 220) : '') ||
+          (rawText ? rawText.slice(0, 260) : '') ||
           `XingchiAPI lỗi HTTP ${upstream.status}`;
-        const errKind = classifyXingchiError(upstream.status, errMsg);
-        lastStatus = upstream.status;
-        lastErrorMessage = errMsg;
+        const classified = classifyXingchiErrorDetailed(upstream.status, errMsg);
+        lastClassified = classified;
+        lastStatus = classified.httpStatus;
+        lastErrorMessage = classified.rawDetail;
         attempts.push({
           keyId: candidate.keyId,
           index: candidate.vaultIndex,
           maskedKey: maskApiKey(candidate.key),
           source: candidate.source,
-          status: errKind,
-          message: errMsg.slice(0, 180),
+          status: classified.attemptStatus,
+          message: `${classified.shortLabel}: ${classified.rawDetail}`.slice(0, 220),
         });
+        if (classified.stopRotation) break;
         continue;
       }
 
@@ -1066,26 +1001,26 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
     if (!bypassDb) await recordVaultAttemptsSafe('xingchi', attempts);
 
     const vaultAttempts = attempts.filter((a) => a.source === 'vault' || a.source === 'db');
-    const primaryErr =
-      (vaultAttempts.length > 0 ? vaultAttempts[vaultAttempts.length - 1]?.message : undefined) ||
-      lastErrorMessage;
-    const isDedicatedGroupBalance = /insufficient dedicated balance for this group/i.test(primaryErr);
-    const isServiceUnavailable =
-      lastStatus === 503 || /service temporarily unavailable|overloaded|bad gateway/i.test(primaryErr);
-    const errHint = isDedicatedGroupBalance
-      ? `${primaryErr} — Nhóm token hoặc model đang chọn đã hết số dư riêng trên XingchiAPI; hãy thử đổi model (gpt-6.1-sol / gpt-6.3-astra), kiểm tra Group của key trên XingchiAPI hoặc bật Model phụ dự phòng`
-      : isServiceUnavailable
-      ? `${primaryErr} — Máy chủ XingchiAPI đang tạm thời gián đoạn/quá tải với model "${model}". Hãy thử chuyển sang model khác (ví dụ gpt-6.1-sol) hoặc dùng Model phụ Gemini.`
-      : primaryErr;
-    const displayCount = vaultAttempts.length > 0 ? vaultAttempts.length : orderedKeys.length;
+    const displayAttempts = vaultAttempts.length > 0 ? vaultAttempts : attempts;
+    const fallbackClassified =
+      lastClassified || classifyXingchiErrorDetailed(lastStatus, lastErrorMessage);
+    const summary = summarizeAttempts(displayAttempts);
+    const formattedError = formatStandardizedErrorMessage({
+      provider: 'XINGCHI',
+      model,
+      classified: fallbackClassified,
+      attemptsCount: displayAttempts.length || orderedKeys.length,
+      summary,
+    });
 
+    const isUpstreamKeyAuth = fallbackClassified.isKeyAuthError || lastStatus === 401;
     const responseStatus = lastStatus === 401 ? 403 : lastStatus;
     res.status(responseStatus).json({
-      error:
-        displayCount === 1
-          ? errHint
-          : `Tất cả ${displayCount} XingchiAPI Key đều gặp lỗi (${errHint}).`,
-      code: lastStatus === 401 ? 'UPSTREAM_AI_KEY_ERROR' : undefined,
+      error: formattedError,
+      code: isUpstreamKeyAuth ? 'UPSTREAM_AI_KEY_ERROR' : undefined,
+      errorCode: fallbackClassified.code,
+      httpStatus: fallbackClassified.httpStatus,
+      rawDetail: fallbackClassified.rawDetail,
       keyAttempts: attempts,
     });
   } catch (err) {
@@ -1156,11 +1091,12 @@ export async function handleXingchiModelsRequest(req: ApiRequestLike, res: ApiRe
 
       if (!upstream.ok) {
         lastStatus = upstream.status;
-        lastError =
+        lastError = sanitizeErrorDetail(
           data.error?.message ||
-          data.message ||
-          rawText.slice(0, 200) ||
-          `XingchiAPI lỗi HTTP ${upstream.status}`;
+            data.message ||
+            rawText.slice(0, 220) ||
+            `XingchiAPI lỗi HTTP ${upstream.status}`
+        );
         continue;
       }
 
@@ -1169,10 +1105,12 @@ export async function handleXingchiModelsRequest(req: ApiRequestLike, res: ApiRe
       return;
     }
 
+    const classified = classifyXingchiErrorDetailed(lastStatus, lastError);
     const responseStatus = lastStatus === 401 ? 403 : lastStatus;
     res.status(responseStatus).json({
-      error: lastError,
-      code: lastStatus === 401 ? 'UPSTREAM_AI_KEY_ERROR' : undefined,
+      error: `[XINGCHI · MODELS · ${classified.code} · HTTP ${classified.httpStatus}] ${classified.rawDetail}`,
+      code: classified.isKeyAuthError || lastStatus === 401 ? 'UPSTREAM_AI_KEY_ERROR' : undefined,
+      errorCode: classified.code,
     });
   } catch (err) {
     res.status(500).json({
