@@ -27,9 +27,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { AppView, Novel, NovelMediaItem, NovelReadingProgress } from '../types/xianxia';
+import type { AppView, Chapter, Novel, NovelMediaItem, NovelReadingProgress } from '../types/xianxia';
 import type { RawNovelUpdateInfo } from '../services/chapterRawSource';
-import { scanLeftoverHanzi } from '../utils/hanziScanner';
+import { isPureHanzi, scanLeftoverHanzi } from '../utils/hanziScanner';
 import { detectChapterNumberGaps } from '../utils/chapterImporter';
 import {
   classifyImageOrientation,
@@ -46,6 +46,51 @@ import {
 } from '../utils/offlineNovelCache';
 
 const STORAGE_LIBRARY_LAYOUT_KEY = 'vanmaccac_library_layout_v1';
+const INITIAL_VISIBLE_CHAPTERS = 80;
+const CHAPTER_EXPAND_STEP = 160;
+
+interface CachedChapterHanzi {
+  text: string;
+  hanziCount: number;
+  hasHanziOrNote: boolean;
+}
+
+const chapterHanziCache = new WeakMap<Chapter, CachedChapterHanzi>();
+const novelGapCache = new WeakMap<Chapter[], ReturnType<typeof detectChapterNumberGaps>>();
+
+function getCachedChapterHanzi(ch: Chapter): CachedChapterHanzi {
+  const text = ch.translatedText;
+  const cached = chapterHanziCache.get(ch);
+  if (cached && cached.text === text) {
+    return cached;
+  }
+
+  let result: CachedChapterHanzi;
+  if (!text.trim() || !isPureHanzi(text)) {
+    result = { text, hanziCount: 0, hasHanziOrNote: false };
+  } else {
+    const scan = scanLeftoverHanzi(text, false);
+    const hasHanziOrNote = scan.matches.some(
+      (m) => m.kind === 'hanzi' || m.kind === 'parenthetical_note'
+    );
+    result = {
+      text,
+      hanziCount: scan.stats.hanziOccurrences,
+      hasHanziOrNote,
+    };
+  }
+
+  chapterHanziCache.set(ch, result);
+  return result;
+}
+
+function getCachedChapterGaps(chapters: Chapter[]) {
+  const cached = novelGapCache.get(chapters);
+  if (cached) return cached;
+  const computed = detectChapterNumberGaps(chapters);
+  novelGapCache.set(chapters, computed);
+  return computed;
+}
 
 interface LibraryViewProps {
   isAdmin: boolean;
@@ -133,36 +178,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     text: string;
   } | null>(null);
   const [showAuditSummary, setShowAuditSummary] = useState(false);
-
-  const novelAuditRows = useMemo(() => {
-    return novels.map((n) => {
-      const total = n.chapters.length;
-      const translated = n.chapters.filter((c) => c.translatedText.trim().length > 0).length;
-      const untranslated = n.chapters.filter(
-        (c) => c.rawText.trim().length > 0 && !c.translatedText.trim()
-      ).length;
-      const leftoverChapters = n.chapters.filter(
-        (c) =>
-          c.translatedText.trim().length > 0 &&
-          scanLeftoverHanzi(c.translatedText, false).matches.some(
-            (m) => m.kind === 'hanzi' || m.kind === 'parenthetical_note'
-          )
-      ).length;
-      const gapInfo = detectChapterNumberGaps(n.chapters);
-      const progressPct = total > 0 ? Math.round((translated / total) * 100) : 0;
-      const newRawCount = rawUpdateMap[n.id]?.newCount ?? 0;
-      return {
-        novel: n,
-        total,
-        translated,
-        untranslated,
-        leftoverChapters,
-        missingNumbers: gapInfo.missingNumbers,
-        progressPct,
-        newRawCount,
-      };
-    });
-  }, [novels, rawUpdateMap]);
+  const [visibleChapterLimits, setVisibleChapterLimits] = useState<Record<string, number>>({});
 
   useEffect(() => {
     let active = true;
@@ -329,7 +345,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       {
         hanziCount: number;
         untranslatedCount: number;
+        rawUntranslatedCount: number;
         translatedCount: number;
+        leftoverChapters: number;
+        missingNumbers: number[];
         chapterHanziMap: Map<string, number>;
       }
     >();
@@ -346,7 +365,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       }
       let hanziCount = 0;
       let untranslatedCount = 0;
+      let rawUntranslatedCount = 0;
       let translatedCount = 0;
+      let leftoverChapters = 0;
       const chapterHanziMap = new Map<string, number>();
 
       for (const ch of novel.chapters) {
@@ -354,20 +375,27 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         if (!ch.translatedText.trim()) {
           untranslatedCount += 1;
           grandTotalUntranslated += 1;
+          if (ch.rawText.trim()) rawUntranslatedCount += 1;
         } else {
           translatedCount += 1;
           grandTotalTranslated += 1;
-          const cnt = scanLeftoverHanzi(ch.translatedText, false).stats.hanziOccurrences;
-          hanziCount += cnt;
-          grandTotalHanzi += cnt;
-          chapterHanziMap.set(ch.id, cnt);
+          const scan = getCachedChapterHanzi(ch);
+          hanziCount += scan.hanziCount;
+          grandTotalHanzi += scan.hanziCount;
+          if (scan.hasHanziOrNote) leftoverChapters += 1;
+          if (scan.hanziCount > 0) chapterHanziMap.set(ch.id, scan.hanziCount);
         }
       }
+
+      const gapInfo = getCachedChapterGaps(novel.chapters);
 
       map.set(novel.id, {
         hanziCount,
         untranslatedCount,
+        rawUntranslatedCount,
         translatedCount,
+        leftoverChapters,
+        missingNumbers: gapInfo.missingNumbers,
         chapterHanziMap,
       });
     }
@@ -385,6 +413,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       unsyncedNovels,
     };
   }, [novels]);
+
+  const novelAuditRows = useMemo(() => {
+    return novels.map((n) => {
+      const m = novelMetrics.map.get(n.id);
+      const total = n.chapters.length;
+      const translated = m?.translatedCount ?? 0;
+      const progressPct = total > 0 ? Math.round((translated / total) * 100) : 0;
+      return {
+        novel: n,
+        total,
+        translated,
+        untranslated: m?.rawUntranslatedCount ?? 0,
+        leftoverChapters: m?.leftoverChapters ?? 0,
+        missingNumbers: m?.missingNumbers ?? [],
+        progressPct,
+        newRawCount: rawUpdateMap[n.id]?.newCount ?? 0,
+      };
+    });
+  }, [novels, novelMetrics, rawUpdateMap]);
 
   const activeNovelMetrics = activeNovel ? novelMetrics.map.get(activeNovel.id) : undefined;
   const activeNovelPct =
@@ -725,6 +772,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     <img
                       src={item.novel.coverImage}
                       alt={item.novel.title}
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
                     />
@@ -1385,6 +1434,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         <img
                           src={novel.coverImage}
                           alt={novel.title}
+                          loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           onLoad={(e) => {
                             const img = e.currentTarget;
@@ -1602,7 +1653,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   novel.chapters.length > 0
                     ? Math.round((translatedCount / novel.chapters.length) * 100)
                     : 0;
-                const gapInfo = detectChapterNumberGaps(novel.chapters);
+                const gapInfo = { missingNumbers: metrics?.missingNumbers ?? [] };
                 const isConfirmingNovel = confirmNovelId === novel.id;
                 const resplitMsg = resplitNotices[novel.id];
                 const dims = resolveNovelCoverDims(novel);
@@ -1638,6 +1689,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             <img
                               src={novel.coverImage}
                               alt={novel.title}
+                              loading="lazy"
+                              decoding="async"
                               referrerPolicy="no-referrer"
                               onLoad={(e) => {
                                 const img = e.currentTarget;
@@ -1984,7 +2037,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         </div>
                       ) : (
                         <div className="max-h-60 overflow-y-auto divide-y divide-[var(--line)]">
-                          {novel.chapters.map((ch) => {
+                          {novel.chapters
+                            .slice(0, visibleChapterLimits[novel.id] ?? INITIAL_VISIBLE_CHAPTERS)
+                            .map((ch) => {
                             const hasTrans = ch.translatedText.trim().length > 0;
                             const leftover = metrics?.chapterHanziMap.get(ch.id) ?? 0;
                             const rowKey = `${novel.id}:${ch.id}`;
@@ -2074,6 +2129,50 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                               </div>
                             );
                           })}
+                          {novel.chapters.length >
+                            (visibleChapterLimits[novel.id] ?? INITIAL_VISIBLE_CHAPTERS) && (
+                            <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-[var(--card)]/70 text-xs">
+                              <span className="text-[var(--muted)] tabular-nums">
+                                Đang hiện{' '}
+                                {visibleChapterLimits[novel.id] ?? INITIAL_VISIBLE_CHAPTERS}/
+                                {novel.chapters.length} chương
+                              </span>
+                              <div className="flex items-center gap-3">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setVisibleChapterLimits((prev) => ({
+                                      ...prev,
+                                      [novel.id]:
+                                        (prev[novel.id] ?? INITIAL_VISIBLE_CHAPTERS) +
+                                        CHAPTER_EXPAND_STEP,
+                                    }))
+                                  }
+                                  className="font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
+                                >
+                                  Hiện thêm{' '}
+                                  {Math.min(
+                                    CHAPTER_EXPAND_STEP,
+                                    novel.chapters.length -
+                                      (visibleChapterLimits[novel.id] ?? INITIAL_VISIBLE_CHAPTERS)
+                                  )}{' '}
+                                  chương
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setVisibleChapterLimits((prev) => ({
+                                      ...prev,
+                                      [novel.id]: novel.chapters.length,
+                                    }))
+                                  }
+                                  className="text-[var(--muted)] hover:text-[var(--ink)] hover:underline cursor-pointer"
+                                >
+                                  Hiện tất cả
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>

@@ -769,12 +769,14 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
 
     const lastDetail =
       attempts[attempts.length - 1]?.message || lastErrorMessage;
-    res.status(lastStatus).json({
+    const responseStatus = lastStatus === 401 ? 403 : lastStatus;
+    res.status(responseStatus).json({
       error: modelNotFound
         ? `Gemini model "${model}" không khả dụng (${lastDetail}). Hãy đổi sang model Gemini hợp lệ trong Cài đặt AI.`
         : attempts.length > 1
         ? `Tất cả ${attempts.length} Gemini API Key đều gặp lỗi (${lastDetail}).`
         : lastDetail,
+      code: lastStatus === 401 ? 'UPSTREAM_AI_KEY_ERROR' : undefined,
       keyAttempts: attempts,
     });
   } catch (err) {
@@ -1077,11 +1079,13 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
       : primaryErr;
     const displayCount = vaultAttempts.length > 0 ? vaultAttempts.length : orderedKeys.length;
 
-    res.status(lastStatus).json({
+    const responseStatus = lastStatus === 401 ? 403 : lastStatus;
+    res.status(responseStatus).json({
       error:
         displayCount === 1
           ? errHint
           : `Tất cả ${displayCount} XingchiAPI Key đều gặp lỗi (${errHint}).`,
+      code: lastStatus === 401 ? 'UPSTREAM_AI_KEY_ERROR' : undefined,
       keyAttempts: attempts,
     });
   } catch (err) {
@@ -1165,7 +1169,11 @@ export async function handleXingchiModelsRequest(req: ApiRequestLike, res: ApiRe
       return;
     }
 
-    res.status(lastStatus).json({ error: lastError });
+    const responseStatus = lastStatus === 401 ? 403 : lastStatus;
+    res.status(responseStatus).json({
+      error: lastError,
+      code: lastStatus === 401 ? 'UPSTREAM_AI_KEY_ERROR' : undefined,
+    });
   } catch (err) {
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Lỗi kết nối danh mục model XingchiAPI.',

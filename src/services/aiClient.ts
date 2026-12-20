@@ -89,6 +89,13 @@ export function setAdminUnauthorizedHandler(handler: (() => void) | null): void 
   adminUnauthorizedHandler = handler;
 }
 
+function handleIfAdminAuthFailure(status: number, data?: { code?: unknown }): void {
+  if (status !== 401) return;
+  if (data?.code === 'ADMIN_AUTH_REQUIRED' || data?.code === 'ADMIN_NOT_CONFIGURED') {
+    adminUnauthorizedHandler?.();
+  }
+}
+
 export function buildAdminJsonHeaders(): Record<string, string> {
   const token = getAdminAuthToken();
   return {
@@ -221,14 +228,12 @@ export async function fetchDbKeyVault(): Promise<DbKeyVaultState> {
     method: 'GET',
     headers: buildAdminJsonHeaders(),
   });
-  const data = await safeReadJson<DbKeyVaultState & { error?: string }>(
+  const data = await safeReadJson<DbKeyVaultState & { error?: string; code?: string }>(
     res,
     'Không thể tải Kho Key Database'
   );
   if (!res.ok) {
-    if (res.status === 401) {
-      adminUnauthorizedHandler?.();
-    }
+    handleIfAdminAuthFailure(res.status, data);
     throw new Error(data.error || `Không thể tải Kho Key Database (HTTP ${res.status}).`);
   }
   return data;
@@ -255,11 +260,10 @@ export async function importKeysToDbVault(
     skippedCount?: number;
     keys?: GeminiKeyItem[];
     error?: string;
+    code?: string;
   }>(res, 'Không thể lưu API Key lên Database');
   if (!res.ok) {
-    if (res.status === 401) {
-      adminUnauthorizedHandler?.();
-    }
+    handleIfAdminAuthFailure(res.status, data);
     throw new Error(data.error || `Không thể lưu API Key lên Database (HTTP ${res.status}).`);
   }
   return {
@@ -284,14 +288,12 @@ export async function updateDbKeyStatus(
       status,
     }),
   });
-  const data = await safeReadJson<{ keys?: GeminiKeyItem[]; error?: string }>(
+  const data = await safeReadJson<{ keys?: GeminiKeyItem[]; error?: string; code?: string }>(
     res,
     'Không thể cập nhật trạng thái Key'
   );
   if (!res.ok) {
-    if (res.status === 401) {
-      adminUnauthorizedHandler?.();
-    }
+    handleIfAdminAuthFailure(res.status, data);
     throw new Error(data.error || `Không thể cập nhật trạng thái Key (HTTP ${res.status}).`);
   }
   return data.keys || [];
@@ -306,14 +308,12 @@ export async function resetAllDbKeys(provider: 'gemini' | 'xingchi'): Promise<Ge
       provider,
     }),
   });
-  const data = await safeReadJson<{ keys?: GeminiKeyItem[]; error?: string }>(
+  const data = await safeReadJson<{ keys?: GeminiKeyItem[]; error?: string; code?: string }>(
     res,
     'Không thể khôi phục kho Key'
   );
   if (!res.ok) {
-    if (res.status === 401) {
-      adminUnauthorizedHandler?.();
-    }
+    handleIfAdminAuthFailure(res.status, data);
     throw new Error(data.error || `Không thể khôi phục kho Key (HTTP ${res.status}).`);
   }
   return data.keys || [];
@@ -333,14 +333,12 @@ export async function deleteDbKeys(
       id,
     }),
   });
-  const data = await safeReadJson<{ keys?: GeminiKeyItem[]; error?: string }>(
+  const data = await safeReadJson<{ keys?: GeminiKeyItem[]; error?: string; code?: string }>(
     res,
     'Không thể xóa Key trong Database'
   );
   if (!res.ok) {
-    if (res.status === 401) {
-      adminUnauthorizedHandler?.();
-    }
+    handleIfAdminAuthFailure(res.status, data);
     throw new Error(data.error || `Không thể xóa Key trong Database (HTTP ${res.status}).`);
   }
   return data.keys || [];
@@ -359,11 +357,10 @@ export async function exportDbKeysToLocalCache(): Promise<LocalKeyCacheState> {
     xingchiKeys?: LocalCachedApiKey[];
     syncedAt?: number;
     error?: string;
+    code?: string;
   }>(res, 'Không thể kéo toàn bộ API Key về localStorage');
   if (!res.ok) {
-    if (res.status === 401) {
-      adminUnauthorizedHandler?.();
-    }
+    handleIfAdminAuthFailure(res.status, data);
     throw new Error(data.error || `Không thể kéo API Key từ Database (HTTP ${res.status}).`);
   }
   const cache: LocalKeyCacheState = {
@@ -425,12 +422,11 @@ export async function testAllApiKeys(options?: {
     source?: 'local_cache' | 'db';
     results?: ApiKeyTestResult[];
     error?: string;
+    code?: string;
   }>(res, 'Không thể kiểm tra sống/chết API Key');
 
   if (!res.ok) {
-    if (res.status === 401) {
-      adminUnauthorizedHandler?.();
-    }
+    handleIfAdminAuthFailure(res.status, data);
     throw new Error(data.error || `Không thể kiểm tra API Key (HTTP ${res.status}).`);
   }
 
@@ -465,7 +461,10 @@ export async function saveDbAiSettings(config: AIConfig): Promise<void> {
     }),
   });
   if (!res.ok && res.status === 401) {
-    adminUnauthorizedHandler?.();
+    const errData = await res
+      .json()
+      .catch(() => ({} as { code?: unknown }));
+    handleIfAdminAuthFailure(res.status, errData as { code?: unknown });
   }
 }
 
@@ -962,6 +961,7 @@ async function callGeminiWithModel(
   const data = await safeReadJson<{
     text?: string;
     error?: string;
+    code?: string;
     model?: string;
     usedKeyIndex?: number;
     keyAttempts?: KeyAttemptLog[];
@@ -973,9 +973,7 @@ async function callGeminiWithModel(
   }
 
   if (!res.ok) {
-    if (res.status === 401) {
-      adminUnauthorizedHandler?.();
-    }
+    handleIfAdminAuthFailure(res.status, data);
     const err = new Error(data.error || `Gemini lỗi HTTP ${res.status}`) as Error & {
       keyAttempts?: KeyAttemptLog[];
     };
@@ -1040,6 +1038,7 @@ async function callXingchiWithModel(
   const data = await safeReadJson<{
     text?: string;
     error?: string;
+    code?: string;
     model?: string;
     usedKeyIndex?: number;
     keyAttempts?: KeyAttemptLog[];
@@ -1051,9 +1050,7 @@ async function callXingchiWithModel(
   }
 
   if (!res.ok) {
-    if (res.status === 401) {
-      adminUnauthorizedHandler?.();
-    }
+    handleIfAdminAuthFailure(res.status, data);
     const err = new Error(data.error || `XingchiAPI lỗi HTTP ${res.status}`) as Error & {
       keyAttempts?: KeyAttemptLog[];
     };
@@ -1190,14 +1187,12 @@ export async function discoverXingchiModels(config: XingchiConfig): Promise<stri
       skipDbVault: useLocalFastPath,
     }),
   });
-  const data = await safeReadJson<{ models?: string[]; error?: string }>(
+  const data = await safeReadJson<{ models?: string[]; error?: string; code?: string }>(
     res,
     'Không thể tải danh mục model từ XingchiAPI'
   );
   if (!res.ok) {
-    if (res.status === 401) {
-      adminUnauthorizedHandler?.();
-    }
+    handleIfAdminAuthFailure(res.status, data);
     throw new Error(data.error || 'Không thể tải danh mục model từ XingchiAPI.');
   }
   return data.models || [];
