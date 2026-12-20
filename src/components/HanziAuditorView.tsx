@@ -73,7 +73,7 @@ interface HanziAuditorViewProps {
   isActive?: boolean;
 }
 
-export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
+const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
   novels,
   activeNovelId,
   activeChapterId,
@@ -2273,3 +2273,8 @@ export const HanziAuditorView: React.FC<HanziAuditorViewProps> = ({
     </div>
   );
 };
+
+export const HanziAuditorView = React.memo(
+  HanziAuditorViewInner,
+  (prev, next) => !prev.isActive && !next.isActive
+);

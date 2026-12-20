@@ -37,6 +37,7 @@ interface GlossaryViewProps {
   novels: Novel[];
   activeNovelId?: string;
   aiConfig: AIConfig;
+  isActive?: boolean;
   onKeyAttempts: (attempts: KeyAttemptLog[]) => void;
   onAddEntry: (
     hanzi: string,
@@ -139,11 +140,14 @@ function parseAISuggestionJson(rawText: string): AISuggestedTerm[] {
   return results;
 }
 
-export const GlossaryView: React.FC<GlossaryViewProps> = ({
+const INITIAL_VISIBLE_GLOSSARY = 60;
+
+const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
   glossary,
   novels,
   activeNovelId,
   aiConfig,
+  isActive = true,
   onKeyAttempts,
   onAddEntry,
   onUpdateEntry,
@@ -158,6 +162,9 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
   const [category, setCategory] = useState<GlossaryEntry['category']>('Cảnh Giới');
   const [entryNovelId, setEntryNovelId] = useState<string>('');
   const [entryMode, setEntryMode] = useState<GlossaryMatchMode>('exact');
+  const [showHanVietChart, setShowHanVietChart] = useState(false);
+  const [showFreqSection, setShowFreqSection] = useState(false);
+  const [visibleGlossaryLimit, setVisibleGlossaryLimit] = useState(INITIAL_VISIBLE_GLOSSARY);
   const [scopeFilter, setScopeFilter] = useState<string>('all');
   const [categoryFilter, setCategoryFilter] = useState<'all' | GlossaryEntry['category']>('all');
   const [search, setSearch] = useState('');
@@ -331,7 +338,11 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
     setLastRenameUndo(null);
   };
 
+  const lastDuplicateGroupsRef = useRef<
+    Array<{ key: string; hanzi: string; novelId?: string; items: GlossaryEntry[] }>
+  >([]);
   const duplicateGroups = useMemo(() => {
+    if (!isActive) return lastDuplicateGroupsRef.current;
     const grouped = new Map<string, GlossaryEntry[]>();
     for (const g of glossary) {
       const h = g.hanzi.trim();
@@ -341,7 +352,7 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
       arr.push(g);
       grouped.set(key, arr);
     }
-    return Array.from(grouped.entries())
+    const next = Array.from(grouped.entries())
       .filter(([, items]) => items.length > 1)
       .map(([key, items]) => ({
         key,
@@ -350,7 +361,9 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
         items,
       }))
       .sort((a, b) => b.items.length - a.items.length || a.hanzi.localeCompare(b.hanzi));
-  }, [glossary]);
+    lastDuplicateGroupsRef.current = next;
+    return next;
+  }, [glossary, isActive]);
 
   const handleMergeGroupList = (groups: typeof duplicateGroups) => {
     if (!onMergeDuplicates || groups.length === 0) return;
@@ -388,13 +401,17 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
     return g.hanzi.toLowerCase().includes(q) || g.vietnamese.toLowerCase().includes(q);
   });
 
+  const emptyHanVietRef = useRef<ReturnType<typeof analyzeGlossaryHanViet> | null>(null);
   const hanVietAnalysis = useMemo(() => {
+    if (!showHanVietChart || !isActive) return emptyHanVietRef.current;
     const targetNovelScope =
       scopeFilter !== 'all' && scopeFilter !== 'global' ? scopeFilter : undefined;
-    return analyzeGlossaryHanViet(scopedGlossary, novels, {
+    const res = analyzeGlossaryHanViet(scopedGlossary, novels, {
       novelId: targetNovelScope,
     });
-  }, [scopedGlossary, novels, scopeFilter]);
+    emptyHanVietRef.current = res;
+    return res;
+  }, [showHanVietChart, isActive, scopedGlossary, novels, scopeFilter]);
 
   const glossaryScopeLabel =
     scopeFilter === 'all'
@@ -408,14 +425,19 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
       ? freqNovelId
       : novels[0]?.id || '__all__';
 
+  const emptyFreqRef = useRef<ReturnType<typeof analyzeNovelTermFrequencies> | null>(null);
   const frequencyReport = useMemo(() => {
-    return analyzeNovelTermFrequencies(novels, glossary, {
+    if (!showFreqSection || !isActive) return emptyFreqRef.current;
+    const res = analyzeNovelTermFrequencies(novels, glossary, {
       novelId: effectiveFreqNovelId,
       sourceMode: freqSourceMode,
     });
-  }, [novels, glossary, effectiveFreqNovelId, freqSourceMode]);
+    emptyFreqRef.current = res;
+    return res;
+  }, [showFreqSection, isActive, novels, glossary, effectiveFreqNovelId, freqSourceMode]);
 
   const filteredFreqItems = useMemo(() => {
+    if (!frequencyReport) return [];
     const q = freqSearch.trim().toLowerCase();
     const list = frequencyReport.items.filter((item) => {
       if (freqGroup !== 'all' && item.group !== freqGroup) return false;
@@ -444,7 +466,7 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
       return b.count - a.count || b.chapterCount - a.chapterCount;
     });
     return sorted;
-  }, [frequencyReport.items, freqGroup, freqOnlyMissing, freqSearch, freqSort]);
+  }, [frequencyReport, freqGroup, freqOnlyMissing, freqSearch, freqSort]);
 
   const maxFreqCount = useMemo(
     () => filteredFreqItems.reduce((m, item) => Math.max(m, item.count), 1),
@@ -584,18 +606,34 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
             <span aria-hidden="true">·</span>
             <button
               type="button"
-              onClick={() => hanVietChartRef.current?.scrollIntoView({ behavior: 'smooth' })}
+              onClick={() => {
+                setShowHanVietChart(true);
+                window.setTimeout(
+                  () => hanVietChartRef.current?.scrollIntoView({ behavior: 'smooth' }),
+                  40
+                );
+              }}
               className="text-[var(--bad)] font-semibold hover:underline cursor-pointer tabular-nums"
             >
-              Biểu đồ Hán-Việt ({hanVietAnalysis.uniqueSyllables} âm tiết) ↓
+              {hanVietAnalysis
+                ? `Biểu đồ Hán-Việt (${hanVietAnalysis.uniqueSyllables} âm tiết) ↓`
+                : 'Biểu đồ Hán-Việt ↓'}
             </button>
             <span aria-hidden="true">·</span>
             <button
               type="button"
-              onClick={() => freqSectionRef.current?.scrollIntoView({ behavior: 'smooth' })}
+              onClick={() => {
+                setShowFreqSection(true);
+                window.setTimeout(
+                  () => freqSectionRef.current?.scrollIntoView({ behavior: 'smooth' }),
+                  40
+                );
+              }}
               className="text-[var(--accent-text)] font-semibold hover:underline cursor-pointer tabular-nums"
             >
-              Thống kê tần suất ({frequencyReport.summary.totalUniqueTerms} mục) ↓
+              {frequencyReport
+                ? `Thống kê tần suất (${frequencyReport.summary.totalUniqueTerms} mục) ↓`
+                : 'Thống kê tần suất ↓'}
             </button>
           </div>
           <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[var(--ink)]">
@@ -1038,7 +1076,7 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <span className="text-xs text-[#6B655E] dark:text-[#9D978E] tabular-nums">
-            Hiển thị {filtered.length}/{glossary.length} thuật ngữ · Từ điển riêng sẽ tự động ưu tiên ghi đè từ điển chung khi dịch truyện tương ứng
+            Hiển thị {Math.min(visibleGlossaryLimit, filtered.length)}/{filtered.length} thuật ngữ (tổng {glossary.length}) · Từ điển riêng sẽ tự động ưu tiên ghi đè từ điển chung khi dịch truyện tương ứng
           </span>
           <div className="flex flex-wrap items-center gap-2">
             <select
@@ -1092,7 +1130,7 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
           </div>
         </div>
 
-        <div className="rounded-xl border border-[#E5DFD3] dark:border-[#242826] overflow-hidden max-h-[420px] overflow-y-auto">
+        <div className="rounded-xl border border-[#E5DFD3] dark:border-[#242826] overflow-hidden max-h-[420px] overflow-y-auto overscroll-contain [contain:layout_paint_style]">
           <table className="w-full text-left border-collapse">
             <thead className="sticky top-0 z-10">
               <tr className="border-b border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE] dark:bg-[#161A18] text-xs font-medium text-[#6B655E] dark:text-[#9D978E]">
@@ -1105,8 +1143,8 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5DFD3] dark:divide-[#242826] text-sm">
-              {filtered.map((entry) => (
-                <tr key={entry.id} className="hover:bg-[#F7F4EE]/50 dark:hover:bg-[#151917]">
+              {filtered.slice(0, visibleGlossaryLimit).map((entry) => (
+                <tr key={entry.id} className="hover:bg-[#F7F4EE]/50 dark:hover:bg-[#151917] [content-visibility:auto] [contain-intrinsic-size:auto_44px]">
                   <td className="py-2 px-4 font-medium text-[#9A3412] dark:text-[#E07A5F]">
                     <input
                       type="text"
@@ -1222,26 +1260,57 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
               ))}
             </tbody>
           </table>
+          {filtered.length > visibleGlossaryLimit && (
+            <div className="px-4 py-3 text-center border-t border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/60 dark:bg-[#141715]/60">
+              <button
+                type="button"
+                onClick={() => setVisibleGlossaryLimit((prev) => prev + 100)}
+                className="px-4 py-1.5 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#161A18] text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#F1EDE4] dark:hover:bg-[#1E2320] cursor-pointer"
+              >
+                Hiển thị thêm ({filtered.length - visibleGlossaryLimit} thuật ngữ còn lại)
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Sino-Vietnamese Dictionary Vocabulary & Syllable Frequency Charts */}
+      {/* Sino-Vietnamese Dictionary Vocabulary & Syllable Frequency Charts (lazy on demand) */}
       <div ref={hanVietChartRef} className="pt-2">
-        <GlossaryHanVietChart
-          analysis={hanVietAnalysis}
-          activeSearch={search}
-          activeCategory={categoryFilter}
-          scopeLabel={glossaryScopeLabel}
-          onSelectSearchTerm={(term) => setSearch(term)}
-          onSelectCategory={(cat) => setCategoryFilter(cat)}
-          onFocusAddForm={() => {
-            addFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            window.setTimeout(() => hanziInputRef.current?.focus(), 200);
-          }}
-        />
+        {showHanVietChart && hanVietAnalysis ? (
+          <GlossaryHanVietChart
+            analysis={hanVietAnalysis}
+            activeSearch={search}
+            activeCategory={categoryFilter}
+            scopeLabel={glossaryScopeLabel}
+            onSelectSearchTerm={(term) => setSearch(term)}
+            onSelectCategory={(cat) => setCategoryFilter(cat)}
+            onFocusAddForm={() => {
+              addFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              window.setTimeout(() => hanziInputRef.current?.focus(), 200);
+            }}
+          />
+        ) : (
+          <div className="rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/50 dark:bg-[#141715]/60 px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <h3 className="text-sm font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                Biểu đồ Từ Vựng &amp; Âm Tiết Hán-Việt
+              </h3>
+              <p className="text-xs text-[#6B655E] dark:text-[#9D978E]">
+                Chạy phân tích theo yêu cầu để giữ tốc độ mở tab Từ điển tức thì.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowHanVietChart(true)}
+              className="px-4 py-2 text-xs font-semibold rounded-full bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] cursor-pointer whitespace-nowrap"
+            >
+              Mở biểu đồ Hán-Việt
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Novel Entity & Term Frequency Table */}
+      {/* Novel Entity & Term Frequency Table (lazy on demand) */}
       <section
         ref={freqSectionRef}
         className="pt-6 border-t border-[#E3DDD1] dark:border-[#232725] space-y-5"
@@ -1260,7 +1329,20 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          {!showFreqSection && (
+            <button
+              type="button"
+              onClick={() => setShowFreqSection(true)}
+              className="px-4 py-2 text-xs font-semibold rounded-full bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] cursor-pointer whitespace-nowrap"
+            >
+              Quét &amp; Thống kê tần suất
+            </button>
+          )}
+        </div>
+
+        {showFreqSection && frequencyReport && (
+          <>
+          <div className="flex flex-wrap items-center justify-end gap-2.5">
             <select
               aria-label="Chọn phạm vi truyện thống kê"
               value={effectiveFreqNovelId}
@@ -1298,7 +1380,6 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
               ))}
             </div>
           </div>
-        </div>
 
         {/* Unboxed Editorial Stats Strip */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -1611,7 +1692,14 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
             </table>
           )}
         </div>
+          </>
+        )}
       </section>
     </div>
   );
 };
+
+export const GlossaryView = React.memo(
+  GlossaryViewInner,
+  (prev, next) => !prev.isActive && !next.isActive
+);

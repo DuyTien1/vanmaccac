@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BookMarked,
@@ -145,7 +145,7 @@ interface LibraryViewProps {
 type CategoryFilter = 'all' | 'has_hanzi' | 'untranslated' | string;
 type LibraryLayoutMode = 'list' | 'feed';
 
-export const LibraryView: React.FC<LibraryViewProps> = ({
+const LibraryViewInner: React.FC<LibraryViewProps> = ({
   isActive = true,
   progressRevision = 0,
   isAdmin,
@@ -387,7 +387,31 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const activeChapter =
     activeNovel?.chapters.find((c) => c.id === activeChapterId) || activeNovel?.chapters[0];
 
+  const lastNovelMetricsRef = useRef<{
+    map: Map<
+      string,
+      {
+        hanziCount: number;
+        untranslatedCount: number;
+        rawUntranslatedCount: number;
+        translatedCount: number;
+        leftoverChapters: number;
+        missingNumbers: number[];
+        chapterHanziMap: Map<string, number>;
+      }
+    >;
+    grandTotalHanzi: number;
+    grandTotalChapters: number;
+    grandTotalUntranslated: number;
+    grandTotalTranslated: number;
+    overallProgress: number;
+    unsyncedNovels: number;
+  } | null>(null);
+
   const novelMetrics = useMemo(() => {
+    if (!isActive && lastNovelMetricsRef.current) {
+      return lastNovelMetricsRef.current;
+    }
     const map = new Map<
       string,
       {
@@ -451,7 +475,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const overallProgress =
       grandTotalChapters > 0 ? Math.round((grandTotalTranslated / grandTotalChapters) * 100) : 0;
 
-    return {
+    const result = {
       map,
       grandTotalHanzi,
       grandTotalChapters,
@@ -460,7 +484,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       overallProgress,
       unsyncedNovels,
     };
-  }, [novels]);
+    lastNovelMetricsRef.current = result;
+    return result;
+  }, [novels, isActive]);
 
   const novelAuditRows = useMemo(() => {
     return novels.map((n) => {
@@ -2614,3 +2640,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     </div>
   );
 };
+
+export const LibraryView = React.memo(
+  LibraryViewInner,
+  (prev, next) => !prev.isActive && !next.isActive
+);

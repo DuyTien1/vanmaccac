@@ -55,6 +55,7 @@ interface AISettingsViewProps {
   dbVaultError?: string | null;
   dbVaultLoading?: boolean;
   onRefreshDbVault?: () => Promise<void>;
+  isActive?: boolean;
 }
 
 const GEMINI_MODELS = [
@@ -64,7 +65,7 @@ const GEMINI_MODELS = [
   { id: 'gemini-4-carbon', label: 'gemini-4-carbon (Phân tích chuyên sâu)' },
 ];
 
-export const AISettingsView: React.FC<AISettingsViewProps> = ({
+const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
   aiConfig,
   onChangeConfig,
   onKeyAttempts,
@@ -2356,3 +2357,11 @@ export const AISettingsView: React.FC<AISettingsViewProps> = ({
     </div>
   );
 };
+
+export const AISettingsView = React.memo(
+  AISettingsViewInner,
+  (prev, next) =>
+    !prev.isActive &&
+    !next.isActive &&
+    prev.dbVaultLoading === next.dbVaultLoading
+);

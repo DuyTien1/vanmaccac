@@ -874,6 +874,20 @@ export default function App() {
       setIsAdminLoginOpen(true);
       return;
     }
+    if (
+      isAdmin &&
+      (targetView === 'batch' ||
+        targetView === 'auditor' ||
+        targetView === 'glossary' ||
+        targetView === 'settings')
+    ) {
+      setVisitedAdminTabs((prev) => {
+        if (prev.has(targetView)) return prev;
+        const next = new Set(prev);
+        next.add(targetView);
+        return next;
+      });
+    }
     setView(targetView);
   };
 
@@ -918,6 +932,14 @@ export default function App() {
       if (targetView === 'auditor' && !isAdmin) {
         setIsAdminLoginOpen(true);
         return;
+      }
+      if (targetView === 'auditor' && isAdmin) {
+        setVisitedAdminTabs((prev) => {
+          if (prev.has('auditor')) return prev;
+          const next = new Set(prev);
+          next.add('auditor');
+          return next;
+        });
       }
       setView(targetView);
     }
@@ -2106,7 +2128,7 @@ export default function App() {
         </header>
 
         <main className="flex-1">
-        <div className={view === 'library' ? undefined : 'hidden'}>
+        <div className={view === 'library' ? '[contain:layout_style]' : 'hidden'}>
           <LibraryView
             isActive={view === 'library'}
             progressRevision={progressSyncRevision}
@@ -2225,9 +2247,10 @@ export default function App() {
         )}
 
         {isAdmin && (view === 'batch' || visitedAdminTabs.has('batch')) && (
-          <div className={view === 'batch' ? undefined : 'hidden'}>
+          <div className={view === 'batch' ? '[contain:layout_style]' : 'hidden'}>
             <BatchTranslateView
               key={`batch-${workspaceRevision}`}
+              isActive={view === 'batch'}
               novels={novels}
               activeNovelId={activeNovelId}
               aiConfig={aiConfig}
@@ -2251,7 +2274,7 @@ export default function App() {
         )}
 
         {isAdmin && (view === 'auditor' || visitedAdminTabs.has('auditor')) && (
-          <div className={view === 'auditor' ? undefined : 'hidden'}>
+          <div className={view === 'auditor' ? '[contain:layout_style]' : 'hidden'}>
             <HanziAuditorView
               novels={novels}
               activeNovelId={activeNovelId}
@@ -2270,8 +2293,9 @@ export default function App() {
         )}
 
         {isAdmin && (view === 'glossary' || visitedAdminTabs.has('glossary')) && (
-          <div className={view === 'glossary' ? undefined : 'hidden'}>
+          <div className={view === 'glossary' ? '[contain:layout_style]' : 'hidden'}>
             <GlossaryView
+            isActive={view === 'glossary'}
             glossary={glossary}
             novels={novels}
             activeNovelId={activeNovelId}
@@ -2427,8 +2451,9 @@ export default function App() {
         )}
 
         {isAdmin && (view === 'settings' || visitedAdminTabs.has('settings')) && (
-          <div className={view === 'settings' ? undefined : 'hidden'}>
+          <div className={view === 'settings' ? '[contain:layout_style]' : 'hidden'}>
             <AISettingsView
+              isActive={view === 'settings'}
               aiConfig={aiConfig}
               onChangeConfig={setAiConfig}
               onKeyAttempts={handleKeyAttempts}

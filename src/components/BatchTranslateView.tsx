@@ -52,6 +52,7 @@ import {
 } from '../services/aiClient';
 import {
   countQuickHanziOccurrences,
+  hasAnyHanziChar,
   normalizeCjkPunctuation,
   replaceParagraphAtLine,
   scanLeftoverHanzi,
@@ -112,11 +113,27 @@ interface BatchTranslateViewProps {
     nonce: number;
   } | null;
   onConsumePendingBatchQueue?: () => void;
+  isActive?: boolean;
 }
 
 type StudioTab = 'reference' | 'characters' | 'pipeline';
 
-export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
+const NON_WHITESPACE_RE = /\S/;
+const INITIAL_VISIBLE_QUEUE = 40;
+const otherNovelTransCache = new WeakMap<Chapter, boolean>();
+
+function hasNonEmptyTextCached(ch: Chapter, field: 'translatedText' | 'rawText'): boolean {
+  if (field === 'translatedText') {
+    const cached = otherNovelTransCache.get(ch);
+    if (cached !== undefined) return cached;
+    const val = NON_WHITESPACE_RE.test(ch.translatedText);
+    otherNovelTransCache.set(ch, val);
+    return val;
+  }
+  return NON_WHITESPACE_RE.test(ch.rawText);
+}
+
+const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
   novels,
   activeNovelId,
   aiConfig,
@@ -133,6 +150,7 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
   onKeyAttempts,
   pendingBatchQueue,
   onConsumePendingBatchQueue,
+  isActive = true,
 }) => {
   const [selectedNovelId, setSelectedNovelId] = useState<string>(
     activeNovelId || novels[0]?.id || ''
@@ -148,6 +166,25 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
     return getNovelProfile(profiles, novel.id);
   }, [profiles, novel]);
 
+  const profileSaveTimerRef = useRef<number | null>(null);
+  const scheduleSaveProfiles = (next: Record<string, NovelTranslationProfile>) => {
+    if (profileSaveTimerRef.current !== null) {
+      window.clearTimeout(profileSaveTimerRef.current);
+    }
+    profileSaveTimerRef.current = window.setTimeout(() => {
+      profileSaveTimerRef.current = null;
+      saveAllNovelProfiles(next);
+    }, 280);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (profileSaveTimerRef.current !== null) {
+        window.clearTimeout(profileSaveTimerRef.current);
+      }
+    };
+  }, []);
+
   const updateCurrentProfile = (patch: Partial<NovelTranslationProfile>) => {
     if (!novel) return;
     setProfiles((prev) => {
@@ -160,7 +197,7 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
           novelId: novel.id,
         },
       };
-      saveAllNovelProfiles(next);
+      scheduleSaveProfiles(next);
       return next;
     });
   };
@@ -182,7 +219,7 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
     const initial = new Set<string>();
     if (novel) {
       for (const c of novel.chapters) {
-        if (c.rawText.trim() && !c.translatedText.trim()) {
+        if (NON_WHITESPACE_RE.test(c.rawText) && !hasNonEmptyTextCached(c, 'translatedText')) {
           initial.add(c.id);
         }
       }
@@ -519,58 +556,94 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
   const batchMetricCacheRef = useRef(
     new WeakMap<Chapter, { leftoverCount: number; hasTrans: boolean }>()
   );
+  const lastChapterMetricsRef = useRef(new Map<string, { leftoverCount: number; hasTrans: boolean }>());
 
   const chapterMetrics = useMemo(() => {
     if (!novel) return new Map<string, { leftoverCount: number; hasTrans: boolean }>();
+    if (!isActive) return lastChapterMetricsRef.current;
     const map = new Map<string, { leftoverCount: number; hasTrans: boolean }>();
     const cache = batchMetricCacheRef.current;
     for (const ch of novel.chapters) {
       let cached = cache.get(ch);
       if (!cached) {
-        const hasTrans = ch.translatedText.trim().length > 0;
-        const leftoverCount = hasTrans ? countQuickHanziOccurrences(ch.translatedText) : 0;
+        const hasTrans = hasNonEmptyTextCached(ch, 'translatedText');
+        const leftoverCount =
+          hasTrans && hasAnyHanziChar(ch.translatedText)
+            ? countQuickHanziOccurrences(ch.translatedText)
+            : 0;
         cached = { leftoverCount, hasTrans };
         cache.set(ch, cached);
       }
       map.set(ch.id, cached);
     }
+    lastChapterMetricsRef.current = map;
     return map;
-  }, [novel]);
+  }, [novel, isActive]);
 
   const otherNovels = useMemo(() => {
     if (!novel) return [];
     return novels.filter((n) => n.id !== novel.id);
   }, [novels, novel]);
 
+  const lastOtherNovelStatsRef = useRef(new Map<string, number>());
+  const otherNovelTransCounts = useMemo(() => {
+    if (!isActive) return lastOtherNovelStatsRef.current;
+    const map = new Map<string, number>();
+    for (const n of otherNovels) {
+      let count = 0;
+      for (const c of n.chapters) {
+        if (hasNonEmptyTextCached(c, 'translatedText')) count += 1;
+      }
+      map.set(n.id, count);
+    }
+    lastOtherNovelStatsRef.current = map;
+    return map;
+  }, [otherNovels, isActive]);
+
   const selectedRefNovel = useMemo(() => {
     return otherNovels.find((n) => n.id === currentProfile.referenceNovelId) || null;
   }, [otherNovels, currentProfile.referenceNovelId]);
 
   const refTranslatedChapters = useMemo(() => {
-    if (!selectedRefNovel) return [];
-    return selectedRefNovel.chapters.filter((c) => c.translatedText.trim().length > 0);
-  }, [selectedRefNovel]);
+    if (!selectedRefNovel || !isActive) return [];
+    return selectedRefNovel.chapters.filter((c) => hasNonEmptyTextCached(c, 'translatedText'));
+  }, [selectedRefNovel, isActive]);
 
+  const lastRefSampleRef = useRef<ReturnType<typeof resolveReferenceStyleSample>>(null);
   const resolvedReferenceSample = useMemo(() => {
-    return resolveReferenceStyleSample(novels, currentProfile);
-  }, [novels, currentProfile]);
+    if (!isActive) return lastRefSampleRef.current;
+    if (!currentProfile.referenceNovelId) {
+      lastRefSampleRef.current = null;
+      return null;
+    }
+    const next = resolveReferenceStyleSample(novels, currentProfile);
+    lastRefSampleRef.current = next;
+    return next;
+  }, [novels, currentProfile, isActive]);
 
+  const lastSortedRef = useRef<Chapter[]>([]);
   const sortedChapters = useMemo(() => {
     if (!novel) return [];
-    return sortChaptersForQueue(novel.chapters, sortMode, chapterMetrics);
-  }, [novel, sortMode, chapterMetrics]);
+    if (!isActive) return lastSortedRef.current;
+    const next = sortChaptersForQueue(novel.chapters, sortMode, chapterMetrics);
+    lastSortedRef.current = next;
+    return next;
+  }, [novel, sortMode, chapterMetrics, isActive]);
 
+  const lastDisplayedRef = useRef<Chapter[]>([]);
   const displayedChapters = useMemo(() => {
-    return filterChaptersForQueue(
+    if (!isActive) return lastDisplayedRef.current;
+    const next = filterChaptersForQueue(
       sortedChapters,
       filterStatus,
       queueSearch,
       selectedChapterIds,
       chapterMetrics
     );
-  }, [sortedChapters, filterStatus, queueSearch, selectedChapterIds, chapterMetrics]);
+    lastDisplayedRef.current = next;
+    return next;
+  }, [sortedChapters, filterStatus, queueSearch, selectedChapterIds, chapterMetrics, isActive]);
 
-  const INITIAL_VISIBLE_QUEUE = 80;
   const [visibleQueueLimit, setVisibleQueueLimit] = useState(INITIAL_VISIBLE_QUEUE);
   useEffect(() => {
     setVisibleQueueLimit(INITIAL_VISIBLE_QUEUE);
@@ -582,12 +655,12 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
   const remainingQueueCount = Math.max(0, displayedChapters.length - renderedChapters.length);
 
   const rangePreview = useMemo(() => {
-    if (!novel || !rangeInput.trim()) return null;
+    if (!isActive || !novel || !rangeInput.trim()) return null;
     return matchChaptersByRange(novel.chapters, rangeInput, {
       onlyWithRaw: true,
       onlyUntranslated: rangeOnlyUntranslated,
     });
-  }, [novel, rangeInput, rangeOnlyUntranslated]);
+  }, [isActive, novel, rangeInput, rangeOnlyUntranslated]);
 
   const scopedGlossary = useMemo(
     () => getEffectiveGlossaryForNovel(glossary, novel?.id),
@@ -595,6 +668,9 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
   );
 
   const livePromptPreview = useMemo(() => {
+    if (!isActive || !showPromptPreview) {
+      return { systemInstruction: '', prompt: '' };
+    }
     return buildXianxiaTranslationPrompt('林尘立于断崖之前...', scopedGlossary, currentProfile.style, {
       customRules: currentProfile.customRules,
       characterVoices: currentProfile.characterVoices,
@@ -607,7 +683,7 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
       referenceTranslatedSample: resolvedReferenceSample?.translatedSample,
       referenceRawSample: resolvedReferenceSample?.rawSample,
     });
-  }, [scopedGlossary, currentProfile, resolvedReferenceSample]);
+  }, [isActive, showPromptPreview, scopedGlossary, currentProfile, resolvedReferenceSample]);
 
   const [updatingBible, setUpdatingBible] = useState(false);
   const rollingBibleRef = useRef<string>('');
@@ -1515,7 +1591,9 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
               const nextSet = new Set<string>();
               if (target) {
                 for (const c of target.chapters) {
-                  if (c.rawText.trim() && !c.translatedText.trim()) nextSet.add(c.id);
+                  if (NON_WHITESPACE_RE.test(c.rawText) && !hasNonEmptyTextCached(c, 'translatedText')) {
+                    nextSet.add(c.id);
+                  }
                 }
               }
               setSelectedChapterIds(nextSet);
@@ -1890,9 +1968,7 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
                         >
                           <option value="">-- Không dùng truyện mẫu --</option>
                           {otherNovels.map((n) => {
-                            const transCount = n.chapters.filter((c) =>
-                              c.translatedText.trim()
-                            ).length;
+                            const transCount = otherNovelTransCounts.get(n.id) ?? 0;
                             return (
                               <option key={n.id} value={n.id}>
                                 {n.title} (
@@ -3130,7 +3206,7 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
             </div>
           </div>
 
-          <div className="divide-y divide-[#E3DDD1] dark:divide-[#232725] max-h-[600px] overflow-y-auto">
+          <div className="divide-y divide-[#E3DDD1] dark:divide-[#232725] max-h-[600px] overflow-y-auto overscroll-contain [contain:layout_paint_style]">
             {displayedChapters.length === 0 ? (
               <div className="px-5 py-12 text-center text-xs text-[#666058] dark:text-[#9D978E] space-y-2">
                 <p>Không tìm thấy chương nào khớp với bộ lọc hiện tại.</p>
@@ -3149,7 +3225,7 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
               </div>
             ) : (
               renderedChapters.map((ch, idx) => {
-                const hasRaw = ch.rawText.trim().length > 0;
+                const hasRaw = NON_WHITESPACE_RE.test(ch.rawText);
                 const metric = chapterMetrics.get(ch.id);
                 const isRunning = isBatchRunning && batchProgress?.currentChapterId === ch.id;
                 const err = chapterErrors[ch.id];
@@ -3158,7 +3234,7 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
                 return (
                   <div
                     key={ch.id}
-                    className={`flex items-center justify-between gap-3 px-5 py-3 text-sm ${
+                    className={`flex items-center justify-between gap-3 px-5 py-3 text-sm [content-visibility:auto] [contain-intrinsic-size:auto_64px] ${
                       isRunning ? 'bg-[#2C5E4F]/5 dark:bg-[#5B9A84]/10' : ''
                     }`}
                   >
@@ -3433,3 +3509,11 @@ export const BatchTranslateView: React.FC<BatchTranslateViewProps> = ({
     </div>
   );
 };
+
+export const BatchTranslateView = React.memo(
+  BatchTranslateViewInner,
+  (prev, next) =>
+    !prev.isActive &&
+    !next.isActive &&
+    prev.pendingBatchQueue === next.pendingBatchQueue
+);
