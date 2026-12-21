@@ -51,8 +51,6 @@ interface CloudSyncModalProps {
   }) => void;
 }
 
-const SAMPLE_NOVEL_IDS = new Set(['novel-thanh-van', 'novel-bach-lien']);
-
 type ChannelMode = 'checking' | 'postgres' | 'service_role' | 'anon' | 'unconfigured';
 
 function describeChannel(mode: ChannelMode): { label: string; detail: string } {
@@ -269,9 +267,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
       setCloudSnapshot(snapshot);
 
       const hasUserModifications = novels.some(
-        (n) =>
-          n.syncStatus === 'dirty' ||
-          (n.syncStatus === 'local_only' && !SAMPLE_NOVEL_IDS.has(n.id))
+        (n) => n.syncStatus === 'dirty' || n.syncStatus === 'local_only'
       );
       const shouldAutoPush =
         allowAutoPush &&

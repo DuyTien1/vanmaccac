@@ -13,6 +13,7 @@ import {
   handleAdminLoginRequest,
   handleAdminSetupRequest,
   handleAdminStatusRequest,
+  handleAdminUsersRequest,
 } from './api/_adminAuth.ts';
 import { handleNovelSyncRequest } from './api/_novelSync.ts';
 import { handleAiKeysRequest } from './api/_aiKeyVault.ts';
@@ -42,6 +43,10 @@ app.post('/api/admin/setup', (req: Request, res: Response) => {
 
 app.post('/api/admin/login', (req: Request, res: Response) => {
   void handleAdminLoginRequest(req, res);
+});
+
+app.post('/api/admin/users', (req: Request, res: Response) => {
+  void handleAdminUsersRequest(req, res);
 });
 
 app.post('/api/ai/gemini', (req: Request, res: Response) => {

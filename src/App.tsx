@@ -19,7 +19,6 @@ import {
   Sun,
   X,
 } from 'lucide-react';
-import { INITIAL_GLOSSARY, SAMPLE_NOVELS } from './data/sampleNovels';
 import type {
   AIConfig,
   AIProviderType,
@@ -234,9 +233,13 @@ function loadSaved<T>(key: string, fallback: T): T {
   }
 }
 
+const LEGACY_SAMPLE_IDS = new Set(['novel-thanh-van', 'novel-bach-lien']);
+
 export default function App() {
   const [view, setView] = useState<AppView>('library');
-  const [novels, setNovels] = useState<Novel[]>(() => loadLegacyNovelsSync(SAMPLE_NOVELS));
+  const [novels, setNovels] = useState<Novel[]>(() =>
+    loadLegacyNovelsSync([]).filter((n) => !LEGACY_SAMPLE_IDS.has(n.id))
+  );
   const [novelsHydrated, setNovelsHydrated] = useState(false);
 
   useEffect(() => {
@@ -244,9 +247,11 @@ export default function App() {
     let active = true;
     void loadAllOfflineNovels().then((offlineNovels) => {
       if (!active || offlineNovels.length === 0) return;
+      const cleanOffline = offlineNovels.filter((n) => !LEGACY_SAMPLE_IDS.has(n.id));
+      if (cleanOffline.length === 0) return;
       setNovels((prev) => {
         const existingIds = new Set(prev.map((n) => n.id));
-        const missing = offlineNovels.filter((n) => !existingIds.has(n.id));
+        const missing = cleanOffline.filter((n) => !existingIds.has(n.id));
         return missing.length > 0 ? [...prev, ...missing] : prev;
       });
     });
@@ -255,7 +260,7 @@ export default function App() {
     };
   }, [novelsHydrated]);
   const [glossary, setGlossary] = useState<GlossaryEntry[]>(() =>
-    loadSaved(STORAGE_GLOSSARY_KEY, INITIAL_GLOSSARY)
+    loadSaved<GlossaryEntry[]>(STORAGE_GLOSSARY_KEY, [])
   );
   const [aiConfig, setAiConfig] = useState<AIConfig>(() =>
     mergeSavedAIConfig(loadSaved<Partial<AIConfig> | null>(STORAGE_AI_CONFIG_KEY_SAFE(), null))
@@ -562,16 +567,22 @@ export default function App() {
     }
 
     // Hydrate IndexedDB local drafts FIRST so published DB novels never overwrite local_only / dirty drafts on F5
-    void loadNovelsFromIndexedDB(SAMPLE_NOVELS).then(({ novels: storedNovels, source }) => {
+    void loadNovelsFromIndexedDB([]).then(({ novels: storedNovels, source }) => {
       if (!active) return;
       if (source !== 'fallback') {
-        setNovels(storedNovels);
+        const cleaned = storedNovels.filter((n) => !LEGACY_SAMPLE_IDS.has(n.id));
+        if (cleaned.length !== storedNovels.length) {
+          LEGACY_SAMPLE_IDS.forEach((id) => {
+            void removeOutboxEntriesForNovel(id);
+          });
+        }
+        setNovels(cleaned);
         setActiveNovelId((curr) =>
-          storedNovels.some((n) => n.id === curr) ? curr : storedNovels[0]?.id || ''
+          cleaned.some((n) => n.id === curr) ? curr : cleaned[0]?.id || ''
         );
         setActiveChapterId((curr) => {
-          const owner = storedNovels.find((n) => n.chapters.some((c) => c.id === curr));
-          return owner ? curr : storedNovels[0]?.chapters[0]?.id || '';
+          const owner = cleaned.find((n) => n.chapters.some((c) => c.id === curr));
+          return owner ? curr : cleaned[0]?.chapters[0]?.id || '';
         });
       }
       setNovelsHydrated(true);
@@ -580,7 +591,9 @@ export default function App() {
         void fetchPublishedPublicNovels()
           .then((publishedNovels) => {
             if (!active || publishedNovels.length === 0) return;
-            setNovels((prev) => mergeWorkspaceNovels(prev, publishedNovels));
+            const cleanedPublished = publishedNovels.filter((n) => !LEGACY_SAMPLE_IDS.has(n.id));
+            if (cleanedPublished.length === 0) return;
+            setNovels((prev) => mergeWorkspaceNovels(prev, cleanedPublished));
           })
           .catch(() => {});
       }

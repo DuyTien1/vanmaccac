@@ -301,6 +301,25 @@ create table if not exists public.ai_settings (
 );
 
 -- ============================================================================
+-- 10a. BẢNG TÀI KHOẢN ADMIN (`public.admin_users`)
+-- Mật khẩu được băm bằng scrypt phía server. Chỉ service_role / DATABASE_URL truy cập.
+-- ============================================================================
+create table if not exists public.admin_users (
+  id uuid primary key default gen_random_uuid(),
+  username text not null,
+  display_name text not null default '',
+  password_salt text not null,
+  password_hash text not null,
+  is_active boolean not null default true,
+  last_login_at bigint,
+  created_at bigint not null default (extract(epoch from now()) * 1000)::bigint,
+  updated_at bigint not null default (extract(epoch from now()) * 1000)::bigint
+);
+
+create unique index if not exists idx_admin_users_username_lower
+  on public.admin_users (lower(username));
+
+-- ============================================================================
 -- 10b. HÀNG ĐỢI DỊCH NỀN (`public.translation_jobs`)
 -- Worker nền nhận từng job nguyên tử bằng FOR UPDATE SKIP LOCKED.
 -- Chỉ Server với SUPABASE_SERVICE_ROLE_KEY / DATABASE_URL mới truy cập.
@@ -418,11 +437,12 @@ alter table public.novel_profiles enable row level security;
 alter table public.reading_progress enable row level security;
 alter table public.user_preferences enable row level security;
 
--- Khóa cứng hoàn toàn 3 bảng nhạy cảm/nội bộ trước trình duyệt (anon/authenticated)
+-- Khóa cứng hoàn toàn 4 bảng nhạy cảm/nội bộ trước trình duyệt (anon/authenticated)
 alter table public.ai_provider_keys enable row level security;
 alter table public.ai_settings enable row level security;
+alter table public.admin_users enable row level security;
 alter table public.translation_jobs enable row level security;
-revoke all on public.ai_provider_keys, public.ai_settings, public.translation_jobs from anon, authenticated;
+revoke all on public.ai_provider_keys, public.ai_settings, public.admin_users, public.translation_jobs from anon, authenticated;
 revoke all on function public.claim_next_translation_job(text, bigint) from public, anon, authenticated;
 
 drop policy if exists "novels_owner_all" on public.novels;
@@ -569,6 +589,7 @@ grant select, insert, update, delete
      public.user_preferences,
      public.ai_provider_keys,
      public.ai_settings,
+     public.admin_users,
      public.translation_jobs
   to service_role;
 

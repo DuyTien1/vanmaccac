@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import type { AIConfig, AIModelSlot, AIProviderType, GeminiKeyItem } from '../types/xianxia';
 import { maskKeyString, parseBulkApiKeys, parseCodexToml } from '../utils/hanziScanner';
+import { AdminUsersPanel } from './AdminUsersPanel';
 import {
   type ApiKeyTestResult,
   clearLocalKeyCache,
@@ -74,7 +75,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
   dbVaultLoading = false,
   onRefreshDbVault,
 }) => {
-  const [activeTab, setActiveTab] = useState<AIProviderType>(aiConfig.activeProvider);
+  const [activeTab, setActiveTab] = useState<AIProviderType | 'admins'>(aiConfig.activeProvider);
   const [bulkKeysInput, setBulkKeysInput] = useState('');
   const [xingchiBulkKeysInput, setXingchiBulkKeysInput] = useState('');
   const [quickXingchiToken, setQuickXingchiToken] = useState('');
@@ -1649,6 +1650,10 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                 id: 'xingchi',
                 label: `Kho Key XingchiAPI (${(aiConfig.xingchi.apiKeys || []).length})`,
               },
+              {
+                id: 'admins',
+                label: 'Tài khoản Admin',
+              },
             ] as const
           ).map((tab) => (
             <button
@@ -2354,6 +2359,9 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* TAB 3: MULTI-ADMIN ACCOUNTS */}
+      {activeTab === 'admins' && <AdminUsersPanel />}
     </div>
   );
 };
