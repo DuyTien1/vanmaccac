@@ -70,6 +70,8 @@ interface NewStoryModalProps {
   isOpen: boolean;
   novels: Novel[];
   defaultNovelId?: string;
+  defaultTab?: 'bulk' | 'single';
+  defaultChapterNumber?: number;
   onClose: () => void;
   onImportChapters: (payload: ImportChaptersPayload) => void;
 }
@@ -78,6 +80,8 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
   isOpen,
   novels,
   defaultNovelId,
+  defaultTab,
+  defaultChapterNumber,
   onClose,
   onImportChapters,
 }) => {
@@ -104,6 +108,9 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
   const [coverBusy, setCoverBusy] = useState(false);
 
   // Single chapter tab states
+  const [singleNumber, setSingleNumber] = useState<string>('');
+  const [singleDuplicateStrategy, setSingleDuplicateStrategy] =
+    useState<DuplicateStrategy>('overwrite_duplicates');
   const [singleTitle, setSingleTitle] = useState('');
   const [singleRawText, setSingleRawText] = useState('');
   const [singleTranslatedText, setSingleTranslatedText] = useState('');
@@ -158,6 +165,21 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
     }
   }, [isOpen, novels, defaultNovelId, existingNovelId]);
 
+  // Sync tab & chapter number when modal opens with a targeted prefill (e.g., clicking a missing chapter)
+  useEffect(() => {
+    if (!isOpen) return;
+    if (defaultTab) {
+      setImportTab(defaultTab);
+    }
+    if (typeof defaultChapterNumber === 'number' && defaultChapterNumber > 0) {
+      setMode('add_chapter');
+      setSingleNumber(String(defaultChapterNumber));
+      setSingleTitle(`Chương ${defaultChapterNumber}`);
+    } else if (defaultTab === 'single') {
+      setSingleNumber('');
+    }
+  }, [isOpen, defaultTab, defaultChapterNumber]);
+
   useEffect(() => {
     if (mode === 'add_chapter') {
       const targetNovel = novels.find((n) => n.id === existingNovelId) || novels[0];
@@ -169,6 +191,21 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
       setStartingNumber(1);
     }
   }, [mode, existingNovelId, novels]);
+
+  const singleMissingNumbers = useMemo(() => {
+    if (!isOpen || mode !== 'add_chapter' || importTab !== 'single') return [];
+    const targetNovel = novels.find((n) => n.id === existingNovelId) || novels[0];
+    if (!targetNovel) return [];
+    return detectChapterNumberGaps(targetNovel.chapters).missingNumbers;
+  }, [isOpen, mode, importTab, novels, existingNovelId]);
+
+  const existingSingleCollision = useMemo(() => {
+    if (!isOpen || mode !== 'add_chapter' || importTab !== 'single') return null;
+    const parsed = Number(singleNumber.trim());
+    if (!Number.isFinite(parsed) || parsed <= 0) return null;
+    const targetNovel = novels.find((n) => n.id === existingNovelId) || novels[0];
+    return targetNovel?.chapters.find((c) => c.number === Math.floor(parsed)) || null;
+  }, [isOpen, mode, importTab, singleNumber, novels, existingNovelId]);
 
   // Auto-select sensible default openTarget when contentRole changes
   useEffect(() => {
@@ -466,13 +503,18 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
         setImportError('Vui lòng nhập tiêu đề hoặc nội dung chương.');
         return;
       }
-      const nextNum =
+      const defaultNextNum =
         mode === 'add_chapter'
           ? (novels.find((n) => n.id === existingNovelId)?.chapters.reduce(
               (m, c) => Math.max(m, c.number),
               0
             ) || 0) + 1
           : 1;
+      const parsedSingleNum = Number(singleNumber.trim());
+      const nextNum =
+        mode === 'add_chapter' && Number.isFinite(parsedSingleNum) && parsedSingleNum > 0
+          ? Math.floor(parsedSingleNum)
+          : defaultNextNum;
 
       const coverPayload = coverDraft
         ? {
@@ -501,7 +543,10 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
         realmTag: realmTag.trim() || 'Tiên Hiệp',
         synopsis: synopsis.trim() || 'Tác phẩm mới nhập vào Tàng Kinh Các.',
         ...(mode === 'new_novel' ? coverPayload : {}),
-        duplicateStrategy: 'append',
+        duplicateStrategy:
+          mode === 'add_chapter' && existingSingleCollision
+            ? singleDuplicateStrategy
+            : 'append',
         openTarget,
         chapters: [
           {
@@ -512,6 +557,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
           },
         ],
       });
+      setSingleNumber('');
       setSingleTitle('');
       setSingleRawText('');
       setSingleTranslatedText('');
@@ -1532,18 +1578,99 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
           ) : (
             /* TAB 2: QUICK SINGLE CHAPTER MANUAL INPUT */
             <div className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
-                  Tên chương
-                </label>
-                <input
-                  type="text"
-                  value={singleTitle}
-                  onChange={(e) => setSingleTitle(e.target.value)}
-                  placeholder="Chương 1: Nhập Môn Thất Huyền Môn"
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                {mode === 'add_chapter' && (
+                  <div>
+                    <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+                      Số chương
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={singleNumber}
+                      onChange={(e) => setSingleNumber(e.target.value)}
+                      placeholder={`Mặc định: ${startingNumber}`}
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF] tabular-nums"
+                    />
+                  </div>
+                )}
+                <div className={mode === 'add_chapter' ? 'sm:col-span-3' : 'sm:col-span-4'}>
+                  <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+                    Tên chương
+                  </label>
+                  <input
+                    type="text"
+                    value={singleTitle}
+                    onChange={(e) => setSingleTitle(e.target.value)}
+                    placeholder={
+                      singleNumber.trim()
+                        ? `Chương ${singleNumber.trim()}: Tiêu đề chương`
+                        : `Chương ${startingNumber}: Nhập Môn Thất Huyền Môn`
+                    }
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                  />
+                </div>
               </div>
+
+              {mode === 'add_chapter' && singleMissingNumbers.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#9A3412] dark:text-[#FDBA74]">
+                  <span className="font-medium">Số đang thiếu (bấm để điền nhanh):</span>
+                  {singleMissingNumbers.slice(0, 12).map((num) => (
+                    <button
+                      key={num}
+                      type="button"
+                      onClick={() => {
+                        setSingleNumber(String(num));
+                        if (!singleTitle.trim() || /^Chương\s+\d+$/.test(singleTitle.trim())) {
+                          setSingleTitle(`Chương ${num}`);
+                        }
+                      }}
+                      className={`px-2 py-0.5 rounded border tabular-nums cursor-pointer ${
+                        singleNumber === String(num)
+                          ? 'border-[#2C5E4F] bg-[#2C5E4F] text-[#FBF9F5]'
+                          : 'border-[#9A3412]/40 bg-[#9A3412]/5 hover:bg-[#9A3412]/15'
+                      }`}
+                    >
+                      Ch.{num}
+                    </button>
+                  ))}
+                  {singleMissingNumbers.length > 12 && (
+                    <span className="text-[#78716C]">+{singleMissingNumbers.length - 12} số khác</span>
+                  )}
+                </div>
+              )}
+
+              {mode === 'add_chapter' && existingSingleCollision && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[#B45309]/40 bg-[#FEF3C7]/60 dark:bg-[#2E2212] text-xs text-[#92400E] dark:text-[#FCD34D]">
+                  <span>
+                    Chương <strong>{existingSingleCollision.number}</strong> ({existingSingleCollision.title}) đã tồn tại.
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSingleDuplicateStrategy('overwrite_duplicates')}
+                      className={`px-2.5 py-1 rounded border text-[11px] font-medium cursor-pointer ${
+                        singleDuplicateStrategy === 'overwrite_duplicates'
+                          ? 'border-[#2C5E4F] bg-[#2C5E4F] text-[#FBF9F5]'
+                          : 'border-current/30 hover:bg-black/5'
+                      }`}
+                    >
+                      Ghi đè chương cũ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSingleDuplicateStrategy('append')}
+                      className={`px-2.5 py-1 rounded border text-[11px] font-medium cursor-pointer ${
+                        singleDuplicateStrategy === 'append'
+                          ? 'border-[#2C5E4F] bg-[#2C5E4F] text-[#FBF9F5]'
+                          : 'border-current/30 hover:bg-black/5'
+                      }`}
+                    >
+                      Chèn thêm chương mới
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">

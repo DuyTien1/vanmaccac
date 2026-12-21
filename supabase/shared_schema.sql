@@ -173,6 +173,8 @@ alter table public.chapters add column if not exists novel_slug text;
 alter table public.chapters add column if not exists chapter_index integer;
 alter table public.chapters add column if not exists raw_chapter_id bigint;
 alter table public.chapters add column if not exists source_url text;
+alter table public.chapters add column if not exists revision integer not null default 1;
+alter table public.chapters add column if not exists translation_status text not null default 'raw';
 
 create index if not exists idx_chapters_novel_order
   on public.chapters (user_id, novel_id, number);
@@ -184,6 +186,9 @@ create index if not exists idx_chapters_raw_link
 create index if not exists idx_chapters_slug_index
   on public.chapters (novel_slug, chapter_index)
   where novel_slug is not null;
+
+create index if not exists idx_chapters_translation_status
+  on public.chapters (user_id, novel_id, translation_status);
 
 -- ============================================================================
 -- 5. BẢNG TỪ ĐIỂN THUẬT NGỮ (`public.glossary_entries`)
@@ -296,6 +301,74 @@ create table if not exists public.ai_settings (
 );
 
 -- ============================================================================
+-- 10b. HÀNG ĐỢI DỊCH NỀN (`public.translation_jobs`)
+-- Worker nền nhận từng job nguyên tử bằng FOR UPDATE SKIP LOCKED.
+-- Chỉ Server với SUPABASE_SERVICE_ROLE_KEY / DATABASE_URL mới truy cập.
+-- ============================================================================
+create table if not exists public.translation_jobs (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default '00000000-0000-0000-0000-000000000000'::uuid,
+  novel_id text not null,
+  chapter_id text not null,
+  novel_slug text,
+  chapter_index integer not null default 0,
+  status text not null default 'pending' check (status in ('pending', 'locked', 'done', 'failed', 'cancelled')),
+  priority integer not null default 0,
+  attempts integer not null default 0,
+  max_attempts integer not null default 3,
+  locked_by text,
+  locked_at bigint,
+  last_error text,
+  result_revision integer,
+  created_at bigint not null default (extract(epoch from now()) * 1000)::bigint,
+  updated_at bigint not null default (extract(epoch from now()) * 1000)::bigint
+);
+
+create unique index if not exists idx_translation_jobs_active_unique
+  on public.translation_jobs (novel_id, chapter_id)
+  where status in ('pending', 'locked');
+
+create index if not exists idx_translation_jobs_queue_order
+  on public.translation_jobs (status, priority desc, chapter_index asc, created_at asc);
+
+create or replace function public.claim_next_translation_job(
+  p_worker_id text default 'worker-default',
+  p_stale_ms bigint default 300000
+)
+returns setof public.translation_jobs
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_now bigint := (extract(epoch from now()) * 1000)::bigint;
+  v_job_id uuid;
+begin
+  select id into v_job_id
+  from public.translation_jobs
+  where status = 'pending'
+     or (status = 'locked' and locked_at is not null and locked_at < (v_now - p_stale_ms))
+  order by priority desc, chapter_index asc, created_at asc
+  limit 1
+  for update skip locked;
+
+  if v_job_id is null then
+    return;
+  end if;
+
+  return query
+  update public.translation_jobs
+  set status = 'locked',
+      locked_by = p_worker_id,
+      locked_at = v_now,
+      attempts = attempts + 1,
+      updated_at = v_now
+  where id = v_job_id
+  returning *;
+end;
+$$;
+
+-- ============================================================================
 -- 11. VIEW HỢP NHẤT SONG NGỮ CHO CẢ 2 WEBSITE (`public.shared_novel_chapters`)
 -- ============================================================================
 create or replace view public.shared_novel_chapters
@@ -345,10 +418,12 @@ alter table public.novel_profiles enable row level security;
 alter table public.reading_progress enable row level security;
 alter table public.user_preferences enable row level security;
 
--- Khóa cứng hoàn toàn 2 bảng API Key & AI Settings trước trình duyệt (anon/authenticated)
+-- Khóa cứng hoàn toàn 3 bảng nhạy cảm/nội bộ trước trình duyệt (anon/authenticated)
 alter table public.ai_provider_keys enable row level security;
 alter table public.ai_settings enable row level security;
-revoke all on public.ai_provider_keys, public.ai_settings from anon, authenticated;
+alter table public.translation_jobs enable row level security;
+revoke all on public.ai_provider_keys, public.ai_settings, public.translation_jobs from anon, authenticated;
+revoke all on function public.claim_next_translation_job(text, bigint) from public, anon, authenticated;
 
 drop policy if exists "novels_owner_all" on public.novels;
 create policy "novels_owner_all"
@@ -493,7 +568,8 @@ grant select, insert, update, delete
      public.reading_progress,
      public.user_preferences,
      public.ai_provider_keys,
-     public.ai_settings
+     public.ai_settings,
+     public.translation_jobs
   to service_role;
 
 grant select
@@ -501,6 +577,7 @@ grant select
      public.shared_novel_chapters
   to service_role;
 
+grant execute on function public.claim_next_translation_job(text, bigint) to service_role;
 grant usage, select on all sequences in schema public to service_role;
 
 notify pgrst, 'reload schema';

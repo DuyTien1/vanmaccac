@@ -113,6 +113,11 @@ interface BatchTranslateViewProps {
     nonce: number;
   } | null;
   onConsumePendingBatchQueue?: () => void;
+  focusNovelRequest?: {
+    novelId: string;
+    nonce: number;
+  } | null;
+  onConsumeFocusNovelRequest?: () => void;
   isActive?: boolean;
 }
 
@@ -150,6 +155,8 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
   onKeyAttempts,
   pendingBatchQueue,
   onConsumePendingBatchQueue,
+  focusNovelRequest,
+  onConsumeFocusNovelRequest,
   isActive = true,
 }) => {
   const [selectedNovelId, setSelectedNovelId] = useState<string>(
@@ -536,6 +543,37 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
 
   const isBatchRunning =
     batchProgress?.phase === 'translating' || batchProgress?.phase === 'cleaning';
+
+  const consumedFocusNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!focusNovelRequest) return;
+    if (consumedFocusNonceRef.current === focusNovelRequest.nonce) return;
+    consumedFocusNonceRef.current = focusNovelRequest.nonce;
+    const target = novels.find((n) => n.id === focusNovelRequest.novelId);
+    if (!target) {
+      onConsumeFocusNovelRequest?.();
+      return;
+    }
+    if (isBatchRunning) {
+      setNotice(
+        `Đang chạy tiến trình dịch khác — hãy chờ xong hoặc dừng trước khi chuyển sang "${target.title}".`
+      );
+      onConsumeFocusNovelRequest?.();
+      return;
+    }
+    setSelectedNovelId(target.id);
+    lastClickedChapterIdRef.current = null;
+    setRangeInput('');
+    setQueueSearch('');
+    const nextSet = new Set<string>();
+    for (const c of target.chapters) {
+      if (NON_WHITESPACE_RE.test(c.rawText) && !hasNonEmptyTextCached(c, 'translatedText')) {
+        nextSet.add(c.id);
+      }
+    }
+    setSelectedChapterIds(nextSet);
+    onConsumeFocusNovelRequest?.();
+  }, [focusNovelRequest, novels, isBatchRunning, onConsumeFocusNovelRequest]);
 
   useEffect(() => {
     if (!batchProgress) {
@@ -995,6 +1033,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
     const latestTranslatedMap = new Map<string, string>(
       novel.chapters.map((c) => [c.id, c.translatedText])
     );
+    let pendingFlushCount = 0;
 
     const activeRefSample = resolveReferenceStyleSample(novels, currentProfile);
 
@@ -1238,6 +1277,30 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
         const finalLeftover = scanLeftoverHanzi(fullTranslated, false).stats.hanziOccurrences;
         onUpdateChapterTranslation(novel.id, ch.id, fullTranslated);
         latestTranslatedMap.set(ch.id, fullTranslated);
+        pendingFlushCount++;
+        if (pendingFlushCount >= 3 && autoSyncAfterBatch && onAutoSyncNovel) {
+          pendingFlushCount = 0;
+          const partialSnapshot: Novel = {
+            ...novel,
+            updatedAt: Date.now(),
+            chapters: novel.chapters.map((c) => {
+              const nextText = latestTranslatedMap.get(c.id);
+              return nextText !== undefined ? { ...c, translatedText: nextText } : c;
+            }),
+          };
+          setAutoSyncBanner({
+            status: 'syncing',
+            message: `Đang lưu delta nền (${successCount + 1}/${queue.length} chương đã xong)...`,
+          });
+          void onAutoSyncNovel(novel.id, partialSnapshot)
+            .then((res) => {
+              setAutoSyncBanner({
+                status: res.ok ? 'ok' : 'error',
+                message: res.message,
+              });
+            })
+            .catch(() => {});
+        }
         setLastPreview({
           chapterId: ch.id,
           title: ch.title,
@@ -1372,6 +1435,26 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
     await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
     if (cancelRef.current && !stoppedByError) {
+      if (pendingFlushCount > 0 && autoSyncAfterBatch && onAutoSyncNovel) {
+        const pauseSnapshot: Novel = {
+          ...novel,
+          updatedAt: Date.now(),
+          chapters: novel.chapters.map((c) => {
+            const nextText = latestTranslatedMap.get(c.id);
+            return nextText !== undefined ? { ...c, translatedText: nextText } : c;
+          }),
+        };
+        setAutoSyncBanner({
+          status: 'syncing',
+          message: `Đang lưu delta ${pendingFlushCount} chương vừa hoàn tất trước khi tạm dừng...`,
+        });
+        void onAutoSyncNovel(novel.id, pauseSnapshot).then((res) => {
+          setAutoSyncBanner({
+            status: res.ok ? 'ok' : 'error',
+            message: res.message,
+          });
+        });
+      }
       setBatchProgress((prev) =>
         prev
           ? {
@@ -1427,7 +1510,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
         };
         setAutoSyncBanner({
           status: 'syncing',
-          message: `Đang tự đồng bộ ${successCount} chương vừa dịch lên Supabase ở nền...`,
+          message: `Đang tự đồng bộ delta ${successCount} chương vừa dịch lên Supabase ở nền...`,
         });
         void onAutoSyncNovel(novel.id, snapshot)
           .then((res) => {
@@ -1446,6 +1529,21 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
             });
           });
       }
+    } else if (pendingFlushCount > 0 && autoSyncAfterBatch && onAutoSyncNovel) {
+      const errorSnapshot: Novel = {
+        ...novel,
+        updatedAt: Date.now(),
+        chapters: novel.chapters.map((c) => {
+          const nextText = latestTranslatedMap.get(c.id);
+          return nextText !== undefined ? { ...c, translatedText: nextText } : c;
+        }),
+      };
+      void onAutoSyncNovel(novel.id, errorSnapshot).then((res) => {
+        setAutoSyncBanner({
+          status: res.ok ? 'ok' : 'error',
+          message: res.message,
+        });
+      });
     }
   };
 
@@ -3515,5 +3613,6 @@ export const BatchTranslateView = React.memo(
   (prev, next) =>
     !prev.isActive &&
     !next.isActive &&
-    prev.pendingBatchQueue === next.pendingBatchQueue
+    prev.pendingBatchQueue === next.pendingBatchQueue &&
+    prev.focusNovelRequest === next.focusNovelRequest
 );

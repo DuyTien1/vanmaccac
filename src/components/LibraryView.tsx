@@ -17,7 +17,6 @@ import {
   List,
   Loader2,
   Lock,
-  Maximize2,
   Plus,
   RefreshCw,
   Scissors,
@@ -41,10 +40,8 @@ import { countQuickHanziOccurrences } from '../utils/hanziScanner';
 import { detectChapterNumberGaps } from '../utils/chapterImporter';
 import {
   classifyImageOrientation,
-  formatOrientationLabel,
   getClampedAspectRatio,
 } from '../utils/imageProcessor';
-import { ImageLightboxModal } from './ImageLightboxModal';
 import {
   formatByteSize,
   getOfflineNovelMetaMap,
@@ -122,7 +119,11 @@ interface LibraryViewProps {
   cloudStatusText: string;
   onNavigateView: (view: AppView) => void;
   onSelectChapter: (novelId: string, chapterId: string, targetView: 'reader' | 'auditor') => void;
-  onOpenNewModal: (novelId?: string) => void;
+  onOpenBatchNovel?: (novelId: string) => void;
+  onOpenNewModal: (
+    novelId?: string,
+    opts?: { tab?: 'bulk' | 'single'; chapterNumber?: number }
+  ) => void;
   onOpenRawSource?: () => void;
   rawUpdateMap?: Record<string, RawNovelUpdateInfo>;
   checkingRawUpdates?: boolean;
@@ -158,6 +159,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
   cloudStatusText,
   onNavigateView,
   onSelectChapter,
+  onOpenBatchNovel,
   onOpenNewModal,
   onOpenRawSource,
   rawUpdateMap = {},
@@ -321,13 +323,29 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
 
     return entries;
   }, [isActive, progressRevision, novels, activeNovelId, activeChapterId, rawUpdateMap]);
-  const [lightboxState, setLightboxState] = useState<{
-    novelId: string;
-    firstChapterId?: string;
-    title: string;
-    items: NovelMediaItem[];
-    index: number;
-  } | null>(null);
+
+  const resolveOpenChapterId = (novel: Novel): string | undefined => {
+    if (novel.chapters.length === 0) return undefined;
+    try {
+      const raw = localStorage.getItem('vanmaccac_reading_progress_v1');
+      if (raw) {
+        const progressMap = JSON.parse(raw) as Record<string, NovelReadingProgress>;
+        const lastId = progressMap[novel.id]?.lastChapterId;
+        if (lastId && novel.chapters.some((c) => c.id === lastId)) {
+          return lastId;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return novel.chapters[0]?.id;
+  };
+
+  const handleOpenNovelToRead = (novel: Novel) => {
+    const chapterId = resolveOpenChapterId(novel);
+    if (!chapterId) return;
+    onSelectChapter(novel.id, chapterId, 'reader');
+  };
 
   const changeLayoutMode = (nextMode: LibraryLayoutMode) => {
     setLayoutMode(nextMode);
@@ -364,22 +382,6 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
       if (item.width && item.height) return item;
       const measured = measuredDims[item.url];
       return measured ? { ...item, width: measured.width, height: measured.height } : item;
-    });
-  };
-
-  const openNovelLightbox = (novel: Novel) => {
-    const items = buildNovelGallery(novel);
-    if (items.length === 0) return;
-    const coverIdx = Math.max(
-      0,
-      items.findIndex((m) => m.isCover || m.url === novel.coverImage)
-    );
-    setLightboxState({
-      novelId: novel.id,
-      firstChapterId: novel.chapters[0]?.id,
-      title: novel.title,
-      items,
-      index: coverIdx,
     });
   };
 
@@ -1542,10 +1544,19 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                     className="break-inside-avoid tendly-card overflow-hidden flex flex-col group"
                   >
                     {novel.coverImage ? (
-                      <div
-                        className="relative w-full bg-[var(--card-2)] overflow-hidden cursor-zoom-in"
+                      <button
+                        type="button"
+                        disabled={!firstChapter}
+                        onClick={() => handleOpenNovelToRead(novel)}
+                        title={
+                          firstChapter
+                            ? `Đọc truyện "${novel.title}"`
+                            : 'Chưa có chương để đọc'
+                        }
+                        className={`relative block w-full bg-[var(--card-2)] overflow-hidden text-left ${
+                          firstChapter ? 'cursor-pointer' : 'cursor-default'
+                        }`}
                         style={{ aspectRatio: String(ratio) }}
-                        onClick={() => openNovelLightbox(novel)}
                       >
                         <img
                           src={novel.coverImage}
@@ -1575,7 +1586,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                               );
                             }
                           }}
-                          className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                          className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                         />
 
                         <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2 pointer-events-none">
@@ -1592,13 +1603,29 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                             </span>
                           )}
                         </div>
-
-                        <span className="absolute bottom-2.5 right-2.5 p-1.5 rounded-full bg-[#141715]/75 text-[#f5fbf2] opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
-                          <Maximize2 className="w-3.5 h-3.5" />
-                        </span>
-                      </div>
+                      </button>
                     ) : (
-                      <div className="aspect-[4/5] w-full bg-[var(--card-2)] border-b border-[var(--line)] p-6 flex flex-col items-center justify-center text-center gap-3">
+                      <div
+                        role={firstChapter ? 'button' : undefined}
+                        tabIndex={firstChapter ? 0 : undefined}
+                        onClick={() => {
+                          if (firstChapter) handleOpenNovelToRead(novel);
+                        }}
+                        onKeyDown={(e) => {
+                          if (firstChapter && (e.key === 'Enter' || e.key === ' ')) {
+                            e.preventDefault();
+                            handleOpenNovelToRead(novel);
+                          }
+                        }}
+                        title={
+                          firstChapter
+                            ? `Đọc truyện "${novel.title}"`
+                            : 'Chưa có chương để đọc'
+                        }
+                        className={`aspect-[4/5] w-full bg-[var(--card-2)] border-b border-[var(--line)] p-6 flex flex-col items-center justify-center text-center gap-3 transition-colors ${
+                          firstChapter ? 'cursor-pointer hover:bg-[var(--card-3)]' : ''
+                        }`}
+                      >
                         <span className="text-[11px] font-semibold uppercase tracking-widest text-[var(--muted)]">
                           {novel.realmTag}
                         </span>
@@ -1608,7 +1635,10 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                         {isAdmin && onManageMedia && (
                           <button
                             type="button"
-                            onClick={() => onManageMedia(novel.id)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onManageMedia(novel.id);
+                            }}
                             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-full border border-[var(--line-2)] bg-[var(--card)] text-[var(--accent-text)] hover:bg-[var(--card-3)] cursor-pointer whitespace-nowrap"
                           >
                             <ImagePlus className="w-3.5 h-3.5" />
@@ -1635,7 +1665,18 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                         </div>
 
                         <h3 className="font-display text-xl font-semibold text-[var(--ink)] leading-snug">
-                          {novel.title}
+                          {firstChapter ? (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenNovelToRead(novel)}
+                              title={`Đọc truyện "${novel.title}"`}
+                              className="text-left hover:text-[var(--accent-text)] transition-colors cursor-pointer"
+                            >
+                              {novel.title}
+                            </button>
+                          ) : (
+                            novel.title
+                          )}
                         </h3>
                         {novel.synopsis && (
                           <p className="text-xs leading-relaxed text-[var(--muted)] line-clamp-2">
@@ -1672,7 +1713,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                           {firstChapter ? (
                             <button
                               type="button"
-                              onClick={() => onSelectChapter(novel.id, firstChapter.id, 'reader')}
+                              onClick={() => handleOpenNovelToRead(novel)}
                               className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer whitespace-nowrap"
                             >
                               <BookOpen className="w-3.5 h-3.5" />
@@ -1728,6 +1769,28 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
 
                         {isAdmin && (
                           <div className="flex flex-wrap items-center gap-1">
+                            {onOpenBatchNovel && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenBatchNovel(novel.id)}
+                                title={`Mở Dịch Hàng Loạt với "${novel.title}"`}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-text)] hover:bg-[var(--accent)] hover:text-[var(--accent-ink)] cursor-pointer whitespace-nowrap transition-colors"
+                              >
+                                <Languages className="w-3 h-3" />
+                                <span>Dịch</span>
+                              </button>
+                            )}
+                            {firstChapter && (
+                              <button
+                                type="button"
+                                onClick={() => onSelectChapter(novel.id, firstChapter.id, 'auditor')}
+                                title={`Rà soát Hán tự cho "${novel.title}"`}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-full border border-[var(--line-2)] text-[var(--muted)] hover:text-[var(--accent-text)] hover:bg-[var(--card-2)] cursor-pointer whitespace-nowrap transition-colors"
+                              >
+                                <SearchCheck className="w-3 h-3" />
+                                <span>Rà soát</span>
+                              </button>
+                            )}
                             {onPullNewRawChapters &&
                               (rawUpdateMap[novel.id]?.newCount ?? 0) > 0 && (
                                 <>
@@ -1843,9 +1906,16 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                         {novel.coverImage ? (
                           <button
                             type="button"
-                            onClick={() => openNovelLightbox(novel)}
-                            className="w-full h-full block cursor-zoom-in relative"
-                            title={formatOrientationLabel(dims.width, dims.height)}
+                            disabled={novel.chapters.length === 0}
+                            onClick={() => handleOpenNovelToRead(novel)}
+                            className={`w-full h-full block relative ${
+                              novel.chapters.length > 0 ? 'cursor-pointer' : 'cursor-default'
+                            }`}
+                            title={
+                              novel.chapters.length > 0
+                                ? `Đọc truyện "${novel.title}"`
+                                : 'Chưa có chương để đọc'
+                            }
                           >
                             <img
                               src={novel.coverImage}
@@ -1884,14 +1954,28 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                             )}
                           </button>
                         ) : (
-                          <div className="p-4 text-center space-y-2">
+                          <button
+                            type="button"
+                            disabled={novel.chapters.length === 0}
+                            onClick={() => handleOpenNovelToRead(novel)}
+                            title={
+                              novel.chapters.length > 0
+                                ? `Đọc truyện "${novel.title}"`
+                                : 'Chưa có chương để đọc'
+                            }
+                            className={`w-full h-full p-4 text-center space-y-2 flex flex-col items-center justify-center transition-colors ${
+                              novel.chapters.length > 0
+                                ? 'cursor-pointer hover:bg-[var(--card-3)]'
+                                : 'cursor-default'
+                            }`}
+                          >
                             <span className="text-[10.5px] uppercase tracking-widest text-[var(--muted)] block">
                               Kinh Quyển
                             </span>
                             <span className="font-display text-lg font-semibold text-[var(--ink)] block leading-snug">
                               {novel.chineseTitle || novel.title}
                             </span>
-                          </div>
+                          </button>
                         )}
                       </div>
 
@@ -1908,12 +1992,27 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                             <>
                               <span aria-hidden="true">·</span>
                               <span
-                                title={`Số chương bị thiếu trong dãy: ${gapInfo.missingNumbers.join(', ')}`}
-                                className="text-[var(--bad)] font-semibold tabular-nums"
+                                title={`Bấm vào số chương để thêm bù ngay (${gapInfo.missingNumbers.join(', ')})`}
+                                className="inline-flex flex-wrap items-center gap-1 text-[var(--bad)] font-semibold tabular-nums"
                               >
-                                Thiếu {gapInfo.missingNumbers.length} số (
-                                {gapInfo.missingNumbers.slice(0, 4).join(', ')}
-                                {gapInfo.missingNumbers.length > 4 ? '…' : ''})
+                                <span>Thiếu {gapInfo.missingNumbers.length} số:</span>
+                                {gapInfo.missingNumbers.slice(0, 4).map((num) => (
+                                  <button
+                                    key={num}
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenNewModal(novel.id, {
+                                        tab: 'single',
+                                        chapterNumber: num,
+                                      })
+                                    }
+                                    className="px-1.5 py-0.5 rounded border border-[var(--bad)]/35 bg-[var(--bad)]/8 hover:bg-[var(--bad)]/18 text-[11px] leading-none cursor-pointer"
+                                    title={`Thêm bù Chương ${num}`}
+                                  >
+                                    +{num}
+                                  </button>
+                                ))}
+                                {gapInfo.missingNumbers.length > 4 && <span>…</span>}
                               </span>
                             </>
                           )}
@@ -1950,15 +2049,68 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                         {/* Title + Admin Actions */}
                         <div className="flex flex-wrap items-start justify-between gap-3">
                           <h3 className="font-display text-2xl sm:text-[1.75rem] font-semibold text-[var(--ink)] leading-snug text-balance">
-                            {novel.title}
-                            {novel.chineseTitle ? (
-                              <span className="ml-2 text-base font-normal text-[var(--muted)]">
-                                {novel.chineseTitle}
-                              </span>
-                            ) : null}
+                            {novel.chapters.length > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenNovelToRead(novel)}
+                                title={`Đọc truyện "${novel.title}"`}
+                                className="text-left hover:text-[var(--accent-text)] transition-colors cursor-pointer"
+                              >
+                                {novel.title}
+                                {novel.chineseTitle ? (
+                                  <span className="ml-2 text-base font-normal text-[var(--muted)]">
+                                    {novel.chineseTitle}
+                                  </span>
+                                ) : null}
+                              </button>
+                            ) : (
+                              <>
+                                {novel.title}
+                                {novel.chineseTitle ? (
+                                  <span className="ml-2 text-base font-normal text-[var(--muted)]">
+                                    {novel.chineseTitle}
+                                  </span>
+                                ) : null}
+                              </>
+                            )}
                           </h3>
 
                           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {novel.chapters.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenNovelToRead(novel)}
+                                title={`Mở đọc truyện "${novel.title}" tại chương gần nhất`}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-full bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] whitespace-nowrap cursor-pointer transition-colors"
+                              >
+                                <BookOpen className="w-3.5 h-3.5" />
+                                <span>Đọc ngay</span>
+                              </button>
+                            )}
+                            {isAdmin && onOpenBatchNovel && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenBatchNovel(novel.id)}
+                                title={`Mở Dịch Hàng Loạt với "${novel.title}"`}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-text)] hover:bg-[var(--accent)] hover:text-[var(--accent-ink)] whitespace-nowrap cursor-pointer transition-colors"
+                              >
+                                <Languages className="w-3.5 h-3.5" />
+                                <span>Dịch hàng loạt</span>
+                              </button>
+                            )}
+                            {isAdmin && novel.chapters[0] && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onSelectChapter(novel.id, novel.chapters[0].id, 'auditor')
+                                }
+                                title={`Mở Rà soát Hán tự cho "${novel.title}"`}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-full border border-[var(--line-2)] text-[var(--muted)] hover:text-[var(--accent-text)] hover:bg-[var(--card-2)] whitespace-nowrap cursor-pointer transition-colors"
+                              >
+                                <SearchCheck className="w-3.5 h-3.5" />
+                                <span>Rà soát</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() =>
@@ -2192,9 +2344,25 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
 
                         {isAdmin && gapInfo.missingNumbers.length > 0 && onResplitNovel && (
                           <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-[12px] border border-[var(--warn)]/30 bg-[var(--warn)]/8 text-xs">
-                            <span className="text-[var(--warn)] font-medium">
-                              Dãy số nhảy cóc ({gapInfo.missingNumbers.slice(0, 6).join(', ')}
-                              {gapInfo.missingNumbers.length > 6 ? '…' : ''}) — có thể còn chương gộp.
+                            <span className="inline-flex flex-wrap items-center gap-1.5 text-[var(--warn)] font-medium">
+                              <span>Dãy số nhảy cóc — bấm để bù:</span>
+                              {gapInfo.missingNumbers.slice(0, 6).map((num) => (
+                                <button
+                                  key={num}
+                                  type="button"
+                                  onClick={() =>
+                                    onOpenNewModal(novel.id, {
+                                      tab: 'single',
+                                      chapterNumber: num,
+                                    })
+                                  }
+                                  className="px-1.5 py-0.5 rounded border border-[var(--warn)]/45 bg-[var(--card)] hover:bg-[var(--warn)]/15 text-[var(--warn)] font-semibold tabular-nums leading-none cursor-pointer"
+                                  title={`Mở khung thêm Chương ${num}`}
+                                >
+                                  Ch.{num}
+                                </button>
+                              ))}
+                              {gapInfo.missingNumbers.length > 6 && <span>…</span>}
                             </span>
                             <button
                               type="button"
@@ -2616,27 +2784,6 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
           )}
         </aside>
       </section>
-
-      <ImageLightboxModal
-        isOpen={Boolean(lightboxState)}
-        title={lightboxState?.title || ''}
-        items={lightboxState?.items || []}
-        initialIndex={lightboxState?.index ?? 0}
-        onClose={() => setLightboxState(null)}
-        onSelectIndex={(index) =>
-          setLightboxState((prev) => (prev ? { ...prev, index } : null))
-        }
-        onReadNovel={
-          lightboxState?.firstChapterId
-            ? () =>
-                onSelectChapter(
-                  lightboxState.novelId,
-                  lightboxState.firstChapterId!,
-                  'reader'
-                )
-            : undefined
-        }
-      />
     </div>
   );
 };

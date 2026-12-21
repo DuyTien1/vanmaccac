@@ -16,6 +16,7 @@ import {
 } from './api/_adminAuth.ts';
 import { handleNovelSyncRequest } from './api/_novelSync.ts';
 import { handleAiKeysRequest } from './api/_aiKeyVault.ts';
+import { handleJobQueueRequest } from './api/_jobQueue.ts';
 
 dotenv.config();
 
@@ -61,6 +62,10 @@ app.post('/api/novels/sync', (req: Request, res: Response) => {
 
 app.all('/api/ai/keys', (req: Request, res: Response) => {
   void handleAiKeysRequest(req, res);
+});
+
+app.post('/api/jobs/queue', (req: Request, res: Response) => {
+  void handleJobQueueRequest(req, res);
 });
 
 async function startServer() {

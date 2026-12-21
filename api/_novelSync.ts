@@ -66,12 +66,16 @@ interface NovelSyncBody {
     id: string;
     number: number;
     title: string;
-    rawText: string;
-    translatedText: string;
+    rawText?: string;
+    translatedText?: string;
     rawChapterId?: number | null;
     sourceUrl?: string | null;
     updatedAt?: number;
+    baseUpdatedAt?: number;
+    fields?: 'translated' | 'raw' | 'both';
   }>;
+  allowEmptyOverwrite?: boolean;
+  deltaMode?: boolean;
   novelProfile?: unknown;
   glossary?: GlossarySyncInput[];
   novelProfiles?: Record<string, unknown>;
@@ -234,6 +238,8 @@ async function ensureWorkspaceSchemaPg(pool: Pool): Promise<void> {
       alter table public.chapters add column if not exists chapter_index integer;
       alter table public.chapters add column if not exists raw_chapter_id bigint;
       alter table public.chapters add column if not exists source_url text;
+      alter table public.chapters add column if not exists revision integer not null default 1;
+      alter table public.chapters add column if not exists translation_status text not null default 'raw';
 
       create index if not exists idx_chapters_novel_order
         on public.chapters (user_id, novel_id, number);
@@ -320,6 +326,32 @@ async function ensureWorkspaceSchemaPg(pool: Pool): Promise<void> {
 
       alter table public.user_preferences drop constraint if exists user_preferences_user_id_fkey;
       alter table public.user_preferences alter column user_id set default '${DEFAULT_WORKSPACE_USER_ID}'::uuid;
+
+      create table if not exists public.translation_jobs (
+        id uuid primary key default gen_random_uuid(),
+        user_id uuid not null default '${DEFAULT_WORKSPACE_USER_ID}'::uuid,
+        novel_id text not null,
+        chapter_id text not null,
+        novel_slug text,
+        chapter_index integer not null default 0,
+        status text not null default 'pending' check (status in ('pending', 'locked', 'done', 'failed', 'cancelled')),
+        priority integer not null default 0,
+        attempts integer not null default 0,
+        max_attempts integer not null default 3,
+        locked_by text,
+        locked_at bigint,
+        last_error text,
+        result_revision integer,
+        created_at bigint not null default (extract(epoch from now()) * 1000)::bigint,
+        updated_at bigint not null default (extract(epoch from now()) * 1000)::bigint
+      );
+
+      create unique index if not exists idx_translation_jobs_active_unique
+        on public.translation_jobs (novel_id, chapter_id)
+        where status in ('pending', 'locked');
+
+      create index if not exists idx_translation_jobs_queue_order
+        on public.translation_jobs (status, priority desc, chapter_index asc, created_at asc);
     `);
     schemaInitializedForUrl = connStr;
   } finally {
@@ -1338,33 +1370,86 @@ export async function handleNovelSyncRequest(
       const targetNovelId = body.novelId?.trim();
       const ownerUserId = body.ownerUserId?.trim() || DEFAULT_WORKSPACE_USER_ID;
       const chapters = Array.isArray(body.chapters) ? body.chapters : [];
+      const allowEmptyOverwrite = Boolean(body.allowEmptyOverwrite);
+      const deltaMode = Boolean(body.deltaMode);
       if (!targetNovelId) {
         res.status(400).json({ error: 'Thiếu novelId.' });
         return;
       }
 
       const now = Date.now();
+      const syncedChapterIds: string[] = [];
+      const conflictChapterIds: string[] = [];
 
       if (pgPool && chapters.length > 0) {
         const client = await pgPool.connect();
         try {
           await client.query('begin');
           for (const ch of chapters) {
+            const fields = ch.fields || (deltaMode ? 'translated' : 'both');
+            if (deltaMode && fields === 'translated') {
+              const incomingTrans = ch.translatedText || '';
+              if (!allowEmptyOverwrite && !incomingTrans.trim()) {
+                syncedChapterIds.push(ch.id);
+                continue;
+              }
+              if (typeof ch.baseUpdatedAt === 'number' && ch.baseUpdatedAt > 0) {
+                const existingRes = await client.query<{ updated_at: string | number }>(
+                  `select updated_at from public.chapters where user_id = $1::uuid and novel_id = $2 and id = $3`,
+                  [ownerUserId, targetNovelId, ch.id]
+                );
+                const cloudTs = existingRes.rows[0] ? Number(existingRes.rows[0].updated_at) : 0;
+                if (cloudTs > ch.baseUpdatedAt + 1000) {
+                  conflictChapterIds.push(ch.id);
+                  continue;
+                }
+              }
+              const updRes = await client.query(
+                `update public.chapters
+                 set title = coalesce(nullif($4, ''), title),
+                     translated_text = $5,
+                     translation_status = case when length(trim($5)) > 0 then 'draft' else translation_status end,
+                     revision = coalesce(revision, 1) + 1,
+                     updated_at = $6
+                 where user_id = $1::uuid and novel_id = $2 and id = $3`,
+                [ownerUserId, targetNovelId, ch.id, ch.title || '', incomingTrans, ch.updatedAt || now]
+              );
+              if ((updRes.rowCount || 0) > 0) {
+                syncedChapterIds.push(ch.id);
+                continue;
+              }
+            }
+
+            const incomingRaw = ch.rawText || '';
+            const incomingTrans = ch.translatedText || '';
             await client.query(
               `insert into public.chapters (
                  id, novel_id, user_id, number, title, raw_text, translated_text,
-                 novel_slug, chapter_index, raw_chapter_id, source_url, updated_at
+                 novel_slug, chapter_index, raw_chapter_id, source_url, translation_status, revision, updated_at
                )
-               values ($1, $2, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+               values ($1, $2, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, $13)
                on conflict (user_id, novel_id, id) do update set
                  number = excluded.number,
                  title = excluded.title,
-                 raw_text = excluded.raw_text,
-                 translated_text = excluded.translated_text,
-                 novel_slug = excluded.novel_slug,
+                 raw_text = case
+                   when $14::text = 'translated' and length(trim(excluded.raw_text)) = 0 then public.chapters.raw_text
+                   else excluded.raw_text
+                 end,
+                 translated_text = case
+                   when not $15::boolean and length(trim(excluded.translated_text)) = 0 and length(trim(public.chapters.translated_text)) > 0
+                     then public.chapters.translated_text
+                   when $14::text = 'raw' then public.chapters.translated_text
+                   else excluded.translated_text
+                 end,
+                 novel_slug = coalesce(excluded.novel_slug, public.chapters.novel_slug),
                  chapter_index = excluded.chapter_index,
-                 raw_chapter_id = excluded.raw_chapter_id,
-                 source_url = excluded.source_url,
+                 raw_chapter_id = coalesce(excluded.raw_chapter_id, public.chapters.raw_chapter_id),
+                 source_url = coalesce(excluded.source_url, public.chapters.source_url),
+                 translation_status = case
+                   when length(trim(excluded.translated_text)) > 0 then 'draft'
+                   else public.chapters.translation_status
+                 end,
+                 revision = coalesce(public.chapters.revision, 1) + 1,
                  updated_at = excluded.updated_at`,
               [
                 ch.id,
@@ -1372,15 +1457,19 @@ export async function handleNovelSyncRequest(
                 ownerUserId,
                 ch.number,
                 ch.title,
-                ch.rawText || '',
-                ch.translatedText || '',
+                incomingRaw,
+                incomingTrans,
                 body.novelSlug || null,
                 ch.number,
                 typeof ch.rawChapterId === 'number' ? ch.rawChapterId : null,
                 ch.sourceUrl || null,
+                incomingTrans.trim() ? 'draft' : 'raw',
                 ch.updatedAt || now,
+                fields,
+                allowEmptyOverwrite,
               ]
             );
+            syncedChapterIds.push(ch.id);
           }
           await client.query('commit');
         } catch (txErr) {
@@ -1389,11 +1478,96 @@ export async function handleNovelSyncRequest(
         } finally {
           client.release();
         }
-        res.status(200).json({ upserted: chapters.length });
+        res.status(200).json({
+          upserted: syncedChapterIds.length,
+          syncedChapterIds,
+          conflictChapterIds,
+        });
         return;
       }
 
       if (adminClient) {
+        if (deltaMode) {
+          for (const ch of chapters) {
+            const fields = ch.fields || 'translated';
+            if (fields === 'translated') {
+              const incomingTrans = ch.translatedText || '';
+              if (!allowEmptyOverwrite && !incomingTrans.trim()) {
+                syncedChapterIds.push(ch.id);
+                continue;
+              }
+              const { data: existingRow, error: readErr } = await adminClient
+                .from('chapters')
+                .select('id, updated_at')
+                .eq('user_id', ownerUserId)
+                .eq('novel_id', targetNovelId)
+                .eq('id', ch.id)
+                .maybeSingle();
+              if (readErr) {
+                res.status(500).json({ error: `Lỗi kiểm tra chương: ${readErr.message}` });
+                return;
+              }
+              if (existingRow) {
+                const cloudTs = Number(existingRow.updated_at) || 0;
+                if (
+                  typeof ch.baseUpdatedAt === 'number' &&
+                  ch.baseUpdatedAt > 0 &&
+                  cloudTs > ch.baseUpdatedAt + 1000
+                ) {
+                  conflictChapterIds.push(ch.id);
+                  continue;
+                }
+                const { error: updErr } = await adminClient
+                  .from('chapters')
+                  .update({
+                    ...(ch.title ? { title: ch.title } : {}),
+                    translated_text: incomingTrans,
+                    updated_at: ch.updatedAt || now,
+                  })
+                  .eq('user_id', ownerUserId)
+                  .eq('novel_id', targetNovelId)
+                  .eq('id', ch.id);
+                if (updErr) {
+                  res.status(500).json({ error: `Lỗi cập nhật bản dịch: ${updErr.message}` });
+                  return;
+                }
+                syncedChapterIds.push(ch.id);
+                continue;
+              }
+            }
+
+            const { error: upErr } = await adminClient.from('chapters').upsert(
+              {
+                id: ch.id,
+                novel_id: targetNovelId,
+                user_id: ownerUserId,
+                number: ch.number,
+                title: ch.title,
+                ...(ch.rawText !== undefined ? { raw_text: ch.rawText } : {}),
+                ...(ch.translatedText !== undefined ? { translated_text: ch.translatedText } : {}),
+                novel_slug: body.novelSlug || null,
+                chapter_index: ch.number,
+                raw_chapter_id: typeof ch.rawChapterId === 'number' ? ch.rawChapterId : null,
+                source_url: ch.sourceUrl || null,
+                updated_at: ch.updatedAt || now,
+              },
+              { onConflict: 'user_id,novel_id,id' }
+            );
+            if (upErr) {
+              res.status(500).json({ error: `Lỗi ghi chương: ${upErr.message}` });
+              return;
+            }
+            syncedChapterIds.push(ch.id);
+          }
+
+          res.status(200).json({
+            upserted: syncedChapterIds.length,
+            syncedChapterIds,
+            conflictChapterIds,
+          });
+          return;
+        }
+
         const rows = chapters.map((ch) => ({
           id: ch.id,
           novel_id: targetNovelId,
@@ -1418,11 +1592,15 @@ export async function handleNovelSyncRequest(
             return;
           }
         }
-        res.status(200).json({ upserted: rows.length });
+        res.status(200).json({
+          upserted: rows.length,
+          syncedChapterIds: rows.map((r) => r.id),
+          conflictChapterIds: [],
+        });
         return;
       }
 
-      res.status(200).json({ upserted: 0 });
+      res.status(200).json({ upserted: 0, syncedChapterIds: [], conflictChapterIds: [] });
       return;
     }
 
@@ -1615,7 +1793,11 @@ export async function handleNovelSyncRequest(
       if (pgPool) {
         await pgPool.query(`delete from public.novels where id = $1`, [novelId]);
       } else if (adminClient) {
-        await adminClient.from('novels').delete().eq('id', novelId);
+        const { error } = await adminClient.from('novels').delete().eq('id', novelId);
+        if (error) {
+          res.status(500).json({ error: `Lỗi xóa truyện: ${error.message}` });
+          return;
+        }
       }
       res.status(200).json({ deleted: true });
       return;
@@ -1634,11 +1816,15 @@ export async function handleNovelSyncRequest(
           [novelId, chapterId]
         );
       } else if (adminClient) {
-        await adminClient
+        const { error } = await adminClient
           .from('chapters')
           .delete()
           .eq('novel_id', novelId)
           .eq('id', chapterId);
+        if (error) {
+          res.status(500).json({ error: `Lỗi xóa chương: ${error.message}` });
+          return;
+        }
       }
       res.status(200).json({ deleted: true });
       return;
@@ -1685,7 +1871,13 @@ export async function handleNovelSyncRequest(
             category: g.category || 'Khác',
             updated_at: now,
           }));
-          await adminClient.from('glossary_entries').upsert(rows, { onConflict: 'user_id,id' });
+          const { error } = await adminClient
+            .from('glossary_entries')
+            .upsert(rows, { onConflict: 'user_id,id' });
+          if (error) {
+            res.status(500).json({ error: `Lỗi đồng bộ từ điển: ${error.message}` });
+            return;
+          }
         }
       }
       res.status(200).json({ synced: entries.length });
@@ -1701,7 +1893,11 @@ export async function handleNovelSyncRequest(
       if (pgPool) {
         await pgPool.query(`delete from public.glossary_entries where id = $1`, [entryId]);
       } else if (adminClient) {
-        await adminClient.from('glossary_entries').delete().eq('id', entryId);
+        const { error } = await adminClient.from('glossary_entries').delete().eq('id', entryId);
+        if (error) {
+          res.status(500).json({ error: `Lỗi xóa mục từ điển: ${error.message}` });
+          return;
+        }
       }
       res.status(200).json({ deleted: true });
       return;

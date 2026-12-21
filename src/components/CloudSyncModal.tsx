@@ -17,11 +17,21 @@ import {
   applyCloudWorkspaceToLocal,
   type CloudWorkspaceSnapshot,
   DEFAULT_WORKSPACE_USER_ID,
+  enqueueTranslationJobs,
+  fetchTranslationJobQueue,
   fetchWorkspaceUnified,
   getServerSyncCapabilities,
   pushWorkspaceUnified,
+  retryFailedTranslationJobs,
+  type TranslationJobQueueSummary,
   type WorkspacePushProgress,
 } from '../services/supabaseSync';
+import {
+  getOutboxSnapshot,
+  type FlushResult,
+  type OutboxSnapshot,
+  subscribeOutbox,
+} from '../utils/syncOutbox';
 
 interface CloudSyncModalProps {
   isOpen: boolean;
@@ -30,8 +40,10 @@ interface CloudSyncModalProps {
   autoSyncEnabled: boolean;
   onToggleAutoSync: (enabled: boolean) => void;
   novels: Novel[];
+  activeNovelId?: string;
   glossary: GlossaryEntry[];
   isDark: boolean;
+  onFlushDeltaOutbox?: () => Promise<FlushResult>;
   onApplyWorkspace: (nextState: {
     novels: Novel[];
     glossary: GlossaryEntry[];
@@ -80,8 +92,10 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   autoSyncEnabled,
   onToggleAutoSync,
   novels,
+  activeNovelId,
   glossary,
   isDark,
+  onFlushDeltaOutbox,
   onApplyWorkspace,
 }) => {
   const [channelMode, setChannelMode] = useState<ChannelMode>('checking');
@@ -94,7 +108,99 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const [outboxSnap, setOutboxSnap] = useState<OutboxSnapshot>(() => getOutboxSnapshot());
+  const [deltaBusy, setDeltaBusy] = useState(false);
+  const [jobSummary, setJobSummary] = useState<TranslationJobQueueSummary | null>(null);
+  const [jobBusy, setJobBusy] = useState(false);
+
   const autoPushedThisOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const unsub = subscribeOutbox(setOutboxSnap);
+    return unsub;
+  }, [isOpen]);
+
+  const loadJobQueueSummary = async () => {
+    try {
+      const summary = await fetchTranslationJobQueue(activeNovelId || undefined);
+      setJobSummary(summary);
+    } catch {
+      setJobSummary(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    void loadJobQueueSummary();
+  }, [isOpen, activeNovelId]);
+
+  const handleFlushDeltaNow = async () => {
+    if (!onFlushDeltaOutbox) return;
+    setDeltaBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await onFlushDeltaOutbox();
+      if (res.failedCount > 0 || res.conflictCount > 0) {
+        setErrorMsg(
+          res.conflictCount > 0
+            ? `Đã lưu ${res.syncedCount} chương; ${res.conflictCount} chương xung đột phiên bản mới hơn trên DB.`
+            : `Đồng bộ delta gặp lỗi (${res.failedCount} chương vẫn ở hàng đợi): ${
+                res.error || 'Lỗi mạng.'
+              }`
+        );
+      } else {
+        setNotice(
+          res.syncedCount > 0
+            ? `Đã đồng bộ delta ${res.syncedCount} chương thay đổi lên Database.`
+            : 'Không có chương thay đổi nào đang chờ trong hàng đợi.'
+        );
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Đồng bộ delta thất bại.');
+    } finally {
+      setDeltaBusy(false);
+    }
+  };
+
+  const handleEnqueueUntranslatedJobs = async () => {
+    const target = novels.find((n) => n.id === activeNovelId) || novels[0];
+    if (!target) return;
+    const untranslated = target.chapters
+      .filter((c) => c.rawText.trim().length > 0 && c.translatedText.trim().length === 0)
+      .map((c) => ({ chapterId: c.id, chapterIndex: c.number }));
+    if (untranslated.length === 0) {
+      setNotice(`"${target.title}" không còn chương chưa dịch nào để xếp vào hàng đợi nền.`);
+      return;
+    }
+    setJobBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await enqueueTranslationJobs(target.id, target.novelSlug, untranslated);
+      setNotice(
+        `Đã xếp ${res.enqueued}/${res.requested} chương chưa dịch của "${target.title}" vào hàng đợi translation_jobs.`
+      );
+      await loadJobQueueSummary();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Không thể xếp hàng đợi nền.');
+    } finally {
+      setJobBusy(false);
+    }
+  };
+
+  const handleRetryFailedJobs = async () => {
+    setJobBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await retryFailedTranslationJobs(activeNovelId || undefined);
+      setNotice(`Đã đưa ${res.retried} job lỗi quay lại hàng đợi chờ xử lý.`);
+      await loadJobQueueSummary();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Không thể thử lại job lỗi.');
+    } finally {
+      setJobBusy(false);
+    }
+  };
 
   const activeUserId = user?.id || DEFAULT_WORKSPACE_USER_ID;
 
@@ -488,6 +594,89 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                     <span>Tải về máy</span>
                   </button>
                 </div>
+              </div>
+
+              {/* Delta Outbox & Background Job Queue */}
+              <div className="pt-3 border-t border-[#E3DDD1] dark:border-[#232725] space-y-3">
+                <div className="rounded-lg border border-[#E3DDD1] dark:border-[#232725] bg-[#FAF7F1] dark:bg-[#141715] p-3 flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="space-y-0.5 text-xs">
+                    <div className="font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                      Hàng đợi đồng bộ Delta (IndexedDB Outbox)
+                    </div>
+                    <p className="text-[11px] text-[#666058] dark:text-[#9D978E] tabular-nums">
+                      {outboxSnap.pendingCount > 0
+                        ? `${outboxSnap.pendingCount} chương thay đổi đang chờ lưu${
+                            outboxSnap.failedCount > 0
+                              ? ` · ${outboxSnap.failedCount} đang chờ thử lại`
+                              : ''
+                          }`
+                        : 'Tất cả thay đổi gần nhất đã được xác nhận lưu lên Database.'}
+                    </p>
+                    {outboxSnap.lastError && (
+                      <p className="text-[11px] text-[#9A3412] dark:text-[#FDBA74]">
+                        {outboxSnap.lastError}
+                      </p>
+                    )}
+                  </div>
+                  {onFlushDeltaOutbox && (
+                    <button
+                      type="button"
+                      disabled={deltaBusy || syncBusy || outboxSnap.pendingCount === 0}
+                      onClick={() => void handleFlushDeltaNow()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold rounded-md border border-[#2C5E4F]/40 bg-[#2C5E4F]/10 text-[#2C5E4F] dark:text-[#86BFA8] hover:bg-[#2C5E4F]/20 disabled:opacity-45 cursor-pointer whitespace-nowrap"
+                    >
+                      {deltaBusy || outboxSnap.isFlushing ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3 h-3" />
+                      )}
+                      <span>Lưu phần thay đổi ngay</span>
+                    </button>
+                  )}
+                </div>
+
+                {jobSummary && (
+                  <div className="rounded-lg border border-[#E3DDD1] dark:border-[#232725] bg-[#FAF7F1] dark:bg-[#141715] p-3 flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="space-y-0.5 text-xs">
+                      <div className="font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                        Hàng đợi dịch nền (translation_jobs)
+                      </div>
+                      {jobSummary.schemaMissing ? (
+                        <p className="text-[11px] text-[#666058] dark:text-[#9D978E]">
+                          Chưa có bảng <code>translation_jobs</code>. Hãy chạy lại file{' '}
+                          <code>supabase/shared_schema.sql</code> trong SQL Editor để bật worker nền.
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-[#666058] dark:text-[#9D978E] tabular-nums">
+                          Chờ: {jobSummary.counts.pending} · Đang chạy: {jobSummary.counts.locked} ·
+                          Xong: {jobSummary.counts.done} · Lỗi: {jobSummary.counts.failed}
+                        </p>
+                      )}
+                    </div>
+                    {!jobSummary.schemaMissing && (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          disabled={jobBusy}
+                          onClick={() => void handleEnqueueUntranslatedJobs()}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold rounded-md border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer whitespace-nowrap"
+                        >
+                          <span>Xếp chương chưa dịch</span>
+                        </button>
+                        {jobSummary.counts.failed > 0 && (
+                          <button
+                            type="button"
+                            disabled={jobBusy}
+                            onClick={() => void handleRetryFailedJobs()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold rounded-md border border-[#9A3412]/35 text-[#9A3412] dark:text-[#FDBA74] hover:bg-[#9A3412]/10 disabled:opacity-45 cursor-pointer whitespace-nowrap"
+                          >
+                            <span>Thử lại job lỗi</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}

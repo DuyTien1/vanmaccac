@@ -853,9 +853,9 @@ export async function syncChapterTextToCloud(
   novel: Novel,
   chapter: Chapter
 ): Promise<void> {
-  if (!supabase) return;
+  if (!supabase) throw new Error('Chưa cấu hình kết nối Supabase.');
   const now = Date.now();
-  await supabase.from('novels').upsert(
+  const { error: novelErr } = await supabase.from('novels').upsert(
     {
       id: novel.id,
       user_id: userId,
@@ -873,8 +873,11 @@ export async function syncChapterTextToCloud(
     },
     { onConflict: 'user_id,id' }
   );
+  if (novelErr) {
+    throw new Error(`Lỗi cập nhật thông tin truyện trên Supabase: ${novelErr.message}`);
+  }
 
-  await supabase.from('chapters').upsert(
+  const { error: chErr } = await supabase.from('chapters').upsert(
     {
       id: chapter.id,
       novel_id: novel.id,
@@ -891,12 +894,15 @@ export async function syncChapterTextToCloud(
     },
     { onConflict: 'user_id,novel_id,id' }
   );
+  if (chErr) {
+    throw new Error(`Lỗi lưu chương lên Supabase: ${chErr.message}`);
+  }
 }
 
 export async function syncNovelAndChaptersToCloud(userId: string, novel: Novel): Promise<void> {
-  if (!supabase) return;
+  if (!supabase) throw new Error('Chưa cấu hình kết nối Supabase.');
   const now = Date.now();
-  await supabase.from('novels').upsert(
+  const { error: novelErr } = await supabase.from('novels').upsert(
     {
       id: novel.id,
       user_id: userId,
@@ -914,6 +920,9 @@ export async function syncNovelAndChaptersToCloud(userId: string, novel: Novel):
     },
     { onConflict: 'user_id,id' }
   );
+  if (novelErr) {
+    throw new Error(`Lỗi đồng bộ thông tin truyện lên Supabase: ${novelErr.message}`);
+  }
 
   const chapterRows: ChapterRow[] = novel.chapters.map((ch) => ({
     id: ch.id,
@@ -931,9 +940,12 @@ export async function syncNovelAndChaptersToCloud(userId: string, novel: Novel):
   }));
 
   for (const batch of chunkArray(chapterRows, 40)) {
-    await supabase.from('chapters').upsert(batch, {
+    const { error: chErr } = await supabase.from('chapters').upsert(batch, {
       onConflict: 'user_id,novel_id,id',
     });
+    if (chErr) {
+      throw new Error(`Lỗi đồng bộ lô chương lên Supabase: ${chErr.message}`);
+    }
   }
 }
 
@@ -1806,7 +1818,7 @@ export async function upsertReadingProgressToCloud(
   if (!isSupabaseConfigured || !supabase || !novelId) return;
   const effectiveUserId = userId || DEFAULT_WORKSPACE_USER_ID;
   const now = Number(progress.updatedAt) || Date.now();
-  await supabase.from('reading_progress').upsert(
+  const { error } = await supabase.from('reading_progress').upsert(
     {
       user_id: effectiveUserId,
       novel_id: novelId,
@@ -1819,7 +1831,239 @@ export async function upsertReadingProgressToCloud(
     },
     { onConflict: 'user_id,novel_id' }
   );
+  if (error) {
+    throw new Error(`Lỗi đồng bộ tiến độ đọc: ${error.message}`);
+  }
 }
+
+export interface DeltaChapterUploadItem {
+  chapterId: string;
+  number: number;
+  title: string;
+  translatedText?: string;
+  rawText?: string;
+  rawChapterId?: number;
+  sourceUrl?: string;
+  fields: 'translated' | 'raw' | 'both';
+  updatedAt: number;
+  baseUpdatedAt?: number;
+}
+
+export interface DeltaChapterUploadResult {
+  syncedChapterIds: string[];
+  conflictChapterIds: string[];
+}
+
+/**
+ * Delta-only sync: sends ONLY changed chapters (and only changed fields like `translated_text`)
+ * instead of re-uploading the entire novel. Strictly checks every database error.
+ */
+export async function syncChapterDeltasToCloud(
+  userId: string,
+  novel: Pick<Novel, 'id' | 'title' | 'novelSlug'>,
+  deltas: DeltaChapterUploadItem[]
+): Promise<DeltaChapterUploadResult> {
+  if (deltas.length === 0) {
+    return { syncedChapterIds: [], conflictChapterIds: [] };
+  }
+
+  // Prefer server delta endpoint when available (atomic Postgres transaction + revision bump)
+  try {
+    const caps = await getServerSyncCapabilities();
+    if (caps.serverSyncAvailable) {
+      const serverRes = await postAdminNovelSync<{
+        upserted: number;
+        syncedChapterIds?: string[];
+        conflictChapterIds?: string[];
+      }>({
+        action: 'upsert_chapters',
+        novelId: novel.id,
+        ownerUserId: userId,
+        novelSlug: novel.novelSlug || null,
+        deltaMode: true,
+        allowEmptyOverwrite: false,
+        chapters: deltas.map((d) => ({
+          id: d.chapterId,
+          number: d.number,
+          title: d.title,
+          ...(d.fields !== 'raw' ? { translatedText: d.translatedText ?? '' } : {}),
+          ...(d.fields !== 'translated' ? { rawText: d.rawText ?? '' } : {}),
+          rawChapterId: typeof d.rawChapterId === 'number' ? d.rawChapterId : null,
+          sourceUrl: d.sourceUrl || null,
+          updatedAt: d.updatedAt,
+          baseUpdatedAt: d.baseUpdatedAt,
+          fields: d.fields,
+        })),
+      });
+      return {
+        syncedChapterIds: serverRes.syncedChapterIds ?? deltas.map((d) => d.chapterId),
+        conflictChapterIds: serverRes.conflictChapterIds ?? [],
+      };
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    const isAuthOrConfig =
+      msg.includes('401') || msg.includes('501') || msg.includes('SERVER_SYNC_UNAVAILABLE');
+    if (!isAuthOrConfig && !isSupabaseConfigured) {
+      throw err;
+    }
+  }
+
+  if (!supabase) {
+    throw new Error('Chưa cấu hình kết nối Supabase.');
+  }
+
+  const syncedChapterIds: string[] = [];
+  const conflictChapterIds: string[] = [];
+  const now = Date.now();
+
+  for (const d of deltas) {
+    if (d.fields === 'translated') {
+      const incoming = d.translatedText ?? '';
+      if (!incoming.trim()) {
+        syncedChapterIds.push(d.chapterId);
+        continue;
+      }
+
+      const { data: existingRow, error: checkErr } = await supabase
+        .from('chapters')
+        .select('id, updated_at')
+        .eq('user_id', userId)
+        .eq('novel_id', novel.id)
+        .eq('id', d.chapterId)
+        .maybeSingle();
+      if (checkErr) {
+        throw new Error(`Lỗi kiểm tra chương trên Supabase: ${checkErr.message}`);
+      }
+
+      if (existingRow) {
+        const cloudTs = Number(existingRow.updated_at) || 0;
+        if (
+          typeof d.baseUpdatedAt === 'number' &&
+          d.baseUpdatedAt > 0 &&
+          cloudTs > d.baseUpdatedAt + 1000
+        ) {
+          conflictChapterIds.push(d.chapterId);
+          continue;
+        }
+        const { error: updErr } = await supabase
+          .from('chapters')
+          .update({
+            ...(d.title ? { title: d.title } : {}),
+            translated_text: incoming,
+            updated_at: d.updatedAt || now,
+          })
+          .eq('user_id', userId)
+          .eq('novel_id', novel.id)
+          .eq('id', d.chapterId);
+        if (updErr) {
+          throw new Error(`Lỗi lưu bản dịch chương "${d.title}": ${updErr.message}`);
+        }
+        syncedChapterIds.push(d.chapterId);
+        continue;
+      }
+    }
+
+    const { error: upErr } = await supabase.from('chapters').upsert(
+      {
+        id: d.chapterId,
+        novel_id: novel.id,
+        user_id: userId,
+        number: d.number,
+        title: d.title,
+        raw_text: d.rawText ?? '',
+        translated_text: d.translatedText ?? '',
+        novel_slug: novel.novelSlug || null,
+        chapter_index: d.number,
+        raw_chapter_id: typeof d.rawChapterId === 'number' ? d.rawChapterId : null,
+        source_url: d.sourceUrl || null,
+        updated_at: d.updatedAt || now,
+      },
+      { onConflict: 'user_id,novel_id,id' }
+    );
+    if (upErr) {
+      throw new Error(`Lỗi lưu chương "${d.title}" lên Supabase: ${upErr.message}`);
+    }
+    syncedChapterIds.push(d.chapterId);
+  }
+
+  return { syncedChapterIds, conflictChapterIds };
+}
+
+export type TranslationJobStatus = 'pending' | 'locked' | 'done' | 'failed' | 'cancelled';
+
+export interface TranslationJobQueueSummary {
+  schemaMissing: boolean;
+  counts: Record<TranslationJobStatus, number>;
+  jobs: Array<{
+    id: string;
+    novelId: string;
+    chapterId: string;
+    novelSlug: string | null;
+    chapterIndex: number;
+    status: TranslationJobStatus;
+    attempts: number;
+    maxAttempts: number;
+    lastError: string | null;
+    updatedAt: number;
+  }>;
+}
+
+async function postJobQueue<T>(body: Record<string, unknown>): Promise<T> {
+  const res = await fetch('/api/jobs/queue', {
+    method: 'POST',
+    headers: buildAdminJsonHeaders(),
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  } catch {
+    payload = {};
+  }
+  if (!res.ok) {
+    throw new Error(
+      typeof payload.error === 'string' && payload.error.trim()
+        ? payload.error
+        : `Lỗi hàng đợi dịch nền (HTTP ${res.status}).`
+    );
+  }
+  return payload as T;
+}
+
+export async function fetchTranslationJobQueue(
+  novelId?: string
+): Promise<TranslationJobQueueSummary> {
+  return postJobQueue<TranslationJobQueueSummary>({
+    action: 'list',
+    ...(novelId ? { novelId } : {}),
+    limit: 40,
+  });
+}
+
+export async function enqueueTranslationJobs(
+  novelId: string,
+  novelSlug: string | undefined,
+  chapters: Array<{ chapterId: string; chapterIndex: number }>
+): Promise<{ enqueued: number; requested: number }> {
+  return postJobQueue<{ enqueued: number; requested: number }>({
+    action: 'enqueue',
+    novelId,
+    novelSlug: novelSlug || null,
+    chapters,
+  });
+}
+
+export async function retryFailedTranslationJobs(
+  novelId?: string
+): Promise<{ retried: number }> {
+  return postJobQueue<{ retried: number }>({
+    action: 'retry',
+    ...(novelId ? { novelId } : {}),
+  });
+}
+
 
 
 
