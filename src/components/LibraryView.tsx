@@ -660,7 +660,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
 
         {/* Top-Right Pill Actions */}
         {isAdmin ? (
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
             {onOpenRawSource && (
               <button
                 type="button"
@@ -1143,7 +1143,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
       {/* Main Catalog Workspace (8 cols) + Sticky Queue Sidebar (4 cols) */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
         {/* Left Main Catalog Column (8 cols) */}
-        <div className="lg:col-span-8 space-y-5">
+        <div className="lg:col-span-8 min-w-0 space-y-5">
           {/* Tendly Toolbar: Category Filters + Search + List/Feed Switcher */}
           <div className="tendly-card p-4 space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1890,7 +1890,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                 const galleryCount = buildNovelGallery(novel).length;
 
                 return (
-                  <article key={novel.id} className="tendly-card p-5 sm:p-6 space-y-5">
+                  <article key={novel.id} className="tendly-card p-5 sm:p-6 space-y-5 min-w-0">
                     <div className="flex flex-col sm:flex-row gap-5">
                       {/* Smart Adaptive Cover Container */}
                       <div
@@ -2047,8 +2047,8 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                         </div>
 
                         {/* Title + Admin Actions */}
-                        <div className="flex flex-wrap items-start justify-between gap-3">
-                          <h3 className="font-display text-2xl sm:text-[1.75rem] font-semibold text-[var(--ink)] leading-snug text-balance">
+                        <div className="space-y-2.5 min-w-0">
+                          <h3 className="font-display text-2xl sm:text-[1.75rem] font-semibold text-[var(--ink)] leading-snug text-balance min-w-0 break-words">
                             {novel.chapters.length > 0 ? (
                               <button
                                 type="button"
@@ -2075,7 +2075,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                             )}
                           </h3>
 
-                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full w-full">
                             {novel.chapters.length > 0 && (
                               <button
                                 type="button"

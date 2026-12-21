@@ -26,7 +26,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   const [needsSetup, setNeedsSetup] = useState(false);
   const [envConfigured, setEnvConfigured] = useState(false);
 
-  const [username, setUsername] = useState('admin');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -38,6 +38,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     let active = true;
     setCheckingStatus(true);
     setErrorMsg(null);
+    setUsername('');
     setPassword('');
     setConfirmPassword('');
     setShowPassword(false);
@@ -210,7 +211,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                   autoComplete="username"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="admin"
+                  placeholder="Nhập tên tài khoản"
                   className="w-full px-3 py-2 text-sm rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] focus:outline-none focus:border-[#2C5E4F] dark:focus:border-[#5B9A84]"
                 />
               </div>
