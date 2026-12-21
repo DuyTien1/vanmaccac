@@ -61,7 +61,9 @@ interface AISettingsViewProps {
 
 const GEMINI_MODELS = [
   { id: 'gemini-4-hydrogen', label: 'gemini-4-hydrogen (Nhanh & Cân bằng)' },
+  { id: 'gemini-helium', label: 'gemini-helium (Tốc độ cao · Hỗ trợ Free)' },
   { id: 'gemini-3.5-flash-lite', label: 'gemini-3.5-flash-lite (Siêu nhẹ & Tiết kiệm)' },
+  { id: 'gemini-3.1-flash-lite', label: 'gemini-3.1-flash-lite (Nhẹ & Ổn định · Hỗ trợ Free)' },
   { id: 'gemini-4-neon', label: 'gemini-4-neon (Văn phong sâu sắc)' },
   { id: 'gemini-4-carbon', label: 'gemini-4-carbon (Phân tích chuyên sâu)' },
 ];

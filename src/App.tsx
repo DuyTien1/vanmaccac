@@ -2485,6 +2485,7 @@ export default function App() {
             onUpdateChapterTranslation={(nId, cId, text) =>
               handleUpdateChapterText(nId, cId, 'translated', text)
             }
+            onBatchUpdateChapters={handleBatchUpdateChapters}
             onOpenAuditor={() => navigateToView('auditor')}
             onExportNovel={(nId, cId) => {
               if (!isAdmin) {

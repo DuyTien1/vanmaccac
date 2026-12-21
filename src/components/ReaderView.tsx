@@ -20,6 +20,7 @@ import {
   Pause,
   Play,
   Plus,
+  Replace,
   Search,
   SearchCheck,
   Settings2,
@@ -98,6 +99,11 @@ interface ReaderViewProps {
   onToggleDark: () => void;
   onSelectChapter: (novelId: string, chapterId: string) => void;
   onUpdateChapterTranslation: (novelId: string, chapterId: string, translatedText: string) => void;
+  onBatchUpdateChapters?: (
+    novelId: string,
+    target: 'translated' | 'raw',
+    updates: Record<string, string>
+  ) => void;
   onOpenAuditor: () => void;
   onExportNovel: (novelId: string, chapterId: string) => void;
   aiConfig: AIConfig;
@@ -135,6 +141,38 @@ function loadAllProgress(): Record<string, NovelReadingProgress> {
 
 const HANZI_SEGMENT_RE = /([\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]+)/g;
 
+function escapeRegExpLiteral(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function countOccurrencesInText(text: string, needle: string, caseSensitive: boolean): number {
+  if (!text || !needle) return 0;
+  const flags = caseSensitive ? 'g' : 'gi';
+  const re = new RegExp(escapeRegExpLiteral(needle), flags);
+  let count = 0;
+  while (re.exec(text) !== null) {
+    count += 1;
+  }
+  return count;
+}
+
+function replaceAllInText(
+  text: string,
+  needle: string,
+  replacement: string,
+  caseSensitive: boolean
+): { nextText: string; count: number } {
+  if (!text || !needle) return { nextText: text, count: 0 };
+  const flags = caseSensitive ? 'g' : 'gi';
+  const re = new RegExp(escapeRegExpLiteral(needle), flags);
+  let count = 0;
+  const nextText = text.replace(re, () => {
+    count += 1;
+    return replacement;
+  });
+  return { nextText, count };
+}
+
 export const ReaderView: React.FC<ReaderViewProps> = ({
   isAdmin = false,
   novels,
@@ -144,6 +182,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onToggleDark,
   onSelectChapter,
   onUpdateChapterTranslation,
+  onBatchUpdateChapters,
   onOpenAuditor,
   onExportNovel,
   aiConfig,
@@ -268,20 +307,73 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [lookupCopied, setLookupCopied] = useState(false);
   const [inlinePolishOpen, setInlinePolishOpen] = useState(false);
   const [inlinePolishBusy, setInlinePolishBusy] = useState(false);
+  const [replaceOpen, setReplaceOpen] = useState(false);
+  const [replaceFrom, setReplaceFrom] = useState('');
+  const [replaceTo, setReplaceTo] = useState('');
+  const [replaceCaseSensitive, setReplaceCaseSensitive] = useState(true);
+  const [replaceConfirmNovel, setReplaceConfirmNovel] = useState(false);
+
+  const lookupCardRef = useRef<HTMLDivElement>(null);
+  const lookupTermRef = useRef<string>('');
+  const isLookupSubpanelOpenRef = useRef<boolean>(false);
+  const quickAddHanziInputRef = useRef<HTMLInputElement>(null);
+  const quickAddViInputRef = useRef<HTMLInputElement>(null);
+  const replaceToInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    lookupTermRef.current = lookupTerm;
+  }, [lookupTerm]);
+
+  useEffect(() => {
+    isLookupSubpanelOpenRef.current =
+      quickAddOpen || quickNoteOpen || replaceOpen || inlinePolishOpen;
+  }, [quickAddOpen, quickNoteOpen, replaceOpen, inlinePolishOpen]);
+
+  useEffect(() => {
+    if (!quickAddOpen) return;
+    const t = window.setTimeout(() => {
+      if (quickAddHanzi && !quickAddVi) {
+        quickAddViInputRef.current?.focus();
+      } else if (!quickAddHanzi && quickAddVi) {
+        quickAddHanziInputRef.current?.focus();
+      } else {
+        quickAddHanziInputRef.current?.focus();
+      }
+    }, 30);
+    return () => window.clearTimeout(t);
+  }, [quickAddOpen]);
+
+  useEffect(() => {
+    if (!replaceOpen) return;
+    const t = window.setTimeout(() => {
+      replaceToInputRef.current?.focus();
+    }, 30);
+    return () => window.clearTimeout(t);
+  }, [replaceOpen]);
 
   useEffect(() => {
     let timer: number | undefined;
     const handleSelectionChange = () => {
       if (timer) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
+        // Never collapse or overwrite the popup while user is interacting with a form inside it
+        if (isLookupSubpanelOpenRef.current) return;
+        const activeEl = document.activeElement;
+        if (activeEl && lookupCardRef.current?.contains(activeEl)) return;
+
         const sel = window.getSelection?.();
         if (!sel || sel.isCollapsed) return;
-        const text = sel.toString().replace(/\s+/g, ' ').trim();
-        if (!text || text.length < 1 || text.length > 240) return;
         const anchorNode = sel.anchorNode;
-        if (!articleRef.current || !anchorNode || !articleRef.current.contains(anchorNode)) {
+        if (!anchorNode) return;
+        if (lookupCardRef.current?.contains(anchorNode)) return;
+        if (!articleRef.current || !articleRef.current.contains(anchorNode)) {
           return;
         }
+        const text = sel.toString().replace(/\s+/g, ' ').trim();
+        if (!text || text.length < 1 || text.length > 240) return;
+        // Ignore duplicate selectionchange events for the exact same selected text
+        if (text === lookupTermRef.current) return;
+
         const anchorEl =
           anchorNode.nodeType === Node.ELEMENT_NODE
             ? (anchorNode as Element)
@@ -292,6 +384,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         setLookupTerm(text);
         setQuickAddOpen(false);
         setQuickNoteOpen(false);
+        setReplaceOpen(false);
+        setReplaceConfirmNovel(false);
+        setReplaceFrom(text);
+        setReplaceTo('');
         setQuickNoteSaved(false);
         setQuickNoteText('');
         setLookupCopied(false);
@@ -490,6 +586,29 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
     return [...exact, ...partial].slice(0, 5);
   }, [lookupTerm, scopedGlossary]);
+
+  const replaceTarget: 'translated' | 'raw' = viewMode === 'raw' ? 'raw' : 'translated';
+
+  const replaceStats = useMemo(() => {
+    const needle = replaceFrom;
+    if (!replaceOpen || !novel || !chapter || !needle) {
+      return { chapterMatches: 0, novelMatches: 0, novelChapters: 0 };
+    }
+    const currentText = replaceTarget === 'raw' ? chapter.rawText : chapter.translatedText;
+    const chapterMatches = countOccurrencesInText(currentText || '', needle, replaceCaseSensitive);
+    let novelMatches = 0;
+    let novelChapters = 0;
+    for (const ch of novel.chapters) {
+      const t = replaceTarget === 'raw' ? ch.rawText : ch.translatedText;
+      if (!t) continue;
+      const c = countOccurrencesInText(t, needle, replaceCaseSensitive);
+      if (c > 0) {
+        novelMatches += c;
+        novelChapters += 1;
+      }
+    }
+    return { chapterMatches, novelMatches, novelChapters };
+  }, [replaceOpen, novel, chapter, replaceFrom, replaceTarget, replaceCaseSensitive]);
 
   const activeReferenceSample = useMemo(
     () => resolveReferenceStyleSample(novels, novelProfile),
@@ -3765,6 +3884,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       {/* Inline Glossary Lookup Card on Text Selection */}
       {lookupTerm && !showAutoScrollBar && (
         <div
+          ref={lookupCardRef}
           role="region"
           aria-label="Tra cứu nhanh từ điển"
           style={{
@@ -3772,12 +3892,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             borderColor: theme.border,
             color: theme.text,
           }}
-          className={`fixed bottom-[76px] md:bottom-5 left-1/2 -translate-x-1/2 w-[min(94vw,520px)] rounded-xl border shadow-xl p-3.5 space-y-2.5 font-sans-ui text-xs ${
+          className={`fixed bottom-[76px] md:bottom-5 left-1/2 -translate-x-1/2 w-[min(94vw,540px)] max-h-[75vh] overflow-y-auto rounded-xl border shadow-xl p-3.5 space-y-2.5 font-sans-ui text-xs ${
             settings.zenMode ? 'z-[56]' : 'z-40'
           }`}
         >
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
               <div style={{ color: theme.muted }} className="text-[10.5px] uppercase tracking-wider font-semibold">
                 Tra nhanh từ điển
               </div>
@@ -3785,7 +3905,32 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 “{lookupTerm}”
               </div>
             </div>
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex flex-wrap items-center gap-1 shrink-0">
+              {isAdmin && chapter && (chapter.translatedText || chapter.rawText) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !replaceOpen;
+                    setReplaceOpen(next);
+                    if (next) {
+                      setReplaceFrom((prev) => prev || lookupTerm);
+                      setReplaceConfirmNovel(false);
+                    }
+                    setQuickNoteOpen(false);
+                    setQuickAddOpen(false);
+                    setInlinePolishOpen(false);
+                  }}
+                  style={{
+                    borderColor: replaceOpen ? theme.accent : theme.border,
+                    color: replaceOpen ? theme.accent : theme.heading,
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border hover:opacity-80 cursor-pointer text-[11px]"
+                  title="Thay thế cụm từ đã bôi đen trong chương này hoặc toàn bộ truyện"
+                >
+                  <Replace className="w-3 h-3" />
+                  <span>Thay thế</span>
+                </button>
+              )}
               {isAdmin && chapter?.translatedText && (
                 <button
                   type="button"
@@ -3793,6 +3938,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     setInlinePolishOpen((v) => !v);
                     setQuickNoteOpen(false);
                     setQuickAddOpen(false);
+                    setReplaceOpen(false);
+                    setReplaceConfirmNovel(false);
                   }}
                   style={{
                     borderColor: inlinePolishOpen ? theme.accent : theme.border,
@@ -3811,6 +3958,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   setQuickNoteOpen((v) => !v);
                   setQuickAddOpen(false);
                   setInlinePolishOpen(false);
+                  setReplaceOpen(false);
+                  setReplaceConfirmNovel(false);
                   setQuickNoteSaved(false);
                 }}
                 style={{
@@ -3858,6 +4007,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   setQuickAddOpen(false);
                   setQuickNoteOpen(false);
                   setInlinePolishOpen(false);
+                  setReplaceOpen(false);
+                  setReplaceConfirmNovel(false);
                 }}
                 aria-label="Đóng tra cứu"
                 className="p-1 rounded-md opacity-70 hover:opacity-100 cursor-pointer"
@@ -3866,6 +4017,208 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               </button>
             </div>
           </div>
+
+          {replaceOpen && isAdmin && novel && chapter && (
+            <div
+              style={{ borderColor: theme.border }}
+              className="rounded-lg border p-2.5 space-y-2 bg-black/[0.02] dark:bg-white/[0.03]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span style={{ color: theme.heading }} className="text-[11px] font-semibold">
+                  Thay thế cụm từ ({replaceTarget === 'raw' ? 'Bản gốc' : 'Bản dịch'})
+                </span>
+                <label
+                  style={{ color: theme.muted }}
+                  className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer select-none"
+                >
+                  <input
+                    type="checkbox"
+                    checked={replaceCaseSensitive}
+                    onChange={(e) => {
+                      setReplaceCaseSensitive(e.target.checked);
+                      setReplaceConfirmNovel(false);
+                    }}
+                    className="rounded"
+                  />
+                  <span>Phân biệt hoa/thường</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                <div className="space-y-0.5">
+                  <label style={{ color: theme.muted }} className="block text-[10px]">
+                    Cụm từ cần thay
+                  </label>
+                  <input
+                    type="text"
+                    value={replaceFrom}
+                    onChange={(e) => {
+                      setReplaceFrom(e.target.value);
+                      setReplaceConfirmNovel(false);
+                    }}
+                    placeholder="Cụm từ gốc..."
+                    style={{
+                      borderColor: theme.border,
+                      backgroundColor: theme.surfaceBg,
+                      color: theme.heading,
+                    }}
+                    className="w-full h-8 px-2 rounded-md border text-[11.5px] focus:outline-none"
+                  />
+                </div>
+                <div className="space-y-0.5">
+                  <label style={{ color: theme.muted }} className="block text-[10px]">
+                    Thay bằng
+                  </label>
+                  <input
+                    ref={replaceToInputRef}
+                    type="text"
+                    value={replaceTo}
+                    onChange={(e) => {
+                      setReplaceTo(e.target.value);
+                      setReplaceConfirmNovel(false);
+                    }}
+                    placeholder="Nhập cụm từ mới..."
+                    style={{
+                      borderColor: theme.border,
+                      backgroundColor: theme.surfaceBg,
+                      color: theme.heading,
+                    }}
+                    className="w-full h-8 px-2 rounded-md border text-[11.5px] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div style={{ color: theme.muted }} className="text-[11px] tabular-nums">
+                {replaceFrom ? (
+                  <>
+                    Chương này: <strong style={{ color: theme.heading }}>{replaceStats.chapterMatches}</strong> vị trí · Toàn bộ truyện:{' '}
+                    <strong style={{ color: theme.heading }}>{replaceStats.novelMatches}</strong> vị trí ({replaceStats.novelChapters} chương)
+                  </>
+                ) : (
+                  'Nhập cụm từ cần tìm để xem số vị trí khớp.'
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReplaceOpen(false);
+                    setReplaceConfirmNovel(false);
+                  }}
+                  style={{ color: theme.muted }}
+                  className="px-2 py-1 rounded text-[11px] hover:opacity-80 cursor-pointer"
+                >
+                  Đóng
+                </button>
+                <button
+                  type="button"
+                  disabled={!replaceFrom || replaceFrom === replaceTo || replaceStats.chapterMatches === 0}
+                  onClick={() => {
+                    const sourceText =
+                      (replaceTarget === 'raw' ? chapter.rawText : chapter.translatedText) || '';
+                    const { nextText, count } = replaceAllInText(
+                      sourceText,
+                      replaceFrom,
+                      replaceTo,
+                      replaceCaseSensitive
+                    );
+                    if (count === 0) return;
+                    if (replaceTarget === 'raw') {
+                      if (onBatchUpdateChapters) {
+                        onBatchUpdateChapters(novel.id, 'raw', { [chapter.id]: nextText });
+                      }
+                    } else {
+                      onUpdateChapterTranslation(novel.id, chapter.id, nextText);
+                    }
+                    setStatusMsg(
+                      `Đã thay thế "${replaceFrom}" → "${replaceTo}" (${count} vị trí) trong ${chapter.title}.`
+                    );
+                    window.setTimeout(() => setStatusMsg(null), 3200);
+                    setReplaceConfirmNovel(false);
+                    setReplaceOpen(false);
+                    setLookupTerm(replaceTo.trim() || '');
+                  }}
+                  style={{ borderColor: theme.accent, color: theme.accent }}
+                  className="px-2.5 py-1 rounded-md border text-[11px] font-semibold hover:opacity-85 disabled:opacity-45 cursor-pointer tabular-nums"
+                >
+                  Thay chương này ({replaceStats.chapterMatches})
+                </button>
+
+                {onBatchUpdateChapters &&
+                  (replaceConfirmNovel ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setReplaceConfirmNovel(false)}
+                        style={{ color: theme.muted }}
+                        className="px-2 py-1 rounded text-[11px] hover:opacity-80 cursor-pointer"
+                      >
+                        Hủy
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!replaceFrom || replaceFrom === replaceTo || replaceStats.novelMatches === 0}
+                        onClick={() => {
+                          const updates: Record<string, string> = {};
+                          const previousTexts: Record<string, string> = {};
+                          let totalCount = 0;
+                          for (const ch of novel.chapters) {
+                            const src = (replaceTarget === 'raw' ? ch.rawText : ch.translatedText) || '';
+                            if (!src) continue;
+                            const { nextText, count } = replaceAllInText(
+                              src,
+                              replaceFrom,
+                              replaceTo,
+                              replaceCaseSensitive
+                            );
+                            if (count > 0) {
+                              updates[ch.id] = nextText;
+                              previousTexts[ch.id] = src;
+                              totalCount += count;
+                            }
+                          }
+                          const changedChapters = Object.keys(updates).length;
+                          if (changedChapters === 0) {
+                            setReplaceConfirmNovel(false);
+                            return;
+                          }
+                          saveBulkEditSnapshot({
+                            novelId: novel.id,
+                            novelTitle: novel.title,
+                            target: replaceTarget,
+                            label: `Thay "${replaceFrom}" → "${replaceTo}"`,
+                            previousTexts,
+                          });
+                          onBatchUpdateChapters(novel.id, replaceTarget, updates);
+                          setStatusMsg(
+                            `Đã thay thế "${replaceFrom}" → "${replaceTo}" (${totalCount} vị trí trên ${changedChapters} chương).`
+                          );
+                          window.setTimeout(() => setStatusMsg(null), 4000);
+                          setReplaceConfirmNovel(false);
+                          setReplaceOpen(false);
+                          setLookupTerm(replaceTo.trim() || '');
+                        }}
+                        style={{ backgroundColor: '#9A3412', color: '#FBF9F5' }}
+                        className="px-2.5 py-1 rounded-md text-[11px] font-semibold hover:opacity-90 disabled:opacity-45 cursor-pointer tabular-nums"
+                      >
+                        Xác nhận thay {replaceStats.novelChapters} chương
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!replaceFrom || replaceFrom === replaceTo || replaceStats.novelMatches === 0}
+                      onClick={() => setReplaceConfirmNovel(true)}
+                      style={{ backgroundColor: theme.accent, color: theme.accentText }}
+                      className="px-2.5 py-1 rounded-md text-[11px] font-semibold hover:opacity-90 disabled:opacity-45 cursor-pointer tabular-nums"
+                    >
+                      Thay cả truyện ({replaceStats.novelMatches})
+                    </button>
+                  ))}
+              </div>
+            </div>
+          )}
 
           {inlinePolishOpen && isAdmin && novel && chapter && (
             <div
@@ -4068,7 +4421,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               {!quickAddOpen ? (
                 <button
                   type="button"
-                  onClick={() => setQuickAddOpen(true)}
+                  onClick={() => {
+                    setQuickAddOpen(true);
+                    setQuickNoteOpen(false);
+                    setInlinePolishOpen(false);
+                    setReplaceOpen(false);
+                    setReplaceConfirmNovel(false);
+                  }}
                   style={{ color: theme.accent }}
                   className="inline-flex items-center gap-1 text-[11px] font-semibold hover:underline cursor-pointer"
                 >
@@ -4076,60 +4435,88 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   <span>Thêm nhanh thuật ngữ này vào từ điển</span>
                 </button>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center">
-                  <input
-                    type="text"
-                    value={quickAddHanzi}
-                    onChange={(e) => setQuickAddHanzi(e.target.value)}
-                    placeholder="Hán tự"
-                    style={{ borderColor: theme.border, color: theme.heading }}
-                    className="sm:col-span-3 h-8 px-2 rounded-md border bg-transparent text-[11px] focus:outline-none"
-                  />
-                  <input
-                    type="text"
-                    value={quickAddVi}
-                    onChange={(e) => setQuickAddVi(e.target.value)}
-                    placeholder="Nghĩa / Tên Việt"
-                    style={{ borderColor: theme.border, color: theme.heading }}
-                    className="sm:col-span-4 h-8 px-2 rounded-md border bg-transparent text-[11px] focus:outline-none"
-                  />
-                  <select
-                    value={quickAddCategory}
-                    onChange={(e) =>
-                      setQuickAddCategory(e.target.value as GlossaryEntry['category'])
-                    }
-                    style={{ borderColor: theme.border, color: theme.heading, backgroundColor: theme.surfaceBg }}
-                    className="sm:col-span-3 h-8 px-1.5 rounded-md border text-[11px] focus:outline-none"
-                  >
-                    <option value="Nhân vật">Nhân vật</option>
-                    <option value="Cảnh giới">Cảnh giới</option>
-                    <option value="Tông môn">Tông môn</option>
-                    <option value="Công pháp">Công pháp</option>
-                    <option value="Pháp bảo">Pháp bảo</option>
-                    <option value="Địa danh">Địa danh</option>
-                    <option value="Xưng hô">Xưng hô</option>
-                    <option value="Khác">Khác</option>
-                  </select>
-                  <button
-                    type="button"
-                    disabled={!quickAddHanzi.trim() || !quickAddVi.trim()}
-                    onClick={() => {
-                      onAddGlossaryEntry(
-                        quickAddHanzi.trim(),
-                        quickAddVi.trim(),
-                        quickAddCategory,
-                        novel.id
-                      );
-                      setStatusMsg(`Đã thêm "${quickAddVi.trim()}" (${quickAddHanzi.trim()}) vào từ điển.`);
-                      window.setTimeout(() => setStatusMsg(null), 2000);
-                      setQuickAddOpen(false);
-                    }}
-                    style={{ backgroundColor: theme.accent, color: theme.accentText }}
-                    className="sm:col-span-2 h-8 px-2 rounded-md font-semibold text-[11px] disabled:opacity-45 cursor-pointer"
-                  >
-                    Lưu
-                  </button>
-                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!quickAddHanzi.trim() || !quickAddVi.trim()) return;
+                    onAddGlossaryEntry(
+                      quickAddHanzi.trim(),
+                      quickAddVi.trim(),
+                      quickAddCategory,
+                      novel.id
+                    );
+                    setStatusMsg(`Đã thêm "${quickAddVi.trim()}" (${quickAddHanzi.trim()}) vào từ điển.`);
+                    window.setTimeout(() => setStatusMsg(null), 2400);
+                    setQuickAddOpen(false);
+                  }}
+                  className="space-y-1.5"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center">
+                    <input
+                      ref={quickAddHanziInputRef}
+                      type="text"
+                      value={quickAddHanzi}
+                      onChange={(e) => setQuickAddHanzi(e.target.value)}
+                      placeholder="Hán tự"
+                      style={{
+                        borderColor: theme.border,
+                        backgroundColor: theme.surfaceBg,
+                        color: theme.heading,
+                      }}
+                      className="sm:col-span-4 h-8 px-2 rounded-md border text-[11px] focus:outline-none"
+                    />
+                    <input
+                      ref={quickAddViInputRef}
+                      type="text"
+                      value={quickAddVi}
+                      onChange={(e) => setQuickAddVi(e.target.value)}
+                      placeholder="Nghĩa / Tên Việt"
+                      style={{
+                        borderColor: theme.border,
+                        backgroundColor: theme.surfaceBg,
+                        color: theme.heading,
+                      }}
+                      className="sm:col-span-5 h-8 px-2 rounded-md border text-[11px] focus:outline-none"
+                    />
+                    <select
+                      aria-label="Phân loại từ điển"
+                      value={quickAddCategory}
+                      onChange={(e) =>
+                        setQuickAddCategory(e.target.value as GlossaryEntry['category'])
+                      }
+                      style={{
+                        borderColor: theme.border,
+                        color: theme.heading,
+                        backgroundColor: theme.surfaceBg,
+                      }}
+                      className="sm:col-span-3 h-8 px-1.5 rounded-md border text-[11px] focus:outline-none"
+                    >
+                      <option value="Nhân Vật">Nhân Vật</option>
+                      <option value="Cảnh Giới">Cảnh Giới</option>
+                      <option value="Tông Môn">Tông Môn</option>
+                      <option value="Công Pháp">Công Pháp</option>
+                      <option value="Khác">Khác</option>
+                    </select>
+                  </div>
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setQuickAddOpen(false)}
+                      style={{ color: theme.muted }}
+                      className="px-2 py-1 rounded text-[11px] hover:opacity-80 cursor-pointer"
+                    >
+                      Hủy
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={!quickAddHanzi.trim() || !quickAddVi.trim()}
+                      style={{ backgroundColor: theme.accent, color: theme.accentText }}
+                      className="h-7 px-3 rounded-md font-semibold text-[11px] disabled:opacity-45 cursor-pointer"
+                    >
+                      Lưu
+                    </button>
+                  </div>
+                </form>
               )}
             </div>
           )}
