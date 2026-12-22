@@ -30,6 +30,13 @@ import type {
   NovelReadingProgress,
 } from './types/xianxia';
 import {
+  buildNonSecretFreeOpenAISettings,
+  createDefaultFreeOpenAIConfig,
+  DEFAULT_FREE_OPENAI_MODEL,
+  FREE_OPENAI_PRESETS,
+  sanitizeFreeOpenAIPresetId,
+} from './utils/freeOpenAIPresets';
+import {
   type DbKeyVaultState,
   DEFAULT_XINGCHI_MODELS,
   fetchDbKeyVault,
@@ -135,11 +142,13 @@ const DEFAULT_AI_CONFIG: AIConfig = {
     temperature: 0.25,
     chunkChars: 2200,
   },
+  freeOpenAI: createDefaultFreeOpenAIConfig(),
 };
 
 function sanitizeProvider(raw: unknown): AIProviderType {
   if (raw === 'xingchi') return 'xingchi';
   if (raw === 'index_translate') return 'index_translate';
+  if (raw === 'free_openai') return 'free_openai';
   return 'gemini';
 }
 
@@ -147,6 +156,9 @@ function getDefaultModelForProvider(cfg: AIConfig, provider: AIProviderType): st
   if (provider === 'gemini') return cfg.geminiModel || 'gemini-4-hydrogen';
   if (provider === 'index_translate') {
     return cfg.indexTranslate?.model || 'Index-Translate-35B-A3B';
+  }
+  if (provider === 'free_openai') {
+    return cfg.freeOpenAI?.model || DEFAULT_FREE_OPENAI_MODEL;
   }
   return cfg.xingchi.model || 'gpt-6.1-sol';
 }
@@ -229,6 +241,56 @@ function mergeSavedAIConfig(saved: Partial<AIConfig> | null | undefined): AIConf
         ? Math.min(6000, Math.max(600, Math.round(Number(saved.indexTranslate?.chunkChars))))
         : DEFAULT_AI_CONFIG.indexTranslate.chunkChars,
     },
+    freeOpenAI: (() => {
+      const def = createDefaultFreeOpenAIConfig();
+      const raw = saved.freeOpenAI;
+      if (!raw || typeof raw !== 'object') return def;
+      const presetId = sanitizeFreeOpenAIPresetId(raw.presetId);
+      const presetMeta = FREE_OPENAI_PRESETS.find((p) => p.id === presetId) || FREE_OPENAI_PRESETS[0];
+      const filterKeys = (list: unknown): GeminiKeyItem[] =>
+        Array.isArray(list)
+          ? (list as GeminiKeyItem[])
+              .filter((k) => k && typeof k.key === 'string' && k.key.trim().length > 0)
+              .map((k) => ({ ...k, source: 'local' as const }))
+          : [];
+      const profiles: NonNullable<AIConfig['freeOpenAI']['profiles']> = {};
+      if (raw.profiles && typeof raw.profiles === 'object') {
+        for (const p of FREE_OPENAI_PRESETS) {
+          const item = raw.profiles[p.id];
+          if (!item || typeof item !== 'object') continue;
+          profiles[p.id] = {
+            baseUrl: typeof item.baseUrl === 'string' ? item.baseUrl.trim() : p.baseUrl,
+            model: typeof item.model === 'string' ? item.model.trim() : p.defaultModel,
+            apiKeys: filterKeys(item.apiKeys),
+            temperature: Number.isFinite(Number(item.temperature))
+              ? Math.min(1.5, Math.max(0, Number(item.temperature)))
+              : p.recommendedTemperature,
+            chunkChars: Number.isFinite(Number(item.chunkChars))
+              ? Math.min(8000, Math.max(600, Math.round(Number(item.chunkChars))))
+              : p.recommendedChunkChars,
+          };
+        }
+      }
+      return {
+        presetId,
+        baseUrl:
+          typeof raw.baseUrl === 'string' && (raw.baseUrl.trim() || presetId === 'custom')
+            ? raw.baseUrl.trim()
+            : presetMeta.baseUrl,
+        model:
+          typeof raw.model === 'string' && (raw.model.trim() || presetId === 'custom')
+            ? raw.model.trim()
+            : presetMeta.defaultModel,
+        apiKeys: filterKeys(raw.apiKeys),
+        temperature: Number.isFinite(Number(raw.temperature))
+          ? Math.min(1.5, Math.max(0, Number(raw.temperature)))
+          : presetMeta.recommendedTemperature,
+        chunkChars: Number.isFinite(Number(raw.chunkChars))
+          ? Math.min(8000, Math.max(600, Math.round(Number(raw.chunkChars))))
+          : presetMeta.recommendedChunkChars,
+        profiles,
+      };
+    })(),
   };
 
   const primaryProvider = sanitizeProvider(saved.primarySlot?.provider || base.activeProvider);
@@ -458,6 +520,7 @@ export default function App() {
         temperature: cfg.indexTranslate.temperature,
         chunkChars: cfg.indexTranslate.chunkChars,
       },
+      freeOpenAI: buildNonSecretFreeOpenAISettings(cfg.freeOpenAI),
     });
 
   const refreshDbKeyVault = useCallback(async () => {
@@ -515,6 +578,44 @@ export default function App() {
             // Keep any optional self-hosted apiKey entered locally; never pulled from ai_settings
             apiKey: prev.indexTranslate?.apiKey || '',
           },
+          freeOpenAI: (() => {
+            const remote = mergedSettings?.freeOpenAI;
+            if (!remote) return prev.freeOpenAI;
+            const mergedProfiles: NonNullable<AIConfig['freeOpenAI']['profiles']> = {
+              ...(prev.freeOpenAI.profiles || {}),
+            };
+            if (remote.profiles && typeof remote.profiles === 'object') {
+              for (const p of FREE_OPENAI_PRESETS) {
+                const rp = remote.profiles[p.id];
+                if (!rp) continue;
+                const localProfile = mergedProfiles[p.id];
+                mergedProfiles[p.id] = {
+                  baseUrl: rp.baseUrl ?? localProfile?.baseUrl ?? p.baseUrl,
+                  model: rp.model ?? localProfile?.model ?? p.defaultModel,
+                  apiKeys: localProfile?.apiKeys || [],
+                  temperature: rp.temperature ?? localProfile?.temperature ?? p.recommendedTemperature,
+                  chunkChars: rp.chunkChars ?? localProfile?.chunkChars ?? p.recommendedChunkChars,
+                };
+              }
+            }
+            const nextPresetId = sanitizeFreeOpenAIPresetId(
+              remote.presetId || prev.freeOpenAI.presetId
+            );
+            const activeKeys =
+              nextPresetId === prev.freeOpenAI.presetId
+                ? prev.freeOpenAI.apiKeys || []
+                : mergedProfiles[nextPresetId]?.apiKeys || [];
+            return {
+              ...prev.freeOpenAI,
+              presetId: nextPresetId,
+              baseUrl: remote.baseUrl ?? prev.freeOpenAI.baseUrl,
+              model: remote.model ?? prev.freeOpenAI.model,
+              temperature: remote.temperature ?? prev.freeOpenAI.temperature,
+              chunkChars: remote.chunkChars ?? prev.freeOpenAI.chunkChars,
+              apiKeys: activeKeys,
+              profiles: mergedProfiles,
+            };
+          })(),
         };
 
         lastSavedDbSettingsSigRef.current = buildNonSecretSettingsSig(nextConfig);
@@ -626,7 +727,9 @@ export default function App() {
     void loadNovelsFromIndexedDB([]).then(({ novels: storedNovels, source }) => {
       if (!active) return;
       if (source !== 'fallback') {
-        const cleaned = storedNovels.filter((n) => !LEGACY_SAMPLE_IDS.has(n.id));
+        const cleaned = deduplicateWorkspaceNovels(
+          storedNovels.filter((n) => !LEGACY_SAMPLE_IDS.has(n.id))
+        );
         if (cleaned.length !== storedNovels.length) {
           LEGACY_SAMPLE_IDS.forEach((id) => {
             void removeOutboxEntriesForNovel(id);
@@ -1041,6 +1144,7 @@ export default function App() {
 
     const geminiAttempts = attempts.filter((a) => !a.provider || a.provider === 'gemini');
     const xingchiAttempts = attempts.filter((a) => a.provider === 'xingchi');
+    const freeOpenAIAttempts = attempts.filter((a) => a.provider === 'free_openai');
 
     setAiConfig((prev) => {
       const nextGeminiKeys = applyVaultAttempts(prev.geminiKeys, geminiAttempts);
@@ -1050,6 +1154,45 @@ export default function App() {
         nextXingchiKeys.find((k) => k.source !== 'db' && k.status === 'ready')?.key ||
         '';
 
+      let nextFreeOpenAI = prev.freeOpenAI;
+      if (freeOpenAIAttempts.length > 0) {
+        const succeededFreeKeyId = freeOpenAIAttempts.find((a) => a.status === 'success')?.keyId;
+        const nextFreeKeys = (prev.freeOpenAI.apiKeys || []).map((k, idx) => {
+          const match =
+            freeOpenAIAttempts.find((a) => (a.keyId ? a.keyId === k.id : a.index === idx)) ||
+            undefined;
+          if (!match) {
+            if (succeededFreeKeyId && k.id !== succeededFreeKeyId && k.status === 'active') {
+              return { ...k, status: 'ready' as const };
+            }
+            return k;
+          }
+          if (match.status === 'success') {
+            return {
+              ...k,
+              status: 'active' as const,
+              usageCount: k.usageCount + 1,
+              lastUsedAt: Date.now(),
+              lastError: undefined,
+            };
+          }
+          return {
+            ...k,
+            status:
+              match.status === 'quota_exhausted'
+                ? ('quota_exhausted' as const)
+                : match.status === 'invalid'
+                ? ('invalid' as const)
+                : k.status,
+            lastError: match.message,
+          };
+        });
+        nextFreeOpenAI = {
+          ...prev.freeOpenAI,
+          apiKeys: nextFreeKeys,
+        };
+      }
+
       return {
         ...prev,
         geminiKeys: nextGeminiKeys,
@@ -1058,6 +1201,7 @@ export default function App() {
           apiKeys: nextXingchiKeys,
           bearerToken: activeLocalXingchiKey || (nextXingchiKeys.some((k) => k.source === 'db') ? '' : prev.xingchi.bearerToken),
         },
+        freeOpenAI: nextFreeOpenAI,
       };
     });
   };

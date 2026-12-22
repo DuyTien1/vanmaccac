@@ -94,7 +94,7 @@ export function recordModelCallStat(params: {
 }
 
 export function recordKeyCooldown(
-  provider: 'gemini' | 'xingchi',
+  provider: 'gemini' | 'xingchi' | 'free_openai',
   maskedKey: string,
   retryAfterMs?: number
 ): void {
@@ -116,7 +116,7 @@ export function recordKeyCooldown(
   scheduleFlush();
 }
 
-export function clearKeyCooldown(provider: 'gemini' | 'xingchi', maskedKey: string): void {
+export function clearKeyCooldown(provider: 'gemini' | 'xingchi' | 'free_openai', maskedKey: string): void {
   if (!maskedKey) return;
   const store = readStore();
   const id = `${provider}:${maskedKey}`;
@@ -127,7 +127,7 @@ export function clearKeyCooldown(provider: 'gemini' | 'xingchi', maskedKey: stri
 }
 
 export function getActiveCooldownUntil(
-  provider: 'gemini' | 'xingchi',
+  provider: 'gemini' | 'xingchi' | 'free_openai',
   maskedKey: string
 ): number {
   const store = readStore();

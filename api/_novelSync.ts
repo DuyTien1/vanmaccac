@@ -505,12 +505,186 @@ function isSameServerNovel(a: ServerNovelItem, b: ServerNovelItem): boolean {
   const ch1B = b.chapters.find((c) => c.number === 1) || b.chapters[0];
   const t1A = normServerText(ch1A?.title);
   const t1B = normServerText(ch1B?.title);
-  return Boolean(t1A && t1B && t1A === t1B);
+  if (t1A && t1B && t1A === t1B) return true;
+
+  const rawFpA = serverTextFp(ch1A?.rawText);
+  const rawFpB = serverTextFp(ch1B?.rawText);
+  if (rawFpA && rawFpB && rawFpA === rawFpB) return true;
+
+  const transFpA = serverTextFp(ch1A?.translatedText);
+  const transFpB = serverTextFp(ch1B?.translatedText);
+  return Boolean(transFpA && transFpB && transFpA === transFpB);
+}
+
+const SERVER_CJK_RE = /[\u3400-\u9FFF]/;
+
+function normServerChNum(v: unknown): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+}
+
+function normServerRawId(v: unknown): number | null {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function stripServerChPrefix(title?: string | null): string {
+  return normServerText(title)
+    .replace(/^(?:chương|chuong|hồi|hoi|chapter|ch\.?)\s*\d+\s*[:.\-–—]?\s*/i, '')
+    .replace(/^第\s*[0-9零一二三四五六七八九十百千万]+\s*[章回节]\s*[:：.\-–—]?\s*/i, '')
+    .trim();
+}
+
+function serverTextFp(text?: string | null): string {
+  if (!text) return '';
+  const compact = text.replace(/\s+/g, '');
+  return compact.length >= 40 ? compact.slice(0, 64).toLowerCase() : '';
+}
+
+function pickServerChTitle(a?: string | null, b?: string | null, preferB = false): string {
+  const p = (a || '').trim();
+  const s = (b || '').trim();
+  if (!p) return s;
+  if (!s) return p;
+  const pCjk = SERVER_CJK_RE.test(p);
+  const sCjk = SERVER_CJK_RE.test(s);
+  if (pCjk && !sCjk) return s;
+  if (!pCjk && sCjk) return p;
+  const pGen = stripServerChPrefix(p).length === 0;
+  const sGen = stripServerChPrefix(s).length === 0;
+  if (pGen && !sGen) return s;
+  if (!pGen && sGen) return p;
+  return preferB ? s : p;
+}
+
+function areServerChaptersDup(
+  a: ServerChapterItem,
+  b: ServerChapterItem,
+  forceSameNumber: boolean
+): boolean {
+  if (a.id === b.id) return true;
+  const rA = normServerRawId(a.rawChapterId);
+  const rB = normServerRawId(b.rawChapterId);
+  if (rA !== null && rB !== null && rA === rB) return true;
+
+  const nA = normServerChNum(a.number);
+  const nB = normServerChNum(b.number);
+  if (nA === 0 || nB === 0 || nA !== nB) return false;
+  if (forceSameNumber) return true;
+
+  const hasTA = a.translatedText.trim().length > 0;
+  const hasTB = b.translatedText.trim().length > 0;
+  const hasRA = a.rawText.trim().length > 0;
+  const hasRB = b.rawText.trim().length > 0;
+  if (!hasTA || !hasTB || !hasRA || !hasRB) return true;
+
+  const tA = normServerText(a.title);
+  const tB = normServerText(b.title);
+  if (tA && tB && tA === tB) return true;
+  const cA = stripServerChPrefix(a.title);
+  const cB = stripServerChPrefix(b.title);
+  if (!cA || !cB || cA === cB) return true;
+
+  const fpRA = serverTextFp(a.rawText);
+  const fpRB = serverTextFp(b.rawText);
+  if (fpRA && fpRB && fpRA === fpRB) return true;
+  const fpTA = serverTextFp(a.translatedText);
+  const fpTB = serverTextFp(b.translatedText);
+  return Boolean(fpTA && fpTB && fpTA === fpTB);
+}
+
+function mergeServerChapter(cur: ServerChapterItem, ch: ServerChapterItem): ServerChapterItem {
+  const curHasTrans = cur.translatedText.trim().length > 0;
+  const chHasTrans = ch.translatedText.trim().length > 0;
+  const curHasRaw = cur.rawText.trim().length > 0;
+  const chHasRaw = ch.rawText.trim().length > 0;
+  const chIsNewer = ch.updatedAt > cur.updatedAt;
+  const rawChapterId = normServerRawId(cur.rawChapterId) ?? normServerRawId(ch.rawChapterId) ?? undefined;
+  return {
+    ...cur,
+    number: normServerChNum(cur.number) || normServerChNum(ch.number) || 1,
+    title: pickServerChTitle(cur.title, ch.title, chIsNewer),
+    translatedText:
+      curHasTrans && !chHasTrans
+        ? cur.translatedText
+        : !curHasTrans && chHasTrans
+        ? ch.translatedText
+        : chIsNewer
+        ? ch.translatedText
+        : cur.translatedText,
+    rawText:
+      curHasRaw && !chHasRaw
+        ? cur.rawText
+        : !curHasRaw && chHasRaw
+        ? ch.rawText
+        : chIsNewer
+        ? ch.rawText
+        : cur.rawText,
+    ...(typeof rawChapterId === 'number' ? { rawChapterId } : {}),
+    ...(cur.sourceUrl || ch.sourceUrl ? { sourceUrl: cur.sourceUrl || ch.sourceUrl } : {}),
+    updatedAt: Math.max(cur.updatedAt, ch.updatedAt),
+  };
+}
+
+function mergeServerChapterLists(
+  primaryList: ServerChapterItem[],
+  secondaryList: ServerChapterItem[],
+  forceSameNumber: boolean
+): ServerChapterItem[] {
+  const chapters: ServerChapterItem[] = [];
+  const byId = new Map<string, number>();
+  const byRawId = new Map<number, number>();
+  const byNum = new Map<number, number[]>();
+
+  const indexCh = (ch: ServerChapterItem, i: number) => {
+    if (ch.id && !byId.has(ch.id)) byId.set(ch.id, i);
+    const rawId = normServerRawId(ch.rawChapterId);
+    if (rawId !== null && !byRawId.has(rawId)) byRawId.set(rawId, i);
+    const num = normServerChNum(ch.number);
+    if (num > 0) {
+      const list = byNum.get(num) || [];
+      list.push(i);
+      byNum.set(num, list);
+    }
+  };
+
+  const pushOne = (ch: ServerChapterItem, forceNum: boolean) => {
+    if (!ch || !ch.id) return;
+    let mIdx = byId.get(ch.id);
+    const rawId = normServerRawId(ch.rawChapterId);
+    if (mIdx === undefined && rawId !== null) mIdx = byRawId.get(rawId);
+    if (mIdx === undefined) {
+      const num = normServerChNum(ch.number);
+      const candidates = num > 0 ? byNum.get(num) : undefined;
+      if (candidates && candidates.length > 0) {
+        mIdx = candidates.find((i) => areServerChaptersDup(chapters[i], ch, forceNum));
+      }
+    }
+    if (mIdx !== undefined) {
+      chapters[mIdx] = mergeServerChapter(chapters[mIdx], ch);
+      const mergedRawId = normServerRawId(chapters[mIdx].rawChapterId);
+      if (mergedRawId !== null && !byRawId.has(mergedRawId)) byRawId.set(mergedRawId, mIdx);
+    } else {
+      const ni = chapters.length;
+      chapters.push(ch);
+      indexCh(ch, ni);
+    }
+  };
+
+  for (const ch of primaryList) pushOne(ch, false);
+  for (const ch of secondaryList) pushOne(ch, forceSameNumber);
+
+  chapters.sort((a, b) => a.number - b.number || a.id.localeCompare(b.id));
+  return chapters;
 }
 
 function deduplicateServerNovels(novels: ServerNovelItem[]): ServerNovelItem[] {
   const result: ServerNovelItem[] = [];
-  for (const item of novels) {
+  for (const rawItem of novels) {
+    const item: ServerNovelItem = {
+      ...rawItem,
+      chapters: mergeServerChapterLists(rawItem.chapters, [], false),
+    };
     const idx = result.findIndex((existing) => isSameServerNovel(existing, item));
     if (idx === -1) {
       result.push(item);
@@ -526,56 +700,7 @@ function deduplicateServerNovels(novels: ServerNovelItem[]): ServerNovelItem[] {
         ? [item, existing]
         : [existing, item];
 
-    const chapters = [...primary.chapters];
-    const byId = new Map<string, number>();
-    const byNum = new Map<number, number[]>();
-    const indexCh = (ch: ServerChapterItem, i: number) => {
-      if (!byId.has(ch.id)) byId.set(ch.id, i);
-      const list = byNum.get(ch.number) || [];
-      list.push(i);
-      byNum.set(ch.number, list);
-    };
-    chapters.forEach((c, i) => indexCh(c, i));
-
-    for (const ch of secondary.chapters) {
-      let mIdx = byId.get(ch.id);
-      if (mIdx === undefined && primary.id !== secondary.id) {
-        const candidates = byNum.get(ch.number);
-        if (candidates && candidates.length === 1) mIdx = candidates[0];
-      }
-      if (mIdx !== undefined) {
-        const cur = chapters[mIdx];
-        const curHasTrans = cur.translatedText.trim().length > 0;
-        const chHasTrans = ch.translatedText.trim().length > 0;
-        const curHasRaw = cur.rawText.trim().length > 0;
-        const chHasRaw = ch.rawText.trim().length > 0;
-        chapters[mIdx] = {
-          ...cur,
-          translatedText:
-            curHasTrans && !chHasTrans
-              ? cur.translatedText
-              : !curHasTrans && chHasTrans
-              ? ch.translatedText
-              : ch.updatedAt > cur.updatedAt
-              ? ch.translatedText
-              : cur.translatedText,
-          rawText:
-            curHasRaw && !chHasRaw
-              ? cur.rawText
-              : !curHasRaw && chHasRaw
-              ? ch.rawText
-              : ch.updatedAt > cur.updatedAt
-              ? ch.rawText
-              : cur.rawText,
-          updatedAt: Math.max(cur.updatedAt, ch.updatedAt),
-        };
-      } else {
-        const ni = chapters.length;
-        chapters.push(ch);
-        indexCh(ch, ni);
-      }
-    }
-    chapters.sort((a, b) => a.number - b.number || a.id.localeCompare(b.id));
+    const chapters = mergeServerChapterLists(primary.chapters, secondary.chapters, true);
 
     result[idx] = {
       ...primary,

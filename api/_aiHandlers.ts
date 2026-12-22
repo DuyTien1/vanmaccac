@@ -1430,3 +1430,365 @@ export async function handleIndexTranslateRequest(
     });
   }
 }
+
+const DEFAULT_FREE_OPENAI_BASE_URL = 'https://api.siliconflow.cn/v1';
+const DEFAULT_FREE_OPENAI_MODEL = 'tencent/Hunyuan-MT-7B';
+
+function maskApiKeySafe(key: string): string {
+  const clean = key.trim();
+  if (clean.length <= 8) return `${clean.slice(0, 2)}***${clean.slice(-2)}`;
+  return `${clean.slice(0, 4)}...${clean.slice(-4)}`;
+}
+
+function normalizeOpenAIChatUrl(rawBaseUrl: string): string {
+  const parsed = validateExternalHttpsUrl(rawBaseUrl.trim() || DEFAULT_FREE_OPENAI_BASE_URL);
+  if (parsed.username || parsed.password) {
+    throw new Error('URL endpoint không được chứa thông tin đăng nhập trực tiếp.');
+  }
+  let cleanPath = parsed.pathname.replace(/\/+$/, '');
+  if (!cleanPath.endsWith('/chat/completions')) {
+    if (!cleanPath || cleanPath === '/') {
+      cleanPath = '/v1/chat/completions';
+    } else if (cleanPath.endsWith('/v1') || /\/v\d+$/.test(cleanPath)) {
+      cleanPath = `${cleanPath}/chat/completions`;
+    } else {
+      cleanPath = `${cleanPath}/chat/completions`;
+    }
+  }
+  return `${parsed.origin}${cleanPath}`;
+}
+
+export async function handleFreeOpenAIRequest(
+  req: ApiRequestLike,
+  res: ApiResponseLike
+): Promise<void> {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Method Not Allowed' });
+    return;
+  }
+
+  if (!requireAdminAuth(req, res)) {
+    return;
+  }
+
+  try {
+    const body = parseJsonBody<{
+      prompt?: string;
+      systemInstruction?: string;
+      baseUrl?: string;
+      model?: string;
+      apiKeys?: unknown;
+      apiKey?: string;
+      temperature?: number;
+      startIndexOffset?: number;
+      presetId?: string;
+    }>(req);
+
+    const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+    const systemInstruction =
+      typeof body.systemInstruction === 'string' ? body.systemInstruction.trim() : '';
+    const rawBaseUrl =
+      typeof body.baseUrl === 'string' && body.baseUrl.trim()
+        ? body.baseUrl.trim()
+        : DEFAULT_FREE_OPENAI_BASE_URL;
+    const model =
+      typeof body.model === 'string' && body.model.trim()
+        ? body.model.trim().slice(0, 140)
+        : DEFAULT_FREE_OPENAI_MODEL;
+    const rawTemp = Number(body.temperature);
+    const temperature = Number.isFinite(rawTemp)
+      ? Math.min(1.5, Math.max(0, rawTemp))
+      : 0.25;
+    const presetLabel =
+      typeof body.presetId === 'string' && body.presetId.trim()
+        ? body.presetId.trim().slice(0, 32).toUpperCase()
+        : 'FREE_OPENAI';
+
+    if (!prompt.trim()) {
+      res.status(400).json({ error: 'Thiếu nội dung prompt gửi tới API miễn phí.' });
+      return;
+    }
+
+    let endpointUrl: string;
+    try {
+      endpointUrl = normalizeOpenAIChatUrl(rawBaseUrl);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Base URL không hợp lệ.',
+      });
+      return;
+    }
+
+    const parsedEndpoint = new URL(endpointUrl);
+    const hostname = parsedEndpoint.hostname.toLowerCase();
+
+    const collectedKeys: string[] = [];
+    const seen = new Set<string>();
+    const pushKey = (candidate: unknown) => {
+      if (typeof candidate !== 'string') return;
+      const clean = candidate.trim();
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      collectedKeys.push(clean);
+    };
+
+    if (Array.isArray(body.apiKeys)) {
+      for (const item of body.apiKeys) {
+        if (typeof item === 'string') {
+          pushKey(item);
+        } else if (item && typeof item === 'object' && 'key' in item) {
+          pushKey((item as { key?: unknown }).key);
+        }
+      }
+    }
+    pushKey(body.apiKey);
+
+    // Allow empty key only for custom endpoints that do not require auth
+    const keyList = collectedKeys.length > 0 ? collectedKeys.slice(0, 20) : [''];
+    const rawOffset = Number(body.startIndexOffset);
+    const startOffset =
+      Number.isFinite(rawOffset) && keyList.length > 0
+        ? ((Math.floor(rawOffset) % keyList.length) + keyList.length) % keyList.length
+        : 0;
+    const orderedIndices = keyList.map((_, i) => (startOffset + i) % keyList.length);
+
+    const messages: Array<{ role: 'system' | 'user'; content: string }> = [];
+    if (systemInstruction) {
+      messages.push({ role: 'system', content: systemInstruction });
+    }
+    messages.push({ role: 'user', content: prompt });
+
+    const payload = JSON.stringify({
+      model,
+      messages,
+      temperature,
+      stream: false,
+    });
+
+    const isOpenRouter = hostname === 'openrouter.ai' || hostname.endsWith('.openrouter.ai');
+    const isBilibiliIndex = hostname.includes('index-translate.bilibili.com');
+    const maxTries = Math.min(orderedIndices.length, 6);
+    const deadline = Date.now() + 50000;
+    const startedAt = Date.now();
+    const attempts: Array<{
+      index: number;
+      maskedKey: string;
+      status: 'success' | 'quota_exhausted' | 'invalid' | 'error';
+      message?: string;
+      latencyMs: number;
+    }> = [];
+
+    let lastStatus = 502;
+    let lastErrorText = 'API miễn phí không phản hồi.';
+    let lastErrorCode = 'UPSTREAM_ERROR';
+
+    for (let tryIdx = 0; tryIdx < maxTries; tryIdx += 1) {
+      const keyIndex = orderedIndices[tryIdx];
+      const currentKey = keyList[keyIndex];
+      const masked = currentKey ? maskApiKeySafe(currentKey) : 'no-key';
+      const remainingMs = deadline - Date.now();
+      if (remainingMs < 4000) {
+        lastStatus = 504;
+        lastErrorCode = 'TIMEOUT';
+        lastErrorText = `Hết thời gian chờ khi gọi ${presetLabel} (${model}).`;
+        break;
+      }
+
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (currentKey) {
+        headers['Authorization'] = `Bearer ${currentKey}`;
+      } else if (isBilibiliIndex) {
+        headers['Authorization'] = 'Bearer not-needed';
+      }
+      if (isBilibiliIndex) {
+        headers['User-Agent'] = 'Index-Translate-Client/1.0';
+      }
+      if (isOpenRouter) {
+        headers['HTTP-Referer'] = 'https://vanmaccac.app';
+        headers['X-Title'] = 'Van Mac Cac';
+      }
+
+      const attemptStart = Date.now();
+      const timeoutMs = Math.min(34000, Math.max(6000, remainingMs - 1500));
+
+      try {
+        const upstream = await xingchiHttpRequest(endpointUrl, {
+          method: 'POST',
+          headers,
+          body: payload,
+          timeoutMs,
+        });
+
+        const attemptLatency = Date.now() - attemptStart;
+        const rawText = upstream.text || '';
+
+        if (!upstream.ok) {
+          let errMsg = '';
+          try {
+            const parsedErr = JSON.parse(rawText) as {
+              error?: { message?: string } | string;
+              message?: string;
+            };
+            if (typeof parsedErr.error === 'string') {
+              errMsg = parsedErr.error;
+            } else if (parsedErr.error && typeof parsedErr.error.message === 'string') {
+              errMsg = parsedErr.error.message;
+            } else if (typeof parsedErr.message === 'string') {
+              errMsg = parsedErr.message;
+            }
+          } catch {
+            errMsg = '';
+          }
+
+          const safeDetail = sanitizeErrorDetail(
+            errMsg || rawText.slice(0, 260) || `HTTP ${upstream.status}`
+          );
+          lastStatus = upstream.status;
+          lastErrorText = safeDetail;
+
+          if (upstream.status === 429) {
+            lastErrorCode = 'QUOTA_EXHAUSTED';
+            attempts.push({
+              index: keyIndex,
+              maskedKey: masked,
+              status: 'quota_exhausted',
+              message: safeDetail,
+              latencyMs: attemptLatency,
+            });
+            if (tryIdx + 1 < maxTries) continue;
+            break;
+          }
+
+          if (upstream.status === 401 || upstream.status === 403) {
+            lastErrorCode = 'AUTH_ERROR';
+            attempts.push({
+              index: keyIndex,
+              maskedKey: masked,
+              status: 'invalid',
+              message: safeDetail,
+              latencyMs: attemptLatency,
+            });
+            if (tryIdx + 1 < maxTries) continue;
+            break;
+          }
+
+          lastErrorCode = upstream.status === 504 ? 'TIMEOUT' : 'UPSTREAM_ERROR';
+          attempts.push({
+            index: keyIndex,
+            maskedKey: masked,
+            status: 'error',
+            message: safeDetail,
+            latencyMs: attemptLatency,
+          });
+          if (
+            (upstream.status === 502 || upstream.status === 503 || upstream.status === 504) &&
+            tryIdx + 1 < maxTries
+          ) {
+            continue;
+          }
+          break;
+        }
+
+        let text = '';
+        if (rawText.trim().startsWith('data:')) {
+          const sse = extractSseText(rawText);
+          if (sse.error) {
+            lastStatus = 502;
+            lastErrorCode = 'UPSTREAM_ERROR';
+            lastErrorText = sanitizeErrorDetail(sse.error);
+            attempts.push({
+              index: keyIndex,
+              maskedKey: masked,
+              status: 'error',
+              message: lastErrorText,
+              latencyMs: attemptLatency,
+            });
+            break;
+          }
+          text = sse.text;
+        } else {
+          try {
+            const data = JSON.parse(rawText) as Record<string, unknown>;
+            text = extractResponsesText(data);
+          } catch {
+            lastStatus = 502;
+            lastErrorCode = 'UPSTREAM_ERROR';
+            lastErrorText = sanitizeErrorDetail(
+              `Endpoint trả về dữ liệu không phải JSON hợp lệ: ${rawText.slice(0, 180)}`
+            );
+            attempts.push({
+              index: keyIndex,
+              maskedKey: masked,
+              status: 'error',
+              message: lastErrorText,
+              latencyMs: attemptLatency,
+            });
+            break;
+          }
+        }
+
+        if (!text.trim()) {
+          lastStatus = 502;
+          lastErrorCode = 'UPSTREAM_ERROR';
+          lastErrorText = `${presetLabel} trả về nội dung rỗng.`;
+          attempts.push({
+            index: keyIndex,
+            maskedKey: masked,
+            status: 'error',
+            message: lastErrorText,
+            latencyMs: attemptLatency,
+          });
+          break;
+        }
+
+        attempts.push({
+          index: keyIndex,
+          maskedKey: masked,
+          status: 'success',
+          latencyMs: attemptLatency,
+        });
+
+        res.status(200).json({
+          text,
+          provider: 'free_openai',
+          model,
+          usedKeyIndex: keyIndex,
+          attempts,
+          latencyMs: Date.now() - startedAt,
+        });
+        return;
+      } catch (err) {
+        const attemptLatency = Date.now() - attemptStart;
+        lastStatus = 504;
+        lastErrorCode = 'TIMEOUT';
+        lastErrorText = sanitizeErrorDetail(
+          err instanceof Error ? err.message : `Lỗi kết nối tới ${presetLabel}.`
+        );
+        attempts.push({
+          index: keyIndex,
+          maskedKey: masked,
+          status: 'error',
+          message: lastErrorText,
+          latencyMs: attemptLatency,
+        });
+        if (tryIdx + 1 < maxTries && deadline - Date.now() > 8000) {
+          continue;
+        }
+        break;
+      }
+    }
+
+    res.status(lastStatus).json({
+      error: `[${presetLabel} · ${lastErrorCode} · HTTP ${lastStatus}] ${lastErrorText}`,
+      errorCode: lastErrorCode,
+      attempts,
+      latencyMs: Date.now() - startedAt,
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Lỗi nội bộ khi gọi API miễn phí.',
+    });
+  }
+}

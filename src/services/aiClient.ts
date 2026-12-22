@@ -3,6 +3,7 @@ import type {
   AIModelSlot,
   AIProviderType,
   CharacterPairRule,
+  FreeOpenAIConfig,
   GeminiKeyItem,
   GlossaryEntry,
   HanVietLevel,
@@ -14,6 +15,12 @@ import type {
   XingchiConfig,
 } from '../types/xianxia';
 import {
+  buildNonSecretFreeOpenAISettings,
+  DEFAULT_FREE_OPENAI_BASE_URL,
+  DEFAULT_FREE_OPENAI_MODEL,
+  getFreeOpenAIPreset,
+} from '../utils/freeOpenAIPresets';
+import {
   clearKeyCooldown,
   getActiveCooldownUntil,
   recordKeyCooldown,
@@ -22,7 +29,7 @@ import {
 
 export interface KeyAttemptLog {
   keyId?: string;
-  provider?: 'gemini' | 'xingchi';
+  provider?: 'gemini' | 'xingchi' | 'free_openai';
   index: number;
   maskedKey: string;
   source: 'db' | 'vault' | 'server_env';
@@ -51,6 +58,7 @@ export interface DbKeyVaultState {
     geminiModel: string;
     xingchi: Partial<XingchiConfig>;
     indexTranslate?: Partial<IndexTranslateConfig>;
+    freeOpenAI?: Partial<FreeOpenAIConfig>;
   } | null;
 }
 
@@ -487,6 +495,7 @@ export async function saveDbAiSettings(config: AIConfig): Promise<void> {
           temperature: config.indexTranslate.temperature,
           chunkChars: config.indexTranslate.chunkChars,
         },
+        freeOpenAI: buildNonSecretFreeOpenAISettings(config.freeOpenAI),
       },
     }),
   });
@@ -1326,10 +1335,139 @@ async function callIndexTranslateWithModel(
   };
 }
 
+let freeOpenAIRoundRobinCursor = 0;
+
+async function callFreeOpenAIWithModel(
+  prompt: string,
+  systemInstruction: string,
+  config: AIConfig,
+  modelName: string,
+  startIndexOffset?: number
+): Promise<AICompletionResult> {
+  const freeCfg = config.freeOpenAI;
+  const preset = getFreeOpenAIPreset(freeCfg?.presetId);
+  const rawKeys = (freeCfg?.apiKeys || []).filter(
+    (k) => k && typeof k.key === 'string' && k.key.trim().length > 0 && k.status !== 'invalid'
+  );
+  const activeOrReady = rawKeys.filter((k) => {
+    if (k.status === 'quota_exhausted') return false;
+    return getActiveCooldownUntil('free_openai', k.masked) === 0;
+  });
+  const orderedKeys =
+    activeOrReady.length > 0
+      ? activeOrReady
+      : rawKeys.length > 0
+      ? rawKeys
+      : [];
+
+  if (preset.requiresKey && orderedKeys.length === 0) {
+    throw new Error(
+      `Chưa có API key hợp lệ cho ${preset.name}. Vui lòng mở Cài đặt AI → API Miễn Phí để thêm key.`
+    );
+  }
+
+  const effectiveOffset =
+    typeof startIndexOffset === 'number'
+      ? startIndexOffset
+      : orderedKeys.length > 0
+      ? freeOpenAIRoundRobinCursor++ % orderedKeys.length
+      : 0;
+
+  const reqStart = Date.now();
+  const res = await fetch('/api/ai/free-openai', {
+    method: 'POST',
+    headers: buildAdminJsonHeaders(),
+    body: JSON.stringify({
+      prompt,
+      systemInstruction,
+      presetId: preset.id,
+      baseUrl: freeCfg?.baseUrl?.trim() || preset.baseUrl || DEFAULT_FREE_OPENAI_BASE_URL,
+      model: modelName || preset.defaultModel || DEFAULT_FREE_OPENAI_MODEL,
+      apiKeys: orderedKeys.map((k) => k.key!.trim()),
+      temperature:
+        typeof freeCfg?.temperature === 'number'
+          ? freeCfg.temperature
+          : preset.recommendedTemperature,
+      startIndexOffset: effectiveOffset,
+    }),
+  });
+
+  const data = await safeReadJson<{
+    text?: string;
+    error?: string;
+    code?: string;
+    errorCode?: string;
+    model?: string;
+    usedKeyIndex?: number;
+    attempts?: Array<{
+      index: number;
+      maskedKey: string;
+      status: 'success' | 'quota_exhausted' | 'invalid' | 'error';
+      message?: string;
+      latencyMs?: number;
+    }>;
+    latencyMs?: number;
+  }>(res, `${preset.shortName} (${modelName})`);
+
+  const elapsed = typeof data.latencyMs === 'number' ? data.latencyMs : Date.now() - reqStart;
+  const mappedAttempts: KeyAttemptLog[] = (data.attempts || []).map((a) => {
+    const matched = orderedKeys[a.index];
+    if (a.status === 'quota_exhausted' && a.maskedKey && a.maskedKey !== 'no-key') {
+      recordKeyCooldown('free_openai', a.maskedKey);
+    } else if (a.status === 'success' && a.maskedKey && a.maskedKey !== 'no-key') {
+      clearKeyCooldown('free_openai', a.maskedKey);
+    }
+    return {
+      keyId: matched?.id,
+      provider: 'free_openai',
+      index: a.index,
+      maskedKey: a.maskedKey,
+      source: 'vault',
+      status: a.status,
+      message: a.message,
+      latencyMs: a.latencyMs,
+    };
+  });
+
+  if (!res.ok) {
+    recordModelCallStat({
+      provider: 'free_openai',
+      model: modelName,
+      ok: false,
+      latencyMs: elapsed,
+      rateLimited: res.status === 429 || data.errorCode === 'QUOTA_EXHAUSTED',
+    });
+    handleIfAdminAuthFailure(res.status, data);
+    const err = new Error(data.error || `${preset.shortName} lỗi HTTP ${res.status}`) as Error & {
+      keyAttempts?: KeyAttemptLog[];
+    };
+    err.keyAttempts = mappedAttempts;
+    throw err;
+  }
+
+  recordModelCallStat({
+    provider: 'free_openai',
+    model: data.model || modelName,
+    ok: true,
+    latencyMs: elapsed,
+  });
+
+  return {
+    text: data.text ?? '',
+    provider: 'free_openai',
+    model: data.model || modelName,
+    usedKeyIndex: data.usedKeyIndex,
+    keyAttempts: mappedAttempts,
+  };
+}
+
 function getSlotDefaultModel(config: AIConfig, provider: AIProviderType): string {
   if (provider === 'gemini') return config.geminiModel || 'gemini-4-hydrogen';
   if (provider === 'index_translate') {
     return config.indexTranslate?.model || DEFAULT_INDEX_TRANSLATE_MODEL;
+  }
+  if (provider === 'free_openai') {
+    return config.freeOpenAI?.model || DEFAULT_FREE_OPENAI_MODEL;
   }
   return config.xingchi.model || 'gpt-6.1-sol';
 }
@@ -1359,6 +1497,19 @@ export async function runSlotCompletion(
     }
     if (slot.provider === 'index_translate') {
       return await callIndexTranslateWithModel(prompt, systemInstruction, config, modelName);
+    }
+    if (slot.provider === 'free_openai') {
+      const res = await callFreeOpenAIWithModel(
+        prompt,
+        systemInstruction,
+        config,
+        modelName,
+        startIndexOffset
+      );
+      if (res.keyAttempts && onKeyAttempts) {
+        onKeyAttempts(res.keyAttempts);
+      }
+      return res;
     }
     const res = await callXingchiWithModel(
       prompt,

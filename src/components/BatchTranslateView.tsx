@@ -339,6 +339,13 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
       ).length,
     [aiConfig.xingchi.apiKeys]
   );
+  const healthyFreeOpenAIKeyCount = useMemo(
+    () =>
+      (aiConfig.freeOpenAI?.apiKeys || []).filter(
+        (k) => k.status === 'active' || k.status === 'ready'
+      ).length,
+    [aiConfig.freeOpenAI?.apiKeys]
+  );
   const canUseHybridPool =
     healthyGeminiKeyCount > 0 &&
     (aiConfig.primarySlot.provider === 'index_translate' ||
@@ -353,6 +360,9 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
     if (aiConfig.primarySlot.provider === 'xingchi') {
       return Math.max(1, Math.min(6, healthyXingchiKeyCount || 2));
     }
+    if (aiConfig.primarySlot.provider === 'free_openai') {
+      return Math.max(1, Math.min(6, healthyFreeOpenAIKeyCount || 2));
+    }
     return 2;
   }, [
     hybridPoolEnabled,
@@ -360,6 +370,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
     aiConfig.primarySlot.provider,
     healthyGeminiKeyCount,
     healthyXingchiKeyCount,
+    healthyFreeOpenAIKeyCount,
   ]);
   const [notifyOnComplete, setNotifyOnComplete] = useState<boolean>(() => {
     try {
@@ -1611,6 +1622,8 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
           const chunkSize =
             activeProviderForChunk === 'index_translate'
               ? Math.min(rawChunkLimit, aiConfig.indexTranslate?.chunkChars || 2200)
+              : activeProviderForChunk === 'free_openai'
+              ? Math.min(rawChunkLimit, aiConfig.freeOpenAI?.chunkChars || 2400)
               : rawChunkLimit;
           const chunks = chunkLongChapters
             ? splitRawIntoChunks(preparedRaw, chunkSize)
@@ -2415,6 +2428,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   { id: 'gemini', label: 'Gemini Đa Key' },
                   { id: 'xingchi', label: 'XingchiAPI' },
                   { id: 'index_translate', label: 'Index-Translate' },
+                  { id: 'free_openai', label: 'API Miễn Phí' },
                 ] as const
               ).map((p) => (
                 <button
@@ -2429,6 +2443,8 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                           ? prev.geminiModel || 'gemini-4-hydrogen'
                           : nextProvider === 'index_translate'
                           ? prev.indexTranslate?.model || 'Index-Translate-35B-A3B'
+                          : nextProvider === 'free_openai'
+                          ? prev.freeOpenAI?.model || 'tencent/Hunyuan-MT-7B'
                           : prev.xingchi.model || 'gpt-6.1-sol';
                       return {
                         ...prev,

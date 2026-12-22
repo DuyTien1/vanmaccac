@@ -6,7 +6,7 @@ import { requireAdminAuth } from './_adminAuth.ts';
 import { classifyGeminiError, classifyXingchiErrorDetailed } from './_aiErrors.ts';
 
 export type VaultProvider = 'gemini' | 'xingchi';
-export type SettingsProvider = VaultProvider | 'index_translate';
+export type SettingsProvider = VaultProvider | 'index_translate' | 'free_openai';
 export type VaultKeyStatus = 'active' | 'ready' | 'quota_exhausted' | 'invalid';
 
 export interface VaultRequestLike {
@@ -63,6 +63,17 @@ export interface VaultSettingsPayload {
     model: string;
     temperature: number;
     chunkChars: number;
+  };
+  freeOpenAI: {
+    presetId: string;
+    baseUrl: string;
+    model: string;
+    temperature: number;
+    chunkChars: number;
+    profiles: Record<
+      string,
+      { baseUrl: string; model: string; temperature: number; chunkChars: number }
+    >;
   };
 }
 
@@ -200,23 +211,26 @@ async function ensureVaultSchemaPg(pool: Pool): Promise<void> {
 
       create table if not exists public.ai_settings (
         id text primary key default 'default',
-        active_provider text not null default 'gemini' check (active_provider in ('gemini', 'xingchi', 'index_translate')),
+        active_provider text not null default 'gemini' check (active_provider in ('gemini', 'xingchi', 'index_translate', 'free_openai')),
         auto_fallback boolean not null default true,
         primary_slot jsonb not null default '{"provider":"gemini","model":"gemini-4-hydrogen"}'::jsonb,
         secondary_slot jsonb default '{"provider":"gemini","model":"gemini-3.5-flash-lite"}'::jsonb,
         gemini_model text not null default 'gemini-4-hydrogen',
         xingchi_config jsonb not null default '{}'::jsonb,
         index_translate_config jsonb not null default '{}'::jsonb,
+        free_openai_config jsonb not null default '{}'::jsonb,
         updated_at bigint not null default (extract(epoch from now()) * 1000)::bigint
       );
 
       alter table public.ai_settings
         add column if not exists index_translate_config jsonb not null default '{}'::jsonb;
       alter table public.ai_settings
+        add column if not exists free_openai_config jsonb not null default '{}'::jsonb;
+      alter table public.ai_settings
         drop constraint if exists ai_settings_active_provider_check;
       alter table public.ai_settings
         add constraint ai_settings_active_provider_check
-        check (active_provider in ('gemini', 'xingchi', 'index_translate'));
+        check (active_provider in ('gemini', 'xingchi', 'index_translate', 'free_openai'));
 
       alter table public.ai_provider_keys enable row level security;
       alter table public.ai_settings enable row level security;
@@ -408,6 +422,7 @@ function toPublicKey(row: DbKeyRow): VaultKeyPublic {
 function normalizeProvider(raw: unknown): SettingsProvider {
   if (raw === 'xingchi') return 'xingchi';
   if (raw === 'index_translate') return 'index_translate';
+  if (raw === 'free_openai') return 'free_openai';
   return 'gemini';
 }
 
@@ -430,6 +445,8 @@ function sanitizeSettingsPayload(raw: unknown): VaultSettingsPayload | null {
       ? 'gpt-6.1-sol'
       : primaryProvider === 'index_translate'
       ? 'Index-Translate-35B-A3B'
+      : primaryProvider === 'free_openai'
+      ? 'tencent/Hunyuan-MT-7B'
       : 'gemini-4-hydrogen';
 
   let secondarySlot: { provider: SettingsProvider; model: string } | null = null;
@@ -443,6 +460,8 @@ function sanitizeSettingsPayload(raw: unknown): VaultSettingsPayload | null {
         ? 'gpt-6.1-sol'
         : secProvider === 'index_translate'
         ? 'Index-Translate-35B-A3B'
+        : secProvider === 'free_openai'
+        ? 'tencent/Hunyuan-MT-7B'
         : 'gemini-3.5-flash-lite';
     secondarySlot = { provider: secProvider, model: secModel };
   }
@@ -477,6 +496,43 @@ function sanitizeSettingsPayload(raw: unknown): VaultSettingsPayload | null {
   const rawIndex = (obj.indexTranslate || {}) as Record<string, unknown>;
   const rawTemp = Number(rawIndex.temperature);
   const rawChunk = Number(rawIndex.chunkChars);
+
+  const rawFree = (obj.freeOpenAI || {}) as Record<string, unknown>;
+  const rawFreeTemp = Number(rawFree.temperature);
+  const rawFreeChunk = Number(rawFree.chunkChars);
+  const ALLOWED_FREE_PRESETS = new Set([
+    'siliconflow',
+    'zhipu',
+    'openrouter',
+    'modelscope',
+    'nvidia',
+    'sambanova',
+    'custom',
+  ]);
+  const freePresetId =
+    typeof rawFree.presetId === 'string' && ALLOWED_FREE_PRESETS.has(rawFree.presetId)
+      ? rawFree.presetId
+      : 'siliconflow';
+  const freeProfiles: Record<
+    string,
+    { baseUrl: string; model: string; temperature: number; chunkChars: number }
+  > = {};
+  if (rawFree.profiles && typeof rawFree.profiles === 'object') {
+    for (const [k, v] of Object.entries(rawFree.profiles as Record<string, unknown>)) {
+      if (!ALLOWED_FREE_PRESETS.has(k) || !v || typeof v !== 'object') continue;
+      const pv = v as Record<string, unknown>;
+      const pTemp = Number(pv.temperature);
+      const pChunk = Number(pv.chunkChars);
+      freeProfiles[k] = {
+        baseUrl: typeof pv.baseUrl === 'string' ? pv.baseUrl.trim() : '',
+        model: typeof pv.model === 'string' ? pv.model.trim() : '',
+        temperature: Number.isFinite(pTemp) ? Math.min(1.5, Math.max(0, pTemp)) : 0.25,
+        chunkChars: Number.isFinite(pChunk)
+          ? Math.min(8000, Math.max(600, Math.round(pChunk)))
+          : 2400,
+      };
+    }
+  }
 
   return {
     activeProvider,
@@ -514,6 +570,22 @@ function sanitizeSettingsPayload(raw: unknown): VaultSettingsPayload | null {
       chunkChars: Number.isFinite(rawChunk)
         ? Math.min(6000, Math.max(600, Math.round(rawChunk)))
         : 2200,
+    },
+    freeOpenAI: {
+      presetId: freePresetId,
+      baseUrl:
+        typeof rawFree.baseUrl === 'string' && rawFree.baseUrl.trim()
+          ? rawFree.baseUrl.trim()
+          : 'https://api.siliconflow.cn/v1',
+      model:
+        typeof rawFree.model === 'string' && rawFree.model.trim()
+          ? rawFree.model.trim()
+          : 'tencent/Hunyuan-MT-7B',
+      temperature: Number.isFinite(rawFreeTemp) ? Math.min(1.5, Math.max(0, rawFreeTemp)) : 0.25,
+      chunkChars: Number.isFinite(rawFreeChunk)
+        ? Math.min(8000, Math.max(600, Math.round(rawFreeChunk)))
+        : 2400,
+      profiles: freeProfiles,
     },
   };
 }
@@ -555,10 +627,24 @@ async function fetchSavedAiSettingsSupabase(
   let { data, error } = await supabase
     .from('ai_settings')
     .select(
-      'active_provider, auto_fallback, primary_slot, secondary_slot, gemini_model, xingchi_config, index_translate_config'
+      'active_provider, auto_fallback, primary_slot, secondary_slot, gemini_model, xingchi_config, index_translate_config, free_openai_config'
     )
     .eq('id', 'default')
     .maybeSingle();
+
+  if (error && error.message?.includes('free_openai_config')) {
+    const legacy = await supabase
+      .from('ai_settings')
+      .select(
+        'active_provider, auto_fallback, primary_slot, secondary_slot, gemini_model, xingchi_config, index_translate_config'
+      )
+      .eq('id', 'default')
+      .maybeSingle();
+    data = legacy.data
+      ? ({ ...legacy.data, free_openai_config: {} } as typeof data)
+      : null;
+    error = legacy.error;
+  }
 
   if (error && error.message?.includes('index_translate_config')) {
     const legacy = await supabase
@@ -569,7 +655,7 @@ async function fetchSavedAiSettingsSupabase(
       .eq('id', 'default')
       .maybeSingle();
     data = legacy.data
-      ? ({ ...legacy.data, index_translate_config: {} } as typeof data)
+      ? ({ ...legacy.data, index_translate_config: {}, free_openai_config: {} } as typeof data)
       : null;
     error = legacy.error;
   }
@@ -584,6 +670,7 @@ async function fetchSavedAiSettingsSupabase(
     geminiModel: data.gemini_model,
     xingchi: data.xingchi_config,
     indexTranslate: data.index_translate_config,
+    freeOpenAI: data.free_openai_config,
   });
 }
 
@@ -644,8 +731,9 @@ async function fetchSavedAiSettingsPg(pool: Pool): Promise<VaultSettingsPayload 
     gemini_model: string;
     xingchi_config: unknown;
     index_translate_config: unknown;
+    free_openai_config: unknown;
   }>(
-    `select active_provider, auto_fallback, primary_slot, secondary_slot, gemini_model, xingchi_config, index_translate_config
+    `select active_provider, auto_fallback, primary_slot, secondary_slot, gemini_model, xingchi_config, index_translate_config, free_openai_config
      from public.ai_settings
      where id = 'default'
      limit 1`
@@ -661,6 +749,7 @@ async function fetchSavedAiSettingsPg(pool: Pool): Promise<VaultSettingsPayload 
     geminiModel: data.gemini_model,
     xingchi: data.xingchi_config,
     indexTranslate: data.index_translate_config,
+    freeOpenAI: data.free_openai_config,
   });
 }
 
@@ -1010,6 +1099,7 @@ export async function handleAiKeysRequest(
                 gemini_model: sanitized.geminiModel,
                 xingchi_config: sanitized.xingchi,
                 index_translate_config: sanitized.indexTranslate,
+                free_openai_config: sanitized.freeOpenAI,
                 updated_at: now,
               },
               { onConflict: 'id' }
@@ -1018,12 +1108,35 @@ export async function handleAiKeysRequest(
               if (isMissingSchemaError(error)) {
                 return { missingTable: true as const };
               }
+              if (error.message?.includes('free_openai_config')) {
+                const retry = await client.from('ai_settings').upsert(
+                  {
+                    id: 'default',
+                    active_provider:
+                      sanitized.activeProvider === 'free_openai'
+                        ? 'gemini'
+                        : sanitized.activeProvider,
+                    auto_fallback: sanitized.autoFallback,
+                    primary_slot: sanitized.primarySlot,
+                    secondary_slot: sanitized.secondarySlot,
+                    gemini_model: sanitized.geminiModel,
+                    xingchi_config: sanitized.xingchi,
+                    index_translate_config: sanitized.indexTranslate,
+                    updated_at: now,
+                  },
+                  { onConflict: 'id' }
+                );
+                if (!retry.error) {
+                  return { missingTable: false as const };
+                }
+              }
               if (
                 error.message?.includes('index_translate_config') ||
+                error.message?.includes('free_openai_config') ||
                 error.message?.includes('ai_settings_active_provider_check')
               ) {
                 throw new Error(
-                  'Bảng ai_settings cần cập nhật schema cho Index-Translate. Vui lòng chạy lại supabase/shared_schema.sql trong Supabase SQL Editor.'
+                  'Bảng ai_settings cần cập nhật schema mới. Vui lòng chạy lại supabase/shared_schema.sql trong Supabase SQL Editor.'
                 );
               }
               throw new Error(`Không thể lưu cấu hình AI: ${error.message}`);
@@ -1035,9 +1148,9 @@ export async function handleAiKeysRequest(
             await pool.query(
               `insert into public.ai_settings (
                  id, active_provider, auto_fallback, primary_slot, secondary_slot,
-                 gemini_model, xingchi_config, index_translate_config, updated_at
+                 gemini_model, xingchi_config, index_translate_config, free_openai_config, updated_at
                )
-               values ('default', $1, $2, $3::jsonb, $4::jsonb, $5, $6::jsonb, $7::jsonb, $8)
+               values ('default', $1, $2, $3::jsonb, $4::jsonb, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9)
                on conflict (id) do update set
                  active_provider = excluded.active_provider,
                  auto_fallback = excluded.auto_fallback,
@@ -1046,6 +1159,7 @@ export async function handleAiKeysRequest(
                  gemini_model = excluded.gemini_model,
                  xingchi_config = excluded.xingchi_config,
                  index_translate_config = excluded.index_translate_config,
+                 free_openai_config = excluded.free_openai_config,
                  updated_at = excluded.updated_at`,
               [
                 sanitized.activeProvider,
@@ -1055,6 +1169,7 @@ export async function handleAiKeysRequest(
                 sanitized.geminiModel,
                 JSON.stringify(sanitized.xingchi),
                 JSON.stringify(sanitized.indexTranslate),
+                JSON.stringify(sanitized.freeOpenAI),
                 now,
               ]
             );
@@ -1075,8 +1190,11 @@ export async function handleAiKeysRequest(
         return;
       }
 
-      if ((body.provider as unknown) === 'index_translate') {
-        res.status(400).json({ error: 'Index-Translate không lưu API Key trong kho chung.' });
+      if (
+        (body.provider as unknown) === 'index_translate' ||
+        (body.provider as unknown) === 'free_openai'
+      ) {
+        res.status(400).json({ error: 'Provider này chỉ lưu API Key cục bộ trên trình duyệt.' });
         return;
       }
       const provider = normalizeVaultProvider(body.provider);
@@ -1750,8 +1868,8 @@ export async function handleAiKeysRequest(
         'single';
       const id = body.id || getQueryParam(req, 'id');
       const rawProvider = body.provider || getQueryParam(req, 'provider');
-      if (rawProvider === 'index_translate') {
-        res.status(400).json({ error: 'Index-Translate không lưu API Key trong kho chung.' });
+      if (rawProvider === 'index_translate' || rawProvider === 'free_openai') {
+        res.status(400).json({ error: 'Provider này chỉ lưu API Key cục bộ trên trình duyệt.' });
         return;
       }
       const provider = normalizeVaultProvider(rawProvider);

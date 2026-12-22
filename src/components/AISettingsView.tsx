@@ -22,6 +22,8 @@ import {
 import type { AIConfig, AIModelSlot, AIProviderType, GeminiKeyItem } from '../types/xianxia';
 import { maskKeyString, parseBulkApiKeys, parseCodexToml } from '../utils/hanziScanner';
 import { AdminUsersPanel } from './AdminUsersPanel';
+import { FreeOpenAISettingsPanel } from './FreeOpenAISettingsPanel';
+import { DEFAULT_FREE_OPENAI_MODEL, getFreeOpenAIPreset } from '../utils/freeOpenAIPresets';
 import {
   type ApiKeyTestResult,
   clearLocalKeyCache,
@@ -546,12 +548,18 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
     if (provider === 'index_translate') {
       return cfg.indexTranslate?.model || DEFAULT_INDEX_TRANSLATE_MODEL;
     }
+    if (provider === 'free_openai') {
+      return cfg.freeOpenAI?.model || DEFAULT_FREE_OPENAI_MODEL;
+    }
     return cfg.xingchi.model || 'gpt-6.1-sol';
   };
 
   const getProviderDisplayName = (provider: AIProviderType): string => {
     if (provider === 'gemini') return 'Gemini';
     if (provider === 'index_translate') return 'Index-Translate';
+    if (provider === 'free_openai') {
+      return getFreeOpenAIPreset(aiConfig.freeOpenAI?.presetId).shortName;
+    }
     return 'XingchiAPI';
   };
 
@@ -954,6 +962,40 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
             value={slot.model}
             onChange={(e) => onChangeModel(e.target.value)}
             placeholder="Mặc định: Index-Translate-35B-A3B"
+            className="w-full px-3 py-1.5 text-xs font-mono-code rounded-lg border border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+          />
+        </div>
+      );
+    }
+
+    if (slot.provider === 'free_openai') {
+      const preset = getFreeOpenAIPreset(aiConfig.freeOpenAI?.presetId);
+      const suggested = preset.suggestedModels.map((m) => m.id);
+      return (
+        <div className="space-y-1.5">
+          {suggested.length > 0 && (
+            <select
+              value={suggested.includes(slot.model) ? slot.model : '__custom__'}
+              onChange={(e) => {
+                if (e.target.value !== '__custom__') onChangeModel(e.target.value);
+              }}
+              className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+            >
+              {preset.suggestedModels.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                </option>
+              ))}
+              {!suggested.includes(slot.model) && slot.model && (
+                <option value="__custom__">{slot.model} (tùy chỉnh)</option>
+              )}
+            </select>
+          )}
+          <input
+            type="text"
+            value={slot.model}
+            onChange={(e) => onChangeModel(e.target.value)}
+            placeholder={preset.defaultModel || DEFAULT_FREE_OPENAI_MODEL}
             className="w-full px-3 py-1.5 text-xs font-mono-code rounded-lg border border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
           />
         </div>
@@ -1557,6 +1599,9 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                 <option value="gemini">Gemini Đa Key</option>
                 <option value="xingchi">XingchiAPI (Codex)</option>
                 <option value="index_translate">Index-Translate (Bilibili · Miễn phí)</option>
+                <option value="free_openai">
+                  API Miễn Phí ({getFreeOpenAIPreset(aiConfig.freeOpenAI?.presetId).shortName})
+                </option>
               </select>
             </div>
 
@@ -1629,6 +1674,9 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                 <option value="gemini">Gemini Đa Key</option>
                 <option value="xingchi">XingchiAPI (Codex)</option>
                 <option value="index_translate">Index-Translate (Bilibili · Miễn phí)</option>
+                <option value="free_openai">
+                  API Miễn Phí ({getFreeOpenAIPreset(aiConfig.freeOpenAI?.presetId).shortName})
+                </option>
               </select>
             </div>
 
@@ -1695,6 +1743,10 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
               {
                 id: 'index_translate',
                 label: 'Index-Translate (Miễn phí)',
+              },
+              {
+                id: 'free_openai',
+                label: `API Miễn Phí (${getFreeOpenAIPreset(aiConfig.freeOpenAI?.presetId).shortName})`,
               },
               {
                 id: 'admins',
@@ -2645,7 +2697,21 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
         </div>
       )}
 
-      {/* TAB 4: MULTI-ADMIN ACCOUNTS */}
+      {/* TAB 4: FREE OPENAI-COMPATIBLE POOL */}
+      {activeTab === 'free_openai' && (
+        <FreeOpenAISettingsPanel
+          aiConfig={aiConfig}
+          testingProvider={testingProvider === 'free_openai'}
+          onChangeConfig={onChangeConfig}
+          onTest={() => handleTestProvider('free_openai')}
+          onSetPrimary={(model) => setAsPrimarySlot('free_openai', model)}
+          onSetSecondary={(model) => setAsSecondarySlot('free_openai', model)}
+          onStatus={setStatusMsg}
+          onError={setErrorMsg}
+        />
+      )}
+
+      {/* TAB 5: MULTI-ADMIN ACCOUNTS */}
       {activeTab === 'admins' && <AdminUsersPanel />}
     </div>
   );

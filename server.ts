@@ -4,6 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import {
+  handleFreeOpenAIRequest,
   handleGeminiRequest,
   handleHealthRequest,
   handleIndexTranslateRequest,
@@ -64,6 +65,10 @@ app.post('/api/ai/xingchi/models', (req: Request, res: Response) => {
 
 app.post('/api/ai/index-translate', (req: Request, res: Response) => {
   void handleIndexTranslateRequest(req, res);
+});
+
+app.post('/api/ai/free-openai', (req: Request, res: Response) => {
+  void handleFreeOpenAIRequest(req, res);
 });
 
 app.post('/api/novels/sync', (req: Request, res: Response) => {

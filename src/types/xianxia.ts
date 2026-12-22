@@ -1,4 +1,4 @@
-export type AIProviderType = 'gemini' | 'xingchi' | 'index_translate';
+export type AIProviderType = 'gemini' | 'xingchi' | 'index_translate' | 'free_openai';
 
 export type TranslationStyle =
   | 'chinh_van'
@@ -153,6 +153,35 @@ export interface IndexTranslateConfig {
   chunkChars: number;
 }
 
+export type FreeOpenAIPresetId =
+  | 'siliconflow'
+  | 'zhipu'
+  | 'openrouter'
+  | 'modelscope'
+  | 'nvidia'
+  | 'sambanova'
+  | 'custom';
+
+export interface FreeOpenAIProfile {
+  baseUrl: string;
+  model: string;
+  apiKeys: GeminiKeyItem[];
+  temperature: number;
+  chunkChars: number;
+}
+
+export interface FreeOpenAIConfig {
+  presetId: FreeOpenAIPresetId;
+  baseUrl: string;
+  model: string;
+  /** Lưu cục bộ trên trình duyệt, không đồng bộ vào bảng ai_settings chung */
+  apiKeys: GeminiKeyItem[];
+  temperature: number;
+  chunkChars: number;
+  /** Snapshot riêng cho từng preset để đổi qua lại không bị mất URL / model / danh sách key */
+  profiles?: Partial<Record<FreeOpenAIPresetId, FreeOpenAIProfile>>;
+}
+
 export interface AIModelSlot {
   provider: AIProviderType;
   model: string;
@@ -167,6 +196,7 @@ export interface AIConfig {
   geminiKeys: GeminiKeyItem[];
   xingchi: XingchiConfig;
   indexTranslate: IndexTranslateConfig;
+  freeOpenAI: FreeOpenAIConfig;
 }
 
 export type HanziIssueKind = 'hanzi' | 'punctuation' | 'parenthetical_note' | 'signature';
