@@ -84,7 +84,7 @@ import { AdminLoginModal, type AdminSession } from './components/AdminLoginModal
 import { BrandMark } from './components/BrandMark';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { mergeWorkspaceNovels } from './utils/workspaceBackup';
+import { deduplicateWorkspaceNovels, mergeWorkspaceNovels } from './utils/workspaceBackup';
 import { loadAllOfflineNovels } from './utils/offlineNovelCache';
 import { splitTextIntoChapters } from './utils/chapterImporter';
 import { maskKeyString, parseBulkApiKeys } from './utils/hanziScanner';
@@ -273,10 +273,14 @@ const LEGACY_SAMPLE_IDS = new Set(['novel-thanh-van', 'novel-bach-lien']);
 export default function App() {
   const [view, setView] = useState<AppView>('library');
   const [novels, setNovels] = useState<Novel[]>(() =>
-    loadLegacyNovelsSync([]).filter((n) => !LEGACY_SAMPLE_IDS.has(n.id))
+    deduplicateWorkspaceNovels(
+      loadLegacyNovelsSync([]).filter((n) => !LEGACY_SAMPLE_IDS.has(n.id))
+    )
   );
   const [catalogFallbackNovels, setCatalogFallbackNovels] = useState<Novel[]>(() =>
-    loadNovelsCatalogCache().filter((n) => !LEGACY_SAMPLE_IDS.has(n.id))
+    deduplicateWorkspaceNovels(
+      loadNovelsCatalogCache().filter((n) => !LEGACY_SAMPLE_IDS.has(n.id))
+    )
   );
   const [novelsHydrated, setNovelsHydrated] = useState(false);
   const [isCloudLibraryLoading, setIsCloudLibraryLoading] = useState<boolean>(
@@ -293,11 +297,7 @@ export default function App() {
       if (!active || offlineNovels.length === 0) return;
       const cleanOffline = offlineNovels.filter((n) => !LEGACY_SAMPLE_IDS.has(n.id));
       if (cleanOffline.length === 0) return;
-      setNovels((prev) => {
-        const existingIds = new Set(prev.map((n) => n.id));
-        const missing = cleanOffline.filter((n) => !existingIds.has(n.id));
-        return missing.length > 0 ? [...prev, ...missing] : prev;
-      });
+      setNovels((prev) => mergeWorkspaceNovels(prev, cleanOffline));
     });
     return () => {
       active = false;
@@ -662,14 +662,15 @@ export default function App() {
       })
         .then((publishedNovels) => {
           if (!active) return;
-          const cleanedPublished = publishedNovels.filter((n) => !LEGACY_SAMPLE_IDS.has(n.id));
+          const cleanedPublished = deduplicateWorkspaceNovels(
+            publishedNovels.filter((n) => !LEGACY_SAMPLE_IDS.has(n.id))
+          );
           if (cleanedPublished.length > 0) {
-            setNovels((prev) => {
-              const merged = mergeWorkspaceNovels(prev, cleanedPublished);
-              return merged;
-            });
+            setNovels((prev) => mergeWorkspaceNovels(prev, cleanedPublished));
             setActiveNovelId((curr) =>
-              curr || cleanedPublished[0]?.id || ''
+              curr && cleanedPublished.some((n) => n.id === curr)
+                ? curr
+                : curr || cleanedPublished[0]?.id || ''
             );
             setActiveChapterId((curr) =>
               curr || cleanedPublished[0]?.chapters[0]?.id || ''
@@ -3123,27 +3124,29 @@ export default function App() {
             onOpenCloudSync={() => setIsCloudOpen(true)}
             onSynced={(localNovelId, result) => {
               setNovels((prev) =>
-                prev.map((n) => {
-                  if (n.id !== localNovelId) return n;
-                  const synced = result.syncedNovel;
-                  return {
-                    ...n,
-                    id: result.targetNovelId,
-                    ...(synced?.coverImage !== undefined
-                      ? { coverImage: synced.coverImage }
-                      : {}),
-                    ...(synced?.coverWidth !== undefined
-                      ? { coverWidth: synced.coverWidth }
-                      : {}),
-                    ...(synced?.coverHeight !== undefined
-                      ? { coverHeight: synced.coverHeight }
-                      : {}),
-                    ...(synced?.media !== undefined ? { media: synced.media } : {}),
-                    syncStatus: 'synced' as const,
-                    lastSyncedAt: result.syncedAt,
-                    updatedAt: result.syncedAt,
-                  };
-                })
+                deduplicateWorkspaceNovels(
+                  prev.map((n) => {
+                    if (n.id !== localNovelId) return n;
+                    const synced = result.syncedNovel;
+                    return {
+                      ...n,
+                      id: result.targetNovelId,
+                      ...(synced?.coverImage !== undefined
+                        ? { coverImage: synced.coverImage }
+                        : {}),
+                      ...(synced?.coverWidth !== undefined
+                        ? { coverWidth: synced.coverWidth }
+                        : {}),
+                      ...(synced?.coverHeight !== undefined
+                        ? { coverHeight: synced.coverHeight }
+                        : {}),
+                      ...(synced?.media !== undefined ? { media: synced.media } : {}),
+                      syncStatus: 'synced' as const,
+                      lastSyncedAt: result.syncedAt,
+                      updatedAt: result.syncedAt,
+                    };
+                  })
+                )
               );
               if (activeNovelId === localNovelId && result.targetNovelId !== localNovelId) {
                 setActiveNovelId(result.targetNovelId);

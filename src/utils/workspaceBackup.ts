@@ -186,44 +186,377 @@ export function parseWorkspaceBackupJson(rawText: string): ParsedBackupPreview {
   };
 }
 
-export function mergeWorkspaceNovels(existing: Novel[], incoming: Novel[]): Novel[] {
-  const byId = new Map<string, Novel>(existing.map((n) => [n.id, n]));
-  const result = [...existing];
+function normalizeMatchText(value?: string | null): string {
+  return (value || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
 
-  for (const inc of incoming) {
-    if (!inc || typeof inc !== 'object' || !inc.id) continue;
-    const prev = byId.get(inc.id);
-    if (!prev) {
-      const normalizedInc: Novel = {
-        ...inc,
-        syncStatus: inc.syncStatus ?? 'synced',
-        lastSyncedAt: inc.lastSyncedAt ?? inc.updatedAt,
-      };
-      result.push(normalizedInc);
-      byId.set(inc.id, normalizedInc);
-    } else if (prev.syncStatus === 'local_only' || prev.syncStatus === 'dirty') {
-      // Strictly preserve local drafts / edits / deletions on reload until explicit user sync
-      continue;
-    } else {
-      const existingChapterIds = new Set(prev.chapters.map((c) => c.id));
-      const mergedChapters = [...prev.chapters];
-      for (const ch of inc.chapters || []) {
-        if (!existingChapterIds.has(ch.id)) {
-          mergedChapters.push(ch);
-        }
+function hasNonEmptyText(value?: string | null): boolean {
+  return Boolean(value && value.trim().length > 0);
+}
+
+function countTranslatedChapters(novel: Novel): number {
+  if (!Array.isArray(novel.chapters)) return 0;
+  let count = 0;
+  for (const ch of novel.chapters) {
+    if (hasNonEmptyText(ch?.translatedText)) count += 1;
+  }
+  return count;
+}
+
+export function areNovelsSameWork(a: Novel, b: Novel): boolean {
+  if (!a || !b) return false;
+  if (a.id && b.id && a.id === b.id) return true;
+
+  const slugA = normalizeMatchText(a.novelSlug);
+  const slugB = normalizeMatchText(b.novelSlug);
+  if (slugA && slugB && slugA === slugB) return true;
+
+  const titleA = normalizeMatchText(a.title);
+  const titleB = normalizeMatchText(b.title);
+  if (!titleA || !titleB || titleA !== titleB) return false;
+
+  const zhA = normalizeMatchText(a.chineseTitle);
+  const zhB = normalizeMatchText(b.chineseTitle);
+  if (zhA && zhB && zhA === zhB) return true;
+
+  const authorA = normalizeMatchText(a.author);
+  const authorB = normalizeMatchText(b.author);
+  if (authorA && authorB && authorA === authorB) return true;
+
+  const coverA = (a.coverImage || '').trim();
+  const coverB = (b.coverImage || '').trim();
+  if (coverA && coverB && coverA === coverB) return true;
+
+  const chsA = Array.isArray(a.chapters) ? a.chapters : [];
+  const chsB = Array.isArray(b.chapters) ? b.chapters : [];
+
+  // Header-only preview matching a full novel with the same exact title and non-contradicting metadata
+  if (chsA.length === 0 || chsB.length === 0) {
+    const zhConflict = zhA && zhB && zhA !== zhB;
+    const authorConflict = authorA && authorB && authorA !== authorB;
+    return !zhConflict && !authorConflict;
+  }
+
+  // Check overlapping rawChapterId
+  const rawIdsA = new Set<number>();
+  for (const ch of chsA) {
+    if (typeof ch.rawChapterId === 'number') rawIdsA.add(ch.rawChapterId);
+  }
+  if (rawIdsA.size > 0) {
+    for (const ch of chsB) {
+      if (typeof ch.rawChapterId === 'number' && rawIdsA.has(ch.rawChapterId)) {
+        return true;
       }
-      const updatedNovel: Novel = {
-        ...prev,
-        chapters: mergedChapters,
-        syncStatus: prev.syncStatus ?? 'synced',
-        updatedAt: Math.max(prev.updatedAt || 0, inc.updatedAt || 0),
-      };
-      const idx = result.findIndex((n) => n.id === inc.id);
-      if (idx >= 0) result[idx] = updatedNovel;
     }
   }
 
+  // Check matching Chapter 1 title
+  const ch1A = chsA.find((c) => c.number === 1) || chsA[0];
+  const ch1B = chsB.find((c) => c.number === 1) || chsB[0];
+  const ch1TitleA = normalizeMatchText(ch1A?.title);
+  const ch1TitleB = normalizeMatchText(ch1B?.title);
+  if (ch1TitleA && ch1TitleB && ch1TitleA === ch1TitleB) return true;
+
+  return false;
+}
+
+function mergeChapterEntry(
+  primary: Novel['chapters'][number],
+  secondary: Novel['chapters'][number],
+  primaryWinsTies: boolean
+): Novel['chapters'][number] {
+  const pHasTrans = hasNonEmptyText(primary.translatedText);
+  const sHasTrans = hasNonEmptyText(secondary.translatedText);
+  const pHasRaw = hasNonEmptyText(primary.rawText);
+  const sHasRaw = hasNonEmptyText(secondary.rawText);
+  const pTs = Number(primary.updatedAt) || 0;
+  const sTs = Number(secondary.updatedAt) || 0;
+  const secondaryIsNewer = !primaryWinsTies && sTs > pTs;
+
+  const translatedText =
+    pHasTrans && !sHasTrans
+      ? primary.translatedText
+      : !pHasTrans && sHasTrans
+      ? secondary.translatedText
+      : secondaryIsNewer
+      ? secondary.translatedText
+      : primary.translatedText;
+
+  const rawText =
+    pHasRaw && !sHasRaw
+      ? primary.rawText
+      : !pHasRaw && sHasRaw
+      ? secondary.rawText
+      : secondaryIsNewer
+      ? secondary.rawText
+      : primary.rawText;
+
+  const title = secondaryIsNewer
+    ? secondary.title || primary.title
+    : primary.title || secondary.title;
+
+  const rawChapterId =
+    typeof primary.rawChapterId === 'number'
+      ? primary.rawChapterId
+      : typeof secondary.rawChapterId === 'number'
+      ? secondary.rawChapterId
+      : undefined;
+
+  const sourceUrl = primary.sourceUrl || secondary.sourceUrl;
+
+  return {
+    ...primary,
+    title,
+    rawText,
+    translatedText,
+    ...(typeof rawChapterId === 'number' ? { rawChapterId } : {}),
+    ...(sourceUrl ? { sourceUrl } : {}),
+    updatedAt: Math.max(pTs, sTs),
+  };
+}
+
+function mergeNovelChapters(
+  primaryChapters: Novel['chapters'],
+  secondaryChapters: Novel['chapters'],
+  options: { primaryWinsTies: boolean; matchByNumberFallback: boolean }
+): Novel['chapters'] {
+  const result = (Array.isArray(primaryChapters) ? primaryChapters : []).map((c) => c);
+  const byId = new Map<string, number>();
+  const byRawId = new Map<number, number>();
+  const byNumber = new Map<number, number[]>();
+
+  const indexChapter = (ch: Novel['chapters'][number], idx: number) => {
+    if (ch.id && !byId.has(ch.id)) byId.set(ch.id, idx);
+    if (typeof ch.rawChapterId === 'number' && !byRawId.has(ch.rawChapterId)) {
+      byRawId.set(ch.rawChapterId, idx);
+    }
+    const list = byNumber.get(ch.number) || [];
+    list.push(idx);
+    byNumber.set(ch.number, list);
+  };
+
+  result.forEach((ch, idx) => indexChapter(ch, idx));
+
+  for (const ch of Array.isArray(secondaryChapters) ? secondaryChapters : []) {
+    if (!ch || !ch.id) continue;
+
+    let matchIdx = byId.get(ch.id);
+    if (matchIdx === undefined && typeof ch.rawChapterId === 'number') {
+      matchIdx = byRawId.get(ch.rawChapterId);
+    }
+    if (matchIdx === undefined && options.matchByNumberFallback) {
+      const candidates = byNumber.get(ch.number);
+      if (candidates && candidates.length > 0) {
+        const chTitle = normalizeMatchText(ch.title);
+        const exactTitleMatch = candidates.find(
+          (idx) => normalizeMatchText(result[idx]?.title) === chTitle
+        );
+        matchIdx = exactTitleMatch ?? (candidates.length === 1 ? candidates[0] : undefined);
+      }
+    }
+
+    if (matchIdx !== undefined) {
+      result[matchIdx] = mergeChapterEntry(result[matchIdx], ch, options.primaryWinsTies);
+    } else {
+      const nextIdx = result.length;
+      result.push(ch);
+      indexChapter(ch, nextIdx);
+    }
+  }
+
+  result.sort((a, b) => a.number - b.number || a.id.localeCompare(b.id));
   return result;
+}
+
+function isDirtyStatus(status?: Novel['syncStatus']): boolean {
+  return status === 'local_only' || status === 'dirty';
+}
+
+function pickCanonicalOrder(a: Novel, b: Novel): { primary: Novel; secondary: Novel } {
+  const lenA = Array.isArray(a.chapters) ? a.chapters.length : 0;
+  const lenB = Array.isArray(b.chapters) ? b.chapters.length : 0;
+  if (lenB > lenA) return { primary: b, secondary: a };
+  if (lenA > lenB) return { primary: a, secondary: b };
+
+  const transA = countTranslatedChapters(a);
+  const transB = countTranslatedChapters(b);
+  if (transB > transA) return { primary: b, secondary: a };
+  if (transA > transB) return { primary: a, secondary: b };
+
+  const syncedA = (a.syncStatus ?? 'synced') === 'synced';
+  const syncedB = (b.syncStatus ?? 'synced') === 'synced';
+  if (syncedB && !syncedA) return { primary: b, secondary: a };
+  if (syncedA && !syncedB) return { primary: a, secondary: b };
+
+  const tsA = Number(a.updatedAt) || 0;
+  const tsB = Number(b.updatedAt) || 0;
+  if (tsB > tsA) return { primary: b, secondary: a };
+  return { primary: a, secondary: b };
+}
+
+function mergeTwoDuplicateNovels(a: Novel, b: Novel): Novel {
+  const { primary, secondary } = pickCanonicalOrder(a, b);
+  const sameId = Boolean(a.id && b.id && a.id === b.id);
+  const primaryDirty = isDirtyStatus(primary.syncStatus);
+  const secondaryDirty = isDirtyStatus(secondary.syncStatus);
+  const primaryWinsTies = primaryDirty && !secondaryDirty
+    ? true
+    : !primaryDirty && secondaryDirty
+    ? false
+    : (Number(primary.updatedAt) || 0) >= (Number(secondary.updatedAt) || 0);
+
+  const mergedChapters = mergeNovelChapters(primary.chapters, secondary.chapters, {
+    primaryWinsTies,
+    matchByNumberFallback: !sameId,
+  });
+
+  const nextSyncStatus: Novel['syncStatus'] =
+    primaryDirty || secondaryDirty
+      ? primary.syncStatus === 'local_only' && secondary.syncStatus === 'local_only'
+        ? 'local_only'
+        : primary.syncStatus === 'local_only' && (secondary.syncStatus ?? 'synced') === 'synced'
+        ? 'dirty'
+        : secondary.syncStatus === 'local_only' && (primary.syncStatus ?? 'synced') === 'synced'
+        ? 'dirty'
+        : 'dirty'
+      : primary.syncStatus ?? secondary.syncStatus ?? 'synced';
+
+  const secondaryIsNewer =
+    !primaryWinsTies && (Number(secondary.updatedAt) || 0) > (Number(primary.updatedAt) || 0);
+
+  const coverImage = secondaryIsNewer
+    ? secondary.coverImage || primary.coverImage
+    : primary.coverImage || secondary.coverImage;
+  const media =
+    primary.media && primary.media.length > 0
+      ? primary.media
+      : secondary.media && secondary.media.length > 0
+      ? secondary.media
+      : undefined;
+
+  return {
+    ...primary,
+    title: secondaryIsNewer ? secondary.title || primary.title : primary.title || secondary.title,
+    chineseTitle: primary.chineseTitle || secondary.chineseTitle || '',
+    author: primary.author || secondary.author || '',
+    realmTag: primary.realmTag || secondary.realmTag || 'Tiên Hiệp',
+    synopsis:
+      primary.synopsis && primary.synopsis.trim().length > 0
+        ? primary.synopsis
+        : secondary.synopsis || '',
+    ...(coverImage ? { coverImage } : {}),
+    ...(typeof primary.coverWidth === 'number'
+      ? { coverWidth: primary.coverWidth }
+      : typeof secondary.coverWidth === 'number'
+      ? { coverWidth: secondary.coverWidth }
+      : {}),
+    ...(typeof primary.coverHeight === 'number'
+      ? { coverHeight: primary.coverHeight }
+      : typeof secondary.coverHeight === 'number'
+      ? { coverHeight: secondary.coverHeight }
+      : {}),
+    ...(media ? { media } : {}),
+    ...(primary.novelSlug || secondary.novelSlug
+      ? { novelSlug: primary.novelSlug || secondary.novelSlug }
+      : {}),
+    ...(primary.sourceUrl || secondary.sourceUrl
+      ? { sourceUrl: primary.sourceUrl || secondary.sourceUrl }
+      : {}),
+    chapters: mergedChapters,
+    syncStatus: nextSyncStatus,
+    updatedAt: Math.max(Number(primary.updatedAt) || 0, Number(secondary.updatedAt) || 0),
+    ...(primary.lastSyncedAt || secondary.lastSyncedAt
+      ? { lastSyncedAt: Math.max(Number(primary.lastSyncedAt) || 0, Number(secondary.lastSyncedAt) || 0) }
+      : {}),
+  };
+}
+
+export function deduplicateWorkspaceNovels(novels: Novel[]): Novel[] {
+  const result: Novel[] = [];
+  for (const item of novels) {
+    if (!item || typeof item !== 'object' || !item.id) continue;
+    const matchIdx = result.findIndex((existing) => areNovelsSameWork(existing, item));
+    if (matchIdx === -1) {
+      result.push(item);
+    } else {
+      result[matchIdx] = mergeTwoDuplicateNovels(result[matchIdx], item);
+    }
+  }
+  return result;
+}
+
+export function mergeWorkspaceNovels(existing: Novel[], incoming: Novel[]): Novel[] {
+  const result = deduplicateWorkspaceNovels(existing);
+
+  for (const inc of incoming) {
+    if (!inc || typeof inc !== 'object' || !inc.id) continue;
+    const idIdx = result.findIndex((n) => n.id === inc.id);
+    const matchIdx =
+      idIdx >= 0 ? idIdx : result.findIndex((n) => areNovelsSameWork(n, inc));
+
+    if (matchIdx === -1) {
+      result.push({
+        ...inc,
+        chapters: Array.isArray(inc.chapters)
+          ? [...inc.chapters].sort((a, b) => a.number - b.number || a.id.localeCompare(b.id))
+          : [],
+        syncStatus: inc.syncStatus ?? 'synced',
+        lastSyncedAt: inc.lastSyncedAt ?? inc.updatedAt,
+      });
+      continue;
+    }
+
+    const prev = result[matchIdx];
+    const sameId = prev.id === inc.id;
+
+    // Strictly preserve local drafts / edits / deletions for the SAME novel ID until explicit user sync
+    if (sameId && isDirtyStatus(prev.syncStatus)) {
+      continue;
+    }
+
+    if (sameId) {
+      const prevTs = Number(prev.updatedAt) || 0;
+      const incTs = Number(inc.updatedAt) || 0;
+      const incIsNewer = incTs > prevTs;
+      const mergedChapters = mergeNovelChapters(prev.chapters, inc.chapters, {
+        primaryWinsTies: !incIsNewer,
+        matchByNumberFallback: false,
+      });
+      const updatedNovel: Novel = {
+        ...prev,
+        ...(incIsNewer
+          ? {
+              title: inc.title || prev.title,
+              chineseTitle: inc.chineseTitle || prev.chineseTitle,
+              author: inc.author || prev.author,
+              realmTag: inc.realmTag || prev.realmTag,
+              synopsis: inc.synopsis || prev.synopsis,
+              ...(inc.coverImage ? { coverImage: inc.coverImage } : {}),
+              ...(typeof inc.coverWidth === 'number' ? { coverWidth: inc.coverWidth } : {}),
+              ...(typeof inc.coverHeight === 'number' ? { coverHeight: inc.coverHeight } : {}),
+              ...(inc.media && inc.media.length > 0 ? { media: inc.media } : {}),
+            }
+          : {
+              ...(!prev.coverImage && inc.coverImage ? { coverImage: inc.coverImage } : {}),
+              ...(!prev.media?.length && inc.media?.length ? { media: inc.media } : {}),
+            }),
+        ...(prev.novelSlug || inc.novelSlug ? { novelSlug: prev.novelSlug || inc.novelSlug } : {}),
+        ...(prev.sourceUrl || inc.sourceUrl ? { sourceUrl: prev.sourceUrl || inc.sourceUrl } : {}),
+        chapters: mergedChapters,
+        syncStatus: prev.syncStatus ?? 'synced',
+        updatedAt: Math.max(prevTs, incTs),
+        ...(prev.lastSyncedAt || inc.lastSyncedAt
+          ? { lastSyncedAt: Math.max(Number(prev.lastSyncedAt) || 0, Number(inc.lastSyncedAt) || 0) }
+          : {}),
+      };
+      result[matchIdx] = updatedNovel;
+    } else {
+      // Different IDs representing the exact same work: merge cleanly without dropping translations or creating duplicates
+      result[matchIdx] = mergeTwoDuplicateNovels(prev, inc);
+    }
+  }
+
+  return deduplicateWorkspaceNovels(result);
 }
 
 export function mergeWorkspaceGlossary(

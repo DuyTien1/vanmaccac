@@ -440,6 +440,163 @@ function matchNovelRow<
   return { matched, matchedBy };
 }
 
+interface ServerChapterItem {
+  id: string;
+  number: number;
+  title: string;
+  rawText: string;
+  translatedText: string;
+  rawChapterId?: number;
+  sourceUrl?: string;
+  updatedAt: number;
+}
+
+interface ServerNovelItem {
+  id: string;
+  title: string;
+  chineseTitle: string;
+  author: string;
+  realmTag: string;
+  synopsis: string;
+  coverImage?: string;
+  coverWidth?: number;
+  coverHeight?: number;
+  media?: MediaInputItem[];
+  novelSlug?: string;
+  sourceUrl?: string;
+  isPublished?: boolean;
+  chapters: ServerChapterItem[];
+  updatedAt: number;
+  syncStatus: 'synced';
+  lastSyncedAt: number;
+}
+
+function normServerText(v?: string | null): string {
+  return (v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function isSameServerNovel(a: ServerNovelItem, b: ServerNovelItem): boolean {
+  if (a.id === b.id) return true;
+  const slugA = normServerText(a.novelSlug);
+  const slugB = normServerText(b.novelSlug);
+  if (slugA && slugB && slugA === slugB) return true;
+
+  const titleA = normServerText(a.title);
+  const titleB = normServerText(b.title);
+  if (!titleA || !titleB || titleA !== titleB) return false;
+
+  const zhA = normServerText(a.chineseTitle);
+  const zhB = normServerText(b.chineseTitle);
+  if (zhA && zhB && zhA === zhB) return true;
+  const authA = normServerText(a.author);
+  const authB = normServerText(b.author);
+  if (authA && authB && authA === authB) return true;
+  if (a.coverImage && b.coverImage && a.coverImage.trim() === b.coverImage.trim()) return true;
+
+  const rawA = new Set<number>();
+  for (const c of a.chapters) {
+    if (typeof c.rawChapterId === 'number') rawA.add(c.rawChapterId);
+  }
+  if (rawA.size > 0 && b.chapters.some((c) => typeof c.rawChapterId === 'number' && rawA.has(c.rawChapterId))) {
+    return true;
+  }
+
+  const ch1A = a.chapters.find((c) => c.number === 1) || a.chapters[0];
+  const ch1B = b.chapters.find((c) => c.number === 1) || b.chapters[0];
+  const t1A = normServerText(ch1A?.title);
+  const t1B = normServerText(ch1B?.title);
+  return Boolean(t1A && t1B && t1A === t1B);
+}
+
+function deduplicateServerNovels(novels: ServerNovelItem[]): ServerNovelItem[] {
+  const result: ServerNovelItem[] = [];
+  for (const item of novels) {
+    const idx = result.findIndex((existing) => isSameServerNovel(existing, item));
+    if (idx === -1) {
+      result.push(item);
+      continue;
+    }
+    const existing = result[idx];
+    const [primary, secondary] =
+      item.chapters.length > existing.chapters.length
+        ? [item, existing]
+        : item.chapters.length < existing.chapters.length
+        ? [existing, item]
+        : item.updatedAt > existing.updatedAt
+        ? [item, existing]
+        : [existing, item];
+
+    const chapters = [...primary.chapters];
+    const byId = new Map<string, number>();
+    const byNum = new Map<number, number[]>();
+    const indexCh = (ch: ServerChapterItem, i: number) => {
+      if (!byId.has(ch.id)) byId.set(ch.id, i);
+      const list = byNum.get(ch.number) || [];
+      list.push(i);
+      byNum.set(ch.number, list);
+    };
+    chapters.forEach((c, i) => indexCh(c, i));
+
+    for (const ch of secondary.chapters) {
+      let mIdx = byId.get(ch.id);
+      if (mIdx === undefined && primary.id !== secondary.id) {
+        const candidates = byNum.get(ch.number);
+        if (candidates && candidates.length === 1) mIdx = candidates[0];
+      }
+      if (mIdx !== undefined) {
+        const cur = chapters[mIdx];
+        const curHasTrans = cur.translatedText.trim().length > 0;
+        const chHasTrans = ch.translatedText.trim().length > 0;
+        const curHasRaw = cur.rawText.trim().length > 0;
+        const chHasRaw = ch.rawText.trim().length > 0;
+        chapters[mIdx] = {
+          ...cur,
+          translatedText:
+            curHasTrans && !chHasTrans
+              ? cur.translatedText
+              : !curHasTrans && chHasTrans
+              ? ch.translatedText
+              : ch.updatedAt > cur.updatedAt
+              ? ch.translatedText
+              : cur.translatedText,
+          rawText:
+            curHasRaw && !chHasRaw
+              ? cur.rawText
+              : !curHasRaw && chHasRaw
+              ? ch.rawText
+              : ch.updatedAt > cur.updatedAt
+              ? ch.rawText
+              : cur.rawText,
+          updatedAt: Math.max(cur.updatedAt, ch.updatedAt),
+        };
+      } else {
+        const ni = chapters.length;
+        chapters.push(ch);
+        indexCh(ch, ni);
+      }
+    }
+    chapters.sort((a, b) => a.number - b.number || a.id.localeCompare(b.id));
+
+    result[idx] = {
+      ...primary,
+      ...(primary.coverImage || secondary.coverImage
+        ? { coverImage: primary.coverImage || secondary.coverImage }
+        : {}),
+      ...(primary.media?.length ? { media: primary.media } : secondary.media?.length ? { media: secondary.media } : {}),
+      ...(primary.novelSlug || secondary.novelSlug
+        ? { novelSlug: primary.novelSlug || secondary.novelSlug }
+        : {}),
+      ...(primary.sourceUrl || secondary.sourceUrl
+        ? { sourceUrl: primary.sourceUrl || secondary.sourceUrl }
+        : {}),
+      chapters,
+      updatedAt: Math.max(primary.updatedAt, secondary.updatedAt),
+      lastSyncedAt: Math.max(primary.lastSyncedAt, secondary.lastSyncedAt),
+    };
+  }
+  return result;
+}
+
 export async function handleNovelSyncRequest(
   req: ApiRequestLike,
   res: ApiResponseLike
@@ -526,7 +683,7 @@ export async function handleNovelSyncRequest(
             }>(
               `select id, novel_id, user_id, number, title, raw_text, translated_text, raw_chapter_id, source_url, updated_at
                from public.chapters
-               order by number asc`
+               order by number asc, id asc`
             ),
             pgPool.query<{
               id: string;
@@ -620,16 +777,15 @@ export async function handleNovelSyncRequest(
           chaptersByOwnerNovel.set(key, list);
         }
 
-        const seenNovelIds = new Set<string>();
-        const novels = [];
+        const rawNovels: ServerNovelItem[] = [];
         for (const n of novelsRes.rows) {
-          if (seenNovelIds.has(n.id)) continue;
-          seenNovelIds.add(n.id);
           const updatedAt = Number(n.updated_at) || Date.now();
           const key = `${n.user_id}::${n.id}`;
           const media = mediaByOwnerNovel.get(key);
-          const chapters = (chaptersByOwnerNovel.get(key) || []).sort((a, b) => a.number - b.number);
-          novels.push({
+          const chapters = (chaptersByOwnerNovel.get(key) || []).sort(
+            (a, b) => a.number - b.number || a.id.localeCompare(b.id)
+          );
+          rawNovels.push({
             id: n.id,
             title: n.title,
             chineseTitle: n.chinese_title || '',
@@ -649,6 +805,7 @@ export async function handleNovelSyncRequest(
             lastSyncedAt: updatedAt,
           });
         }
+        const novels = deduplicateServerNovels(rawNovels);
 
         const seenGlossary = new Set<string>();
         const glossary = [];
@@ -728,8 +885,9 @@ export async function handleNovelSyncRequest(
           source_url?: string | null;
           updated_at: number;
         }> = [];
+        const seenChapterKeys = new Set<string>();
         let from = 0;
-        const pageSize = 1000;
+        const pageSize = 500;
         while (true) {
           const { data: chData, error: chErr } = await adminClient
             .from('chapters')
@@ -737,13 +895,19 @@ export async function handleNovelSyncRequest(
               'id, novel_id, user_id, number, title, raw_text, translated_text, raw_chapter_id, source_url, updated_at'
             )
             .order('number', { ascending: true })
+            .order('id', { ascending: true })
             .range(from, from + pageSize - 1);
           if (chErr) {
             res.status(500).json({ error: formatDbErrorMessage(chErr, chErr.message) });
             return;
           }
           const batch = (chData || []) as typeof allChapterRows;
-          allChapterRows.push(...batch);
+          for (const row of batch) {
+            const key = `${row.user_id}::${row.novel_id}::${row.id}`;
+            if (seenChapterKeys.has(key)) continue;
+            seenChapterKeys.add(key);
+            allChapterRows.push(row);
+          }
           if (batch.length < pageSize) break;
           from += pageSize;
         }
@@ -824,8 +988,7 @@ export async function handleNovelSyncRequest(
           chaptersByOwnerNovel.set(key, list);
         }
 
-        const seenNovelIds = new Set<string>();
-        const novels = [];
+        const rawNovels: ServerNovelItem[] = [];
         for (const n of (novelsData || []) as Array<{
           id: string;
           user_id: string;
@@ -842,13 +1005,13 @@ export async function handleNovelSyncRequest(
           is_published?: boolean | null;
           updated_at: number;
         }>) {
-          if (seenNovelIds.has(n.id)) continue;
-          seenNovelIds.add(n.id);
           const updatedAt = Number(n.updated_at) || Date.now();
           const key = `${n.user_id}::${n.id}`;
           const media = mediaByOwnerNovel.get(key);
-          const chapters = (chaptersByOwnerNovel.get(key) || []).sort((a, b) => a.number - b.number);
-          novels.push({
+          const chapters = (chaptersByOwnerNovel.get(key) || []).sort(
+            (a, b) => a.number - b.number || a.id.localeCompare(b.id)
+          );
+          rawNovels.push({
             id: n.id,
             title: n.title,
             chineseTitle: n.chinese_title || '',
@@ -868,6 +1031,7 @@ export async function handleNovelSyncRequest(
             lastSyncedAt: updatedAt,
           });
         }
+        const novels = deduplicateServerNovels(rawNovels);
 
         const seenGlossary = new Set<string>();
         const glossary = [];
@@ -1311,6 +1475,7 @@ export async function handleNovelSyncRequest(
             .select('id')
             .eq('user_id', ownerUserId)
             .eq('novel_id', targetNovelId)
+            .order('id', { ascending: true })
             .range(from, from + pageSize - 1);
 
           if (idErr) {

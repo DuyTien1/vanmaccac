@@ -13,6 +13,7 @@ import type {
 import { dataUrlToBlob } from '../utils/imageProcessor';
 import { STORAGE_NOVEL_PROFILES_KEY } from '../utils/translationProfiles';
 import {
+  deduplicateWorkspaceNovels,
   mergeWorkspaceGlossary,
   mergeWorkspaceNovels,
   STORAGE_BATCH_CHECKPOINT_KEY,
@@ -248,9 +249,51 @@ export async function signOutSupabase(): Promise<void> {
   if (error) throw new Error(error.message);
 }
 
+async function fetchChapterPageWithRetry(
+  fetcher: (from: number, to: number, withCount: boolean) => Promise<{
+    data: ChapterRow[] | null;
+    error: { message: string } | null;
+    count?: number | null;
+  }>,
+  from: number,
+  size: number,
+  withCount: boolean
+): Promise<{ rows: ChapterRow[]; count: number | null; failed: boolean }> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const res = await fetcher(from, from + size - 1, withCount);
+    if (!res.error && Array.isArray(res.data)) {
+      return {
+        rows: res.data,
+        count: typeof res.count === 'number' ? res.count : null,
+        failed: false,
+      };
+    }
+    if (attempt === 0) {
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+
+  // Split failing page in half once to survive large-payload timeouts on live Supabase
+  if (size > 200) {
+    const half = Math.ceil(size / 2);
+    const [firstHalf, secondHalf] = await Promise.all([
+      fetchChapterPageWithRetry(fetcher, from, half, withCount),
+      fetchChapterPageWithRetry(fetcher, from + half, size - half, false),
+    ]);
+    return {
+      rows: [...firstHalf.rows, ...secondHalf.rows],
+      count: firstHalf.count,
+      failed: firstHalf.failed || secondHalf.failed,
+    };
+  }
+
+  return { rows: [], count: null, failed: true };
+}
+
 async function fetchAllChaptersForUser(userId: string): Promise<ChapterRow[]> {
   const client = getClientOrThrow();
-  const pageSize = 1000;
+  const pageSize = 500;
+  const seenIds = new Set<string>();
   const allRows: ChapterRow[] = [];
   let from = 0;
 
@@ -262,16 +305,102 @@ async function fetchAllChaptersForUser(userId: string): Promise<ChapterRow[]> {
       )
       .eq('user_id', userId)
       .order('number', { ascending: true })
+      .order('id', { ascending: true })
       .range(from, from + pageSize - 1);
 
     if (error) throw new Error(error.message);
     const batch = (data || []) as ChapterRow[];
-    allRows.push(...batch);
+    for (const row of batch) {
+      const dedupKey = `${row.novel_id}::${row.id}`;
+      if (seenIds.has(dedupKey)) continue;
+      seenIds.add(dedupKey);
+      allRows.push(row);
+    }
     if (batch.length < pageSize) break;
     from += pageSize;
   }
 
   return allRows;
+}
+
+async function fetchChaptersForSingleNovel(
+  userId: string,
+  novelId: string
+): Promise<ChapterRow[]> {
+  const client = getClientOrThrow();
+  const pageSize = 500;
+  const makeFetcher =
+    (filterByUser: boolean) =>
+    async (from: number, to: number, withCount: boolean) => {
+      let query = client
+        .from('chapters')
+        .select(
+          'id, novel_id, user_id, number, title, raw_text, translated_text, raw_chapter_id, source_url, updated_at',
+          withCount ? { count: 'exact' } : undefined
+        )
+        .eq('novel_id', novelId);
+      if (filterByUser) {
+        query = query.eq('user_id', userId);
+      }
+      const res = await query
+        .order('number', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to);
+      return {
+        data: (res.data as ChapterRow[] | null) ?? null,
+        error: res.error,
+        count: res.count ?? null,
+      };
+    };
+
+  const loadAll = async (filterByUser: boolean): Promise<ChapterRow[]> => {
+    const fetcher = makeFetcher(filterByUser);
+    const seenIds = new Set<string>();
+    const rows: ChapterRow[] = [];
+    const pushRows = (batch: ChapterRow[]) => {
+      for (const row of batch) {
+        if (!row?.id || seenIds.has(row.id)) continue;
+        seenIds.add(row.id);
+        rows.push(row);
+      }
+    };
+
+    const first = await fetchChapterPageWithRetry(fetcher, 0, pageSize, true);
+    pushRows(first.rows);
+    if (first.rows.length === 0) return rows;
+
+    const totalCount = first.count;
+    if (typeof totalCount === 'number' && totalCount > pageSize) {
+      const remainingStarts: number[] = [];
+      for (let offset = pageSize; offset < totalCount; offset += pageSize) {
+        remainingStarts.push(offset);
+      }
+
+      const waveSize = 3;
+      for (let i = 0; i < remainingStarts.length; i += waveSize) {
+        const wave = remainingStarts.slice(i, i + waveSize);
+        const waveResults = await Promise.all(
+          wave.map((start) => fetchChapterPageWithRetry(fetcher, start, pageSize, false))
+        );
+        for (const r of waveResults) {
+          pushRows(r.rows);
+        }
+      }
+    } else if (first.rows.length === pageSize) {
+      // Fallback when exact count header is unavailable: keep paging sequentially until short batch
+      let offset = pageSize;
+      while (true) {
+        const next = await fetchChapterPageWithRetry(fetcher, offset, pageSize, false);
+        pushRows(next.rows);
+        if (next.rows.length < pageSize) break;
+        offset += pageSize;
+      }
+    }
+
+    return rows;
+  };
+
+  return loadAll(true);
 }
 
 export async function fetchPublishedPublicNovels(options?: {
@@ -341,13 +470,14 @@ export async function fetchPublishedPublicNovels(options?: {
     }
   }
 
-  // Emit header-only novels right away so UI renders all novel cards before heavy chapters download
   const mapNovelRows = (rows: NovelRow[], chapterMap?: Map<string, Chapter[]>): Novel[] =>
     rows.map((n) => {
       const updatedAt = Number(n.updated_at) || Date.now();
       const ownerMedia = mediaByOwnerNovel.get(`${n.user_id}::${n.id}`);
       const chapters = chapterMap
-        ? (chapterMap.get(`${n.user_id}::${n.id}`) || []).sort((a, b) => a.number - b.number)
+        ? (chapterMap.get(`${n.user_id}::${n.id}`) || []).sort(
+            (a, b) => a.number - b.number || a.id.localeCompare(b.id)
+          )
         : [];
       return {
         id: n.id,
@@ -370,76 +500,45 @@ export async function fetchPublishedPublicNovels(options?: {
       };
     });
 
-  options?.onHeadersReady?.(mapNovelRows(novelRows));
+  // Emit deduplicated header-only novels right away so UI renders clean cards before heavy chapters download
+  options?.onHeadersReady?.(deduplicateWorkspaceNovels(mapNovelRows(novelRows)));
 
-  // Fetch chapters filtered to published novels, using parallel page waves instead of sequential loop
-  const publishedIds = Array.from(new Set(novelRows.map((n) => n.id)));
-  const pageSize = 1000;
-  const allChapterRows: ChapterRow[] = [];
-
-  const firstRes = await supabase
-    .from('chapters')
-    .select(
-      'id, novel_id, user_id, number, title, raw_text, translated_text, raw_chapter_id, source_url, updated_at',
-      { count: 'exact' }
-    )
-    .in('novel_id', publishedIds)
-    .order('number', { ascending: true })
-    .range(0, pageSize - 1);
-
-  if (!firstRes.error && Array.isArray(firstRes.data)) {
-    allChapterRows.push(...(firstRes.data as ChapterRow[]));
-    const totalCount = typeof firstRes.count === 'number' ? firstRes.count : firstRes.data.length;
-
-    if (firstRes.data.length === pageSize && totalCount > pageSize) {
-      const remainingStarts: number[] = [];
-      for (let offset = pageSize; offset < totalCount; offset += pageSize) {
-        remainingStarts.push(offset);
-      }
-
-      // Download remaining pages in parallel waves of 3
-      const waveSize = 3;
-      for (let i = 0; i < remainingStarts.length; i += waveSize) {
-        const wave = remainingStarts.slice(i, i + waveSize);
-        const waveResults = await Promise.all(
-          wave.map((start) =>
-            supabase!
-              .from('chapters')
-              .select(
-                'id, novel_id, user_id, number, title, raw_text, translated_text, raw_chapter_id, source_url, updated_at'
-              )
-              .in('novel_id', publishedIds)
-              .order('number', { ascending: true })
-              .range(start, start + pageSize - 1)
-          )
-        );
-        for (const r of waveResults) {
-          if (!r.error && Array.isArray(r.data)) {
-            allChapterRows.push(...(r.data as ChapterRow[]));
-          }
-        }
-      }
-    }
-  }
-
+  // Fetch chapters SCOPED PER PUBLISHED NOVEL with deterministic sorting (number, id) and retry/split fallback.
+  // This prevents cross-novel pagination drift and stops a single large-page timeout from truncating other novels.
   const chaptersByOwnerNovel = new Map<string, Chapter[]>();
-  for (const row of allChapterRows) {
-    const key = `${row.user_id}::${row.novel_id}`;
-    const list = chaptersByOwnerNovel.get(key) || [];
-    list.push({
-      id: row.id,
-      number: Number(row.number) || 1,
-      title: row.title || '',
-      rawText: row.raw_text || '',
-      translatedText: row.translated_text || '',
-      ...(typeof row.raw_chapter_id === 'number' ? { rawChapterId: row.raw_chapter_id } : {}),
-      ...(row.source_url ? { sourceUrl: row.source_url } : {}),
-      updatedAt: Number(row.updated_at) || Date.now(),
-    });
+  const uniqueOwnerNovels = Array.from(
+    new Map(novelRows.map((n) => [`${n.user_id}::${n.id}`, n])).values()
+  );
+
+  const novelResults = await Promise.all(
+    uniqueOwnerNovels.map(async (n) => {
+      const rows = await fetchChaptersForSingleNovel(n.user_id, n.id);
+      return { key: `${n.user_id}::${n.id}`, rows };
+    })
+  );
+
+  for (const { key, rows } of novelResults) {
+    const list: Chapter[] = [];
+    const seen = new Set<string>();
+    for (const row of rows) {
+      if (!row?.id || seen.has(row.id)) continue;
+      seen.add(row.id);
+      list.push({
+        id: row.id,
+        number: Number(row.number) || 1,
+        title: row.title || '',
+        rawText: row.raw_text || '',
+        translatedText: row.translated_text || '',
+        ...(typeof row.raw_chapter_id === 'number' ? { rawChapterId: row.raw_chapter_id } : {}),
+        ...(row.source_url ? { sourceUrl: row.source_url } : {}),
+        updatedAt: Number(row.updated_at) || Date.now(),
+      });
+    }
     chaptersByOwnerNovel.set(key, list);
   }
 
-  return mapNovelRows(novelRows, chaptersByOwnerNovel);
+  // Merge any duplicate DB rows (e.g. same novel synced under two different IDs/user_ids) without losing any translated chapters
+  return deduplicateWorkspaceNovels(mapNovelRows(novelRows, chaptersByOwnerNovel));
 }
 
 export async function fetchCloudWorkspace(userId: string): Promise<CloudWorkspaceSnapshot> {
@@ -549,12 +648,15 @@ export async function fetchCloudWorkspace(userId: string): Promise<CloudWorkspac
       ...(n.novel_slug ? { novelSlug: n.novel_slug } : {}),
       ...(n.source_url ? { sourceUrl: n.source_url } : {}),
       ...(typeof n.is_published === 'boolean' ? { isPublished: n.is_published } : {}),
-      chapters: (chaptersByNovel.get(n.id) || []).sort((a, b) => a.number - b.number),
+      chapters: (chaptersByNovel.get(n.id) || []).sort(
+        (a, b) => a.number - b.number || a.id.localeCompare(b.id)
+      ),
       updatedAt,
       syncStatus: 'synced',
       lastSyncedAt: updatedAt,
     };
   });
+  const dedupedNovels = deduplicateWorkspaceNovels(novels);
 
   const glossary: GlossaryEntry[] = ((glossaryRes.data || []) as GlossaryRow[]).map((g) => ({
     id: g.id,
@@ -591,14 +693,14 @@ export async function fetchCloudWorkspace(userId: string): Promise<CloudWorkspac
   } | null;
 
   return {
-    novels,
+    novels: dedupedNovels,
     glossary,
     novelProfiles,
     readingProgress,
     readerSettings: prefs?.reader_settings ?? null,
     batchCheckpoint: prefs?.batch_checkpoint ?? null,
     isDark: typeof prefs?.is_dark === 'boolean' ? prefs.is_dark : null,
-    chapterCount: chaptersRows.length,
+    chapterCount: dedupedNovels.reduce((sum, n) => sum + n.chapters.length, 0),
   };
 }
 
@@ -1299,6 +1401,7 @@ export async function overwriteNovelOnCloud(
       .select('id')
       .eq('user_id', userId)
       .eq('novel_id', targetNovelId)
+      .order('id', { ascending: true })
       .range(from, from + pageSize - 1);
 
     if (idErr) {
