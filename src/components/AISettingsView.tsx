@@ -26,12 +26,15 @@ import {
   type ApiKeyTestResult,
   clearLocalKeyCache,
   type DbKeyVaultState,
+  DEFAULT_INDEX_TRANSLATE_BASE_URL,
+  DEFAULT_INDEX_TRANSLATE_MODEL,
   DEFAULT_XINGCHI_MODELS,
   deleteDbKeys,
   discoverXingchiModels,
   exportDbKeysToLocalCache,
   getLocalKeyCache,
   importKeysToDbVault,
+  INDEX_TRANSLATE_PRESET_MODELS,
   type KeyAttemptLog,
   type LocalKeyCacheState,
   resetAllDbKeys,
@@ -540,11 +543,15 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
 
   const getDefaultModelForProvider = (cfg: AIConfig, provider: AIProviderType): string => {
     if (provider === 'gemini') return cfg.geminiModel || 'gemini-4-hydrogen';
+    if (provider === 'index_translate') {
+      return cfg.indexTranslate?.model || DEFAULT_INDEX_TRANSLATE_MODEL;
+    }
     return cfg.xingchi.model || 'gpt-6.1-sol';
   };
 
   const getProviderDisplayName = (provider: AIProviderType): string => {
     if (provider === 'gemini') return 'Gemini';
+    if (provider === 'index_translate') return 'Index-Translate';
     return 'XingchiAPI';
   };
 
@@ -919,6 +926,37 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
             </option>
           ))}
         </select>
+      );
+    }
+
+    if (slot.provider === 'index_translate') {
+      const presetIds = INDEX_TRANSLATE_PRESET_MODELS.map((m) => m.id as string);
+      return (
+        <div className="space-y-1.5">
+          <select
+            value={presetIds.includes(slot.model) ? slot.model : '__custom__'}
+            onChange={(e) => {
+              if (e.target.value !== '__custom__') onChangeModel(e.target.value);
+            }}
+            className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+          >
+            {INDEX_TRANSLATE_PRESET_MODELS.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+            {!presetIds.includes(slot.model) && slot.model && (
+              <option value="__custom__">{slot.model} (tùy chỉnh)</option>
+            )}
+          </select>
+          <input
+            type="text"
+            value={slot.model}
+            onChange={(e) => onChangeModel(e.target.value)}
+            placeholder="Mặc định: Index-Translate-35B-A3B"
+            className="w-full px-3 py-1.5 text-xs font-mono-code rounded-lg border border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+          />
+        </div>
       );
     }
 
@@ -1518,6 +1556,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
               >
                 <option value="gemini">Gemini Đa Key</option>
                 <option value="xingchi">XingchiAPI (Codex)</option>
+                <option value="index_translate">Index-Translate (Bilibili · Miễn phí)</option>
               </select>
             </div>
 
@@ -1589,6 +1628,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                 <option value="">-- Không dùng Model phụ --</option>
                 <option value="gemini">Gemini Đa Key</option>
                 <option value="xingchi">XingchiAPI (Codex)</option>
+                <option value="index_translate">Index-Translate (Bilibili · Miễn phí)</option>
               </select>
             </div>
 
@@ -1644,13 +1684,17 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
         <div className="text-xs font-medium text-[#6B655E] dark:text-[#9D978E]">
           Cài đặt kết nối &amp; danh sách model của từng Provider:
         </div>
-        <div className="inline-flex items-center p-1 rounded-lg bg-[#EFEAE0] dark:bg-[#1C201E]">
+        <div className="inline-flex flex-wrap items-center p-1 gap-0.5 rounded-lg bg-[#EFEAE0] dark:bg-[#1C201E]">
           {(
             [
               { id: 'gemini', label: `Kho Key Gemini (${aiConfig.geminiKeys.length})` },
               {
                 id: 'xingchi',
                 label: `Kho Key XingchiAPI (${(aiConfig.xingchi.apiKeys || []).length})`,
+              },
+              {
+                id: 'index_translate',
+                label: 'Index-Translate (Miễn phí)',
               },
               {
                 id: 'admins',
@@ -2362,7 +2406,246 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
         </div>
       )}
 
-      {/* TAB 3: MULTI-ADMIN ACCOUNTS */}
+      {/* TAB 3: INDEX-TRANSLATE (BILIBILI PUBLIC / SELF-HOSTED) */}
+      {activeTab === 'index_translate' && (
+        <div className="space-y-6">
+          <div className="p-6 rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/60 dark:bg-[#141715] space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="space-y-1">
+                <h2 className="text-base font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                  Index-Translate (Bilibili · Chuẩn OpenAI Chat Completions)
+                </h2>
+                <p className="text-xs text-[#6B655E] dark:text-[#9D978E] max-w-2xl leading-relaxed">
+                  Endpoint công khai miễn phí không cần API key (<code className="font-mono-code">Index-Translate-35B-A3B</code>).
+                  Máy chủ sẽ tự gắn header <code className="font-mono-code">User-Agent: Index-Translate-Client/1.0</code>, thử lại ngắn khi gặp <code className="font-mono-code">429/502/504</code> và hỗ trợ đổi URL nếu bạn tự host bằng vLLM/SGLang.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleTestProvider('index_translate')}
+                disabled={testingProvider === 'index_translate'}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer disabled:opacity-50"
+              >
+                {testingProvider === 'index_translate' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Play className="w-3.5 h-3.5" />
+                )}
+                <span>Thử dịch nhanh Trung → Việt</span>
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-lg border border-amber-600/25 bg-amber-500/5 text-xs leading-relaxed text-[#57524C] dark:text-[#A8A29B]">
+              <strong className="text-[#1C1917] dark:text-[#EAE6DF]">Gợi ý vận hành ổn định:</strong>{' '}
+              Đây là dịch vụ preview miễn phí nên không có SLA cố định và có thể chậm khi dịch dày.
+              Nên đặt <strong>Index-Translate</strong> làm <strong>Model Chính</strong> và chọn{' '}
+              <strong>Gemini</strong> (ví dụ <code className="font-mono-code">gemini-helium</code> hoặc{' '}
+              <code className="font-mono-code">gemini-3.5-flash-lite</code>) làm <strong>Model Phụ</strong>{' '}
+              để tự động đỡ lỗi khi bị quá tải.
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <div className="lg:col-span-6">
+                <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+                  Base URL (bắt buộc HTTPS)
+                </label>
+                <input
+                  type="url"
+                  value={aiConfig.indexTranslate?.baseUrl || DEFAULT_INDEX_TRANSLATE_BASE_URL}
+                  onChange={(e) =>
+                    onChangeConfig((prev) => ({
+                      ...prev,
+                      indexTranslate: {
+                        ...prev.indexTranslate,
+                        baseUrl: e.target.value,
+                      },
+                    }))
+                  }
+                  placeholder={DEFAULT_INDEX_TRANSLATE_BASE_URL}
+                  className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                />
+              </div>
+
+              <div className="lg:col-span-6">
+                <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+                  Tên Model
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <select
+                    value={
+                      INDEX_TRANSLATE_PRESET_MODELS.some(
+                        (m) => m.id === (aiConfig.indexTranslate?.model || DEFAULT_INDEX_TRANSLATE_MODEL)
+                      )
+                        ? aiConfig.indexTranslate?.model || DEFAULT_INDEX_TRANSLATE_MODEL
+                        : '__custom__'
+                    }
+                    onChange={(e) => {
+                      if (e.target.value === '__custom__') return;
+                      onChangeConfig((prev) => ({
+                        ...prev,
+                        indexTranslate: {
+                          ...prev.indexTranslate,
+                          model: e.target.value,
+                        },
+                      }));
+                    }}
+                    className="sm:w-52 px-2.5 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                  >
+                    {INDEX_TRANSLATE_PRESET_MODELS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.id}
+                      </option>
+                    ))}
+                    <option value="__custom__">Tùy chỉnh…</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={aiConfig.indexTranslate?.model || DEFAULT_INDEX_TRANSLATE_MODEL}
+                    onChange={(e) =>
+                      onChangeConfig((prev) => ({
+                        ...prev,
+                        indexTranslate: {
+                          ...prev.indexTranslate,
+                          model: e.target.value,
+                        },
+                      }))
+                    }
+                    placeholder={DEFAULT_INDEX_TRANSLATE_MODEL}
+                    className="flex-1 px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                  />
+                </div>
+              </div>
+
+              <div className="lg:col-span-6">
+                <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+                  API Key (tùy chọn — để trống với Bilibili public)
+                </label>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={aiConfig.indexTranslate?.apiKey || ''}
+                  onChange={(e) =>
+                    onChangeConfig((prev) => ({
+                      ...prev,
+                      indexTranslate: {
+                        ...prev.indexTranslate,
+                        apiKey: e.target.value,
+                      },
+                    }))
+                  }
+                  placeholder="Không bắt buộc (chỉ nhập nếu tự host có khóa)"
+                  className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                />
+                <p className="text-[10.5px] text-[#78716C] dark:text-[#9D978E] mt-1">
+                  Key tùy chọn này chỉ lưu cục bộ trên trình duyệt, không ghi vào bảng cấu hình chung.
+                </p>
+              </div>
+
+              <div className="lg:col-span-3">
+                <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+                  Temperature ({(aiConfig.indexTranslate?.temperature ?? 0.25).toFixed(2)})
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={1.2}
+                  step={0.05}
+                  value={aiConfig.indexTranslate?.temperature ?? 0.25}
+                  onChange={(e) => {
+                    const nextVal = Number(e.target.value);
+                    onChangeConfig((prev) => ({
+                      ...prev,
+                      indexTranslate: {
+                        ...prev.indexTranslate,
+                        temperature: Number.isFinite(nextVal)
+                          ? Math.min(1.2, Math.max(0, nextVal))
+                          : 0.25,
+                      },
+                    }));
+                  }}
+                  className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                />
+              </div>
+
+              <div className="lg:col-span-3">
+                <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+                  Ký tự tối đa / mảnh
+                </label>
+                <input
+                  type="number"
+                  min={600}
+                  max={6000}
+                  step={200}
+                  value={aiConfig.indexTranslate?.chunkChars ?? 2200}
+                  onChange={(e) => {
+                    const nextVal = Number(e.target.value);
+                    onChangeConfig((prev) => ({
+                      ...prev,
+                      indexTranslate: {
+                        ...prev.indexTranslate,
+                        chunkChars: Number.isFinite(nextVal)
+                          ? Math.min(6000, Math.max(600, Math.round(nextVal)))
+                          : 2200,
+                      },
+                    }));
+                  }}
+                  className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  setAsPrimarySlot(
+                    'index_translate',
+                    aiConfig.indexTranslate?.model || DEFAULT_INDEX_TRANSLATE_MODEL
+                  )
+                }
+                className="px-3 py-2 text-xs font-medium rounded-lg border border-[#2C5E4F] text-[#2C5E4F] dark:border-[#4D8B76] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/10 cursor-pointer"
+              >
+                Đặt làm Model Chính
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setAsSecondarySlot(
+                    'index_translate',
+                    aiConfig.indexTranslate?.model || DEFAULT_INDEX_TRANSLATE_MODEL
+                  )
+                }
+                className="px-3 py-2 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+              >
+                Đặt làm Model Phụ
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeConfig((prev) => ({
+                    ...prev,
+                    indexTranslate: {
+                      baseUrl: DEFAULT_INDEX_TRANSLATE_BASE_URL,
+                      model: DEFAULT_INDEX_TRANSLATE_MODEL,
+                      apiKey: '',
+                      temperature: 0.25,
+                      chunkChars: 2200,
+                    },
+                  }));
+                  setErrorMsg(null);
+                  setStatusMsg('Đã khôi phục cấu hình mặc định Bilibili Index-Translate.');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Khôi phục mặc định Bilibili</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: MULTI-ADMIN ACCOUNTS */}
       {activeTab === 'admins' && <AdminUsersPanel />}
     </div>
   );

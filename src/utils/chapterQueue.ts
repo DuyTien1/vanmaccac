@@ -322,3 +322,26 @@ export function findChronologicalPredecessorContext(
   if (!text) return '';
   return text.slice(-contextChars);
 }
+
+/**
+ * Returns the trailing excerpt of the chronologically preceding chapter's raw Chinese text
+ * (instant, zero-wait fallback when that chapter is still being translated in parallel).
+ */
+export function findChronologicalPredecessorRawTail(
+  allChapters: Chapter[],
+  currentChapterId: string,
+  contextChars: number
+): string {
+  if (contextChars <= 0 || allChapters.length <= 1) return '';
+  const ordered = allChapters
+    .map((ch, idx) => ({ ch, idx, num: resolveEffectiveChapterNumber(ch, idx) }))
+    .sort((a, b) => (a.num !== b.num ? a.num - b.num : a.idx - b.idx));
+
+  const pos = ordered.findIndex((item) => item.ch.id === currentChapterId);
+  if (pos <= 0) return '';
+
+  const prevChapter = ordered[pos - 1].ch;
+  const raw = prevChapter.rawText.trim();
+  if (!raw) return '';
+  return raw.slice(-contextChars);
+}

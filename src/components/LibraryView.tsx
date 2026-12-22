@@ -112,6 +112,9 @@ interface LibraryViewProps {
   isAdmin: boolean;
   onOpenAdminLogin: () => void;
   novels: Novel[];
+  catalogNovels?: Novel[];
+  isLibraryLoading?: boolean;
+  isChaptersLoading?: boolean;
   activeNovelId: string;
   activeChapterId: string;
   glossaryCount: number;
@@ -152,6 +155,9 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
   isAdmin,
   onOpenAdminLogin,
   novels,
+  catalogNovels = [],
+  isLibraryLoading = false,
+  isChaptersLoading = false,
   activeNovelId,
   activeChapterId,
   glossaryCount,
@@ -659,7 +665,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
         </div>
 
         {/* Top-Right Pill Actions */}
-        {isAdmin ? (
+        {isAdmin && (
           <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
             {onOpenRawSource && (
               <button
@@ -702,15 +708,6 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
               <span>Thêm Truyện</span>
             </button>
           </div>
-        ) : (
-          <button
-            type="button"
-            onClick={onOpenAdminLogin}
-            className="inline-flex items-center gap-2 h-10 px-4 text-[13px] font-semibold rounded-full bg-[var(--card)] border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <Lock className="w-4 h-4 text-[var(--accent-text)]" />
-            <span>Đăng nhập Quản trị</span>
-          </button>
         )}
       </section>
 
@@ -1471,8 +1468,90 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
             )}
           </div>
 
-          {/* Empty / Filtered Empty States */}
-          {novels.length === 0 ? (
+          {/* Non-blocking subtle notice when full chapters are still syncing behind ready cards */}
+          {novels.length > 0 && isChaptersLoading && (
+            <div className="flex items-center gap-2 px-3.5 py-2 rounded-md border border-[var(--line)] bg-[var(--card)] text-xs text-[var(--muted)]">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent)] shrink-0" />
+              <span>Đang đồng bộ nội dung chương mới từ Đám mây...</span>
+            </div>
+          )}
+
+          {/* Empty / Instant Catalog Preview / Loading Skeleton / Filtered Empty States */}
+          {novels.length === 0 && catalogNovels.length > 0 ? (
+            <div className="space-y-4">
+              <div className="flex items-center gap-2 px-3.5 py-2 rounded-md border border-[var(--line)] bg-[var(--card)] text-xs text-[var(--muted)]">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent)] shrink-0" />
+                <span>Đang tải danh sách chương mới nhất cho {catalogNovels.length} tác phẩm...</span>
+              </div>
+              <div className="space-y-4">
+                {catalogNovels.map((preview) => (
+                  <article
+                    key={preview.id}
+                    className="tendly-card p-5 flex gap-4 sm:gap-5 items-start min-w-0"
+                  >
+                    <div className="w-20 sm:w-24 aspect-[3/4] rounded-md overflow-hidden bg-[var(--card-2)] border border-[var(--line)] shrink-0 flex items-center justify-center">
+                      {preview.coverImage ? (
+                        <img
+                          src={preview.coverImage}
+                          alt={preview.title}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <BookOpen className="w-6 h-6 text-[var(--muted)] opacity-45" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <div className="text-[11px] text-[var(--muted)] flex flex-wrap items-center gap-1.5">
+                        <span>{preview.realmTag || 'Tiên Hiệp'}</span>
+                        {preview.author && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{preview.author}</span>
+                          </>
+                        )}
+                      </div>
+                      <h3 className="font-display text-xl sm:text-2xl font-semibold text-[var(--ink)] leading-tight truncate">
+                        {preview.title}
+                      </h3>
+                      {preview.synopsis && (
+                        <p className="text-xs sm:text-sm text-[var(--muted)] line-clamp-2">
+                          {preview.synopsis}
+                        </p>
+                      )}
+                      <div className="pt-1 flex items-center gap-2 text-[11px] text-[var(--muted)]">
+                        <span className="inline-block h-1.5 w-36 rounded-full bg-[var(--line)] overflow-hidden">
+                          <span className="block h-full w-1/3 rounded-full bg-[var(--accent)]/50 animate-pulse" />
+                        </span>
+                        <span>Đang tải chương...</span>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </div>
+          ) : novels.length === 0 && isLibraryLoading ? (
+            <div className="space-y-4" aria-busy="true" aria-label="Đang tải danh sách truyện">
+              <div className="flex items-center gap-2 px-3.5 py-2 rounded-md border border-[var(--line)] bg-[var(--card)] text-xs text-[var(--muted)]">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent)] shrink-0" />
+                <span>Đang tải thư tịch từ Tàng Kinh Các...</span>
+              </div>
+              {[0, 1, 2].map((idx) => (
+                <div
+                  key={idx}
+                  className="tendly-card p-5 flex gap-5 items-start animate-pulse"
+                >
+                  <div className="w-20 sm:w-24 aspect-[3/4] rounded-md bg-[var(--line)] shrink-0" />
+                  <div className="flex-1 space-y-3 py-1">
+                    <div className="h-3 w-40 rounded bg-[var(--line)]" />
+                    <div className="h-6 w-2/3 rounded bg-[var(--line)]" />
+                    <div className="h-3 w-full rounded bg-[var(--line)]" />
+                    <div className="h-3 w-4/5 rounded bg-[var(--line)]" />
+                    <div className="h-2 w-1/2 rounded bg-[var(--line)] pt-2" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : novels.length === 0 ? (
             <div className="tendly-card p-12 border-dashed text-center space-y-4">
               <BookOpen className="w-10 h-10 mx-auto text-[var(--muted)] opacity-60" />
               <div className="space-y-1">

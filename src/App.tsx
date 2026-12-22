@@ -91,8 +91,11 @@ import { maskKeyString, parseBulkApiKeys } from './utils/hanziScanner';
 import {
   flushLatestNovelsNow,
   loadLegacyNovelsSync,
+  loadNovelsCatalogCache,
   loadNovelsFromIndexedDB,
   persistNovelsToLocalStore,
+  saveNovelsCatalogCache,
+  setMemoryLatestNovels,
 } from './utils/novelStorage';
 import {
   STORAGE_AI_KEY,
@@ -125,14 +128,26 @@ const DEFAULT_AI_CONFIG: AIConfig = {
     },
     discoveredModels: [...DEFAULT_XINGCHI_MODELS],
   },
+  indexTranslate: {
+    baseUrl: 'https://index-translate.bilibili.com/v1',
+    model: 'Index-Translate-35B-A3B',
+    apiKey: '',
+    temperature: 0.25,
+    chunkChars: 2200,
+  },
 };
 
 function sanitizeProvider(raw: unknown): AIProviderType {
-  return raw === 'xingchi' ? 'xingchi' : 'gemini';
+  if (raw === 'xingchi') return 'xingchi';
+  if (raw === 'index_translate') return 'index_translate';
+  return 'gemini';
 }
 
 function getDefaultModelForProvider(cfg: AIConfig, provider: AIProviderType): string {
   if (provider === 'gemini') return cfg.geminiModel || 'gemini-4-hydrogen';
+  if (provider === 'index_translate') {
+    return cfg.indexTranslate?.model || 'Index-Translate-35B-A3B';
+  }
   return cfg.xingchi.model || 'gpt-6.1-sol';
 }
 
@@ -194,6 +209,26 @@ function mergeSavedAIConfig(saved: Partial<AIConfig> | null | undefined): AIConf
         ])
       ),
     },
+    indexTranslate: {
+      ...DEFAULT_AI_CONFIG.indexTranslate,
+      ...(saved.indexTranslate || {}),
+      baseUrl:
+        typeof saved.indexTranslate?.baseUrl === 'string' && saved.indexTranslate.baseUrl.trim()
+          ? saved.indexTranslate.baseUrl.trim()
+          : DEFAULT_AI_CONFIG.indexTranslate.baseUrl,
+      model:
+        typeof saved.indexTranslate?.model === 'string' && saved.indexTranslate.model.trim()
+          ? saved.indexTranslate.model.trim()
+          : DEFAULT_AI_CONFIG.indexTranslate.model,
+      apiKey:
+        typeof saved.indexTranslate?.apiKey === 'string' ? saved.indexTranslate.apiKey : '',
+      temperature: Number.isFinite(Number(saved.indexTranslate?.temperature))
+        ? Math.min(1.2, Math.max(0, Number(saved.indexTranslate?.temperature)))
+        : DEFAULT_AI_CONFIG.indexTranslate.temperature,
+      chunkChars: Number.isFinite(Number(saved.indexTranslate?.chunkChars))
+        ? Math.min(6000, Math.max(600, Math.round(Number(saved.indexTranslate?.chunkChars))))
+        : DEFAULT_AI_CONFIG.indexTranslate.chunkChars,
+    },
   };
 
   const primaryProvider = sanitizeProvider(saved.primarySlot?.provider || base.activeProvider);
@@ -240,7 +275,16 @@ export default function App() {
   const [novels, setNovels] = useState<Novel[]>(() =>
     loadLegacyNovelsSync([]).filter((n) => !LEGACY_SAMPLE_IDS.has(n.id))
   );
+  const [catalogFallbackNovels, setCatalogFallbackNovels] = useState<Novel[]>(() =>
+    loadNovelsCatalogCache().filter((n) => !LEGACY_SAMPLE_IDS.has(n.id))
+  );
   const [novelsHydrated, setNovelsHydrated] = useState(false);
+  const [isCloudLibraryLoading, setIsCloudLibraryLoading] = useState<boolean>(
+    () => Boolean(isSupabaseConfigured && supabase)
+  );
+  const [isChaptersHydrating, setIsChaptersHydrating] = useState<boolean>(
+    () => Boolean(isSupabaseConfigured && supabase)
+  );
 
   useEffect(() => {
     if (!novelsHydrated) return;
@@ -408,6 +452,12 @@ export default function App() {
         httpHeaders: cfg.xingchi.httpHeaders,
         discoveredModels: cfg.xingchi.discoveredModels,
       },
+      indexTranslate: {
+        baseUrl: cfg.indexTranslate.baseUrl,
+        model: cfg.indexTranslate.model,
+        temperature: cfg.indexTranslate.temperature,
+        chunkChars: cfg.indexTranslate.chunkChars,
+      },
     });
 
   const refreshDbKeyVault = useCallback(async () => {
@@ -458,6 +508,12 @@ export default function App() {
                 ...DEFAULT_XINGCHI_MODELS,
               ])
             ),
+          },
+          indexTranslate: {
+            ...prev.indexTranslate,
+            ...(mergedSettings?.indexTranslate || {}),
+            // Keep any optional self-hosted apiKey entered locally; never pulled from ai_settings
+            apiKey: prev.indexTranslate?.apiKey || '',
           },
         };
 
@@ -566,7 +622,7 @@ export default function App() {
       authUnsub = () => sub.subscription.unsubscribe();
     }
 
-    // Hydrate IndexedDB local drafts FIRST so published DB novels never overwrite local_only / dirty drafts on F5
+    // Fire IndexedDB hydration AND Supabase published library fetch IN PARALLEL (no waterfall!)
     void loadNovelsFromIndexedDB([]).then(({ novels: storedNovels, source }) => {
       if (!active) return;
       if (source !== 'fallback') {
@@ -576,7 +632,8 @@ export default function App() {
             void removeOutboxEntriesForNovel(id);
           });
         }
-        setNovels(cleaned);
+        // Preserve any cloud novels that may have arrived first while keeping local drafts authoritative
+        setNovels((prev) => (prev.length > 0 ? mergeWorkspaceNovels(cleaned, prev) : cleaned));
         setActiveNovelId((curr) =>
           cleaned.some((n) => n.id === curr) ? curr : cleaned[0]?.id || ''
         );
@@ -584,20 +641,52 @@ export default function App() {
           const owner = cleaned.find((n) => n.chapters.some((c) => c.id === curr));
           return owner ? curr : cleaned[0]?.chapters[0]?.id || '';
         });
+        if (cleaned.length > 0) {
+          setIsCloudLibraryLoading(false);
+        }
       }
       setNovelsHydrated(true);
-
-      if (isSupabaseConfigured && supabase) {
-        void fetchPublishedPublicNovels()
-          .then((publishedNovels) => {
-            if (!active || publishedNovels.length === 0) return;
-            const cleanedPublished = publishedNovels.filter((n) => !LEGACY_SAMPLE_IDS.has(n.id));
-            if (cleanedPublished.length === 0) return;
-            setNovels((prev) => mergeWorkspaceNovels(prev, cleanedPublished));
-          })
-          .catch(() => {});
-      }
     });
+
+    if (isSupabaseConfigured && supabase) {
+      void fetchPublishedPublicNovels({
+        onHeadersReady: (headerNovels) => {
+          if (!active) return;
+          const cleanedHeaders = headerNovels.filter((n) => !LEGACY_SAMPLE_IDS.has(n.id));
+          if (cleanedHeaders.length > 0) {
+            setCatalogFallbackNovels(cleanedHeaders);
+            saveNovelsCatalogCache(cleanedHeaders);
+            setIsCloudLibraryLoading(false);
+          }
+        },
+      })
+        .then((publishedNovels) => {
+          if (!active) return;
+          const cleanedPublished = publishedNovels.filter((n) => !LEGACY_SAMPLE_IDS.has(n.id));
+          if (cleanedPublished.length > 0) {
+            setNovels((prev) => {
+              const merged = mergeWorkspaceNovels(prev, cleanedPublished);
+              return merged;
+            });
+            setActiveNovelId((curr) =>
+              curr || cleanedPublished[0]?.id || ''
+            );
+            setActiveChapterId((curr) =>
+              curr || cleanedPublished[0]?.chapters[0]?.id || ''
+            );
+            saveNovelsCatalogCache(cleanedPublished);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!active) return;
+          setIsCloudLibraryLoading(false);
+          setIsChaptersHydrating(false);
+        });
+    } else {
+      setIsCloudLibraryLoading(false);
+      setIsChaptersHydrating(false);
+    }
 
     const handleBeforeUnload = () => {
       flushLatestNovelsNow();
@@ -694,9 +783,75 @@ export default function App() {
     }
   }, [isDark]);
 
+  const persistNovelsTimerRef = useRef<number | null>(null);
+  const pendingOutboxMapRef = useRef<
+    Map<
+      string,
+      {
+        timerId: number;
+        payload: Parameters<typeof enqueueOutboxChapters>[0][number];
+      }
+    >
+  >(new Map());
+
+  const flushPendingOutboxRef = useRef<() => void>(() => {});
+  flushPendingOutboxRef.current = () => {
+    const entries: Parameters<typeof enqueueOutboxChapters>[0] = [];
+    pendingOutboxMapRef.current.forEach((entry) => {
+      window.clearTimeout(entry.timerId);
+      entries.push(entry.payload);
+    });
+    pendingOutboxMapRef.current.clear();
+    if (entries.length > 0 && isSupabaseConfigured) {
+      void enqueueOutboxChapters(entries);
+    }
+  };
+
+  useEffect(() => {
+    const onUnloadFlush = () => {
+      flushPendingOutboxRef.current();
+      flushLatestNovelsNow();
+    };
+    const onVisFlush = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingOutboxRef.current();
+      }
+    };
+    window.addEventListener('beforeunload', onUnloadFlush);
+    window.addEventListener('pagehide', onUnloadFlush);
+    document.addEventListener('visibilitychange', onVisFlush);
+    return () => {
+      window.removeEventListener('beforeunload', onUnloadFlush);
+      window.removeEventListener('pagehide', onUnloadFlush);
+      document.removeEventListener('visibilitychange', onVisFlush);
+      flushPendingOutboxRef.current();
+      if (persistNovelsTimerRef.current !== null) {
+        window.clearTimeout(persistNovelsTimerRef.current);
+        persistNovelsTimerRef.current = null;
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (!novelsHydrated) return;
-    void persistNovelsToLocalStore(novels);
+    // Keep memory pointer fresh immediately for safe beforeunload flushing
+    setMemoryLatestNovels(novels);
+    if (persistNovelsTimerRef.current !== null) {
+      window.clearTimeout(persistNovelsTimerRef.current);
+    }
+    persistNovelsTimerRef.current = window.setTimeout(() => {
+      persistNovelsTimerRef.current = null;
+      void persistNovelsToLocalStore(novels);
+      if (novels.length > 0) {
+        saveNovelsCatalogCache(novels);
+      }
+    }, 1200);
+    return () => {
+      if (persistNovelsTimerRef.current !== null) {
+        window.clearTimeout(persistNovelsTimerRef.current);
+        persistNovelsTimerRef.current = null;
+      }
+    };
   }, [novels, novelsHydrated]);
 
   // Apply URL deep-link (?view=...&novel=...&chapter=...) once novels finish loading
@@ -1113,22 +1268,30 @@ export default function App() {
     );
 
     if (isSupabaseConfigured && sourceNovel && sourceChapter) {
-      void enqueueOutboxChapters([
-        {
-          novelId: sourceNovel.id,
-          novelTitle: sourceNovel.title,
-          novelSlug: sourceNovel.novelSlug,
-          chapterId: sourceChapter.id,
-          number: sourceChapter.number,
-          title: sourceChapter.title,
-          field: target,
-          text: newText,
-          rawChapterId: sourceChapter.rawChapterId,
-          sourceUrl: sourceChapter.sourceUrl,
-          updatedAt: now,
-          baseUpdatedAt: sourceChapter.updatedAt,
-        },
-      ]);
+      const outboxKey = `${sourceNovel.id}::${sourceChapter.id}::${target}`;
+      const prevPending = pendingOutboxMapRef.current.get(outboxKey);
+      if (prevPending) {
+        window.clearTimeout(prevPending.timerId);
+      }
+      const payload: Parameters<typeof enqueueOutboxChapters>[0][number] = {
+        novelId: sourceNovel.id,
+        novelTitle: sourceNovel.title,
+        novelSlug: sourceNovel.novelSlug,
+        chapterId: sourceChapter.id,
+        number: sourceChapter.number,
+        title: sourceChapter.title,
+        field: target,
+        text: newText,
+        rawChapterId: sourceChapter.rawChapterId,
+        sourceUrl: sourceChapter.sourceUrl,
+        updatedAt: now,
+        baseUpdatedAt: prevPending ? prevPending.payload.baseUpdatedAt : sourceChapter.updatedAt,
+      };
+      const timerId = window.setTimeout(() => {
+        pendingOutboxMapRef.current.delete(outboxKey);
+        void enqueueOutboxChapters([payload]);
+      }, 1500);
+      pendingOutboxMapRef.current.set(outboxKey, { timerId, payload });
     }
   };
 
@@ -2388,6 +2551,9 @@ export default function App() {
             isAdmin={isAdmin}
             onOpenAdminLogin={() => setIsAdminLoginOpen(true)}
             novels={novels}
+            catalogNovels={catalogFallbackNovels}
+            isLibraryLoading={isCloudLibraryLoading}
+            isChaptersLoading={isChaptersHydrating}
             activeNovelId={activeNovelId}
             activeChapterId={activeChapterId}
             glossaryCount={glossary.length}

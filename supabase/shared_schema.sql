@@ -291,14 +291,24 @@ create index if not exists idx_ai_provider_keys_provider_status
 -- ============================================================================
 create table if not exists public.ai_settings (
   id text primary key default 'default',
-  active_provider text not null default 'gemini' check (active_provider in ('gemini', 'xingchi')),
+  active_provider text not null default 'gemini' check (active_provider in ('gemini', 'xingchi', 'index_translate')),
   auto_fallback boolean not null default true,
   primary_slot jsonb not null default '{"provider":"gemini","model":"gemini-4-hydrogen"}'::jsonb,
   secondary_slot jsonb default '{"provider":"gemini","model":"gemini-3.5-flash-lite"}'::jsonb,
   gemini_model text not null default 'gemini-4-hydrogen',
   xingchi_config jsonb not null default '{}'::jsonb,
+  index_translate_config jsonb not null default '{}'::jsonb,
   updated_at bigint not null default (extract(epoch from now()) * 1000)::bigint
 );
+
+-- Nâng cấp an toàn cho DB cũ đã tạo trước khi thêm provider index_translate
+alter table public.ai_settings
+  add column if not exists index_translate_config jsonb not null default '{}'::jsonb;
+alter table public.ai_settings
+  drop constraint if exists ai_settings_active_provider_check;
+alter table public.ai_settings
+  add constraint ai_settings_active_provider_check
+  check (active_provider in ('gemini', 'xingchi', 'index_translate'));
 
 -- ============================================================================
 -- 10a. BẢNG TÀI KHOẢN ADMIN (`public.admin_users`)

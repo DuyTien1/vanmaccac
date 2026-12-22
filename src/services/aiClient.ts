@@ -7,6 +7,7 @@ import type {
   GlossaryEntry,
   HanVietLevel,
   HanziGroup,
+  IndexTranslateConfig,
   PacingMode,
   PronounMode,
   TranslationStyle,
@@ -49,10 +50,18 @@ export interface DbKeyVaultState {
     secondarySlot: AIModelSlot | null;
     geminiModel: string;
     xingchi: Partial<XingchiConfig>;
+    indexTranslate?: Partial<IndexTranslateConfig>;
   } | null;
 }
 
 export const DEFAULT_XINGCHI_MODELS = ['gpt-6.1-sol', 'gpt-6.3-astra'] as const;
+export const DEFAULT_INDEX_TRANSLATE_BASE_URL = 'https://index-translate.bilibili.com/v1';
+export const DEFAULT_INDEX_TRANSLATE_MODEL = 'Index-Translate-35B-A3B';
+export const INDEX_TRANSLATE_PRESET_MODELS = [
+  { id: 'Index-Translate-35B-A3B', label: 'Index-Translate-35B-A3B (Bilibili Public · Miễn phí)' },
+  { id: 'Index-Translate-9B', label: 'Index-Translate-9B (Tự host)' },
+  { id: 'Index-Translate-2B', label: 'Index-Translate-2B (Tự host nhẹ)' },
+] as const;
 
 const ADMIN_TOKEN_STORAGE_KEY = 'vanmaccac_admin_token_v1';
 
@@ -471,6 +480,12 @@ export async function saveDbAiSettings(config: AIConfig): Promise<void> {
           wireApi: config.xingchi.wireApi,
           httpHeaders: config.xingchi.httpHeaders,
           discoveredModels: config.xingchi.discoveredModels,
+        },
+        indexTranslate: {
+          baseUrl: config.indexTranslate.baseUrl,
+          model: config.indexTranslate.model,
+          temperature: config.indexTranslate.temperature,
+          chunkChars: config.indexTranslate.chunkChars,
         },
       },
     }),
@@ -989,9 +1004,41 @@ export function parseRawTermExtractionResponse(text: string): RawExtractedTerm[]
   return out;
 }
 
+const roundRobinCursor: Record<'gemini' | 'xingchi', number> = {
+  gemini: 0,
+  xingchi: 0,
+};
+
+function pickRoundRobinStartIndex(
+  list: Array<{ status: GeminiKeyItem['status']; masked: string }>,
+  provider: 'gemini' | 'xingchi',
+  explicitOffset?: number
+): number {
+  if (list.length <= 1) return 0;
+  const now = Date.now();
+  const healthyIndices: number[] = [];
+  const readyIndices: number[] = [];
+  list.forEach((k, idx) => {
+    if (k.status === 'active' || k.status === 'ready') {
+      readyIndices.push(idx);
+      if (getActiveCooldownUntil(provider, k.masked) <= now) {
+        healthyIndices.push(idx);
+      }
+    }
+  });
+  const pool = healthyIndices.length > 0 ? healthyIndices : readyIndices;
+  if (pool.length === 0) return 0;
+  const seq =
+    typeof explicitOffset === 'number' && Number.isFinite(explicitOffset)
+      ? Math.max(0, Math.floor(explicitOffset))
+      : roundRobinCursor[provider]++;
+  return pool[seq % pool.length];
+}
+
 function prepareVaultDispatch(
   items: GeminiKeyItem[],
-  provider: 'gemini' | 'xingchi'
+  provider: 'gemini' | 'xingchi',
+  startIndexOffset?: number
 ): {
   keys: string[];
   startIndex: number;
@@ -1009,9 +1056,20 @@ function prepareVaultDispatch(
         item.key.trim().length > 0
     );
 
-  const activeIdx = filtered.findIndex(({ item }) => item.status === 'active');
-  const readyIdx = filtered.findIndex(({ item }) => item.status === 'ready');
-  const startIndex = activeIdx >= 0 ? activeIdx : readyIdx >= 0 ? readyIdx : 0;
+  // If keys are stored strictly in DB vault, rotate across non-invalid DB entries by startIndex.
+  const dbCount = items.filter((item) => item.source === 'db' && item.status !== 'invalid').length;
+  const startIndex =
+    filtered.length > 0
+      ? pickRoundRobinStartIndex(
+          filtered.map(({ item }) => item),
+          provider,
+          startIndexOffset
+        )
+      : dbCount > 1
+      ? (typeof startIndexOffset === 'number' && Number.isFinite(startIndexOffset)
+          ? Math.max(0, Math.floor(startIndexOffset))
+          : roundRobinCursor[provider]++) % dbCount
+      : 0;
 
   return {
     keys: filtered.map(({ item }) => (item.key || '').trim()),
@@ -1030,38 +1088,31 @@ function prepareVaultDispatch(
   };
 }
 
+export interface AICompletionOptions {
+  preferredSlot?: AIModelSlot;
+  startIndexOffset?: number;
+  skipFallback?: boolean;
+}
+
 async function callGeminiWithModel(
   prompt: string,
   systemInstruction: string,
   config: AIConfig,
-  modelName: string
+  modelName: string,
+  startIndexOffset?: number
 ): Promise<AICompletionResult> {
   const localCache = getLocalKeyCache();
   const cachedGemini = (localCache?.geminiKeys || []).filter(
     (k) => k.status !== 'invalid' && k.key.trim().length > 0
   );
   const useLocalFastPath = cachedGemini.length > 0;
-  const pickBestStartIndex = (
-    list: Array<{ status: GeminiKeyItem['status']; masked: string }>,
-    provider: 'gemini' | 'xingchi'
-  ): number => {
-    const now = Date.now();
-    const healthyIdx = list.findIndex(
-      (k) =>
-        (k.status === 'active' || k.status === 'ready') &&
-        getActiveCooldownUntil(provider, k.masked) <= now
-    );
-    if (healthyIdx >= 0) return healthyIdx;
-    const anyReady = list.findIndex((k) => k.status === 'active' || k.status === 'ready');
-    return Math.max(0, anyReady);
-  };
   const dispatch = useLocalFastPath
     ? {
         keys: cachedGemini.map((k) => k.key.trim()),
-        startIndex: pickBestStartIndex(cachedGemini, 'gemini'),
+        startIndex: pickRoundRobinStartIndex(cachedGemini, 'gemini', startIndexOffset),
         mapAttempts: (attempts?: KeyAttemptLog[]) => attempts,
       }
-    : prepareVaultDispatch(config.geminiKeys, 'gemini');
+    : prepareVaultDispatch(config.geminiKeys, 'gemini', startIndexOffset);
 
   const reqStart = Date.now();
   const res = await fetch('/api/ai/gemini', {
@@ -1128,35 +1179,21 @@ async function callXingchiWithModel(
   prompt: string,
   systemInstruction: string,
   config: AIConfig,
-  modelName: string
+  modelName: string,
+  startIndexOffset?: number
 ): Promise<AICompletionResult> {
   const localCache = getLocalKeyCache();
   const cachedXingchi = (localCache?.xingchiKeys || []).filter(
     (k) => k.status !== 'invalid' && k.key.trim().length > 0
   );
   const useLocalFastPath = cachedXingchi.length > 0;
-  const now = Date.now();
-  const xStartIdx = useLocalFastPath
-    ? (() => {
-        const healthyIdx = cachedXingchi.findIndex(
-          (k) =>
-            (k.status === 'active' || k.status === 'ready') &&
-            getActiveCooldownUntil('xingchi', k.masked) <= now
-        );
-        if (healthyIdx >= 0) return healthyIdx;
-        return Math.max(
-          0,
-          cachedXingchi.findIndex((k) => k.status === 'active' || k.status === 'ready')
-        );
-      })()
-    : 0;
   const dispatch = useLocalFastPath
     ? {
         keys: cachedXingchi.map((k) => k.key.trim()),
-        startIndex: xStartIdx,
+        startIndex: pickRoundRobinStartIndex(cachedXingchi, 'xingchi', startIndexOffset),
         mapAttempts: (attempts?: KeyAttemptLog[]) => attempts,
       }
-    : prepareVaultDispatch(config.xingchi.apiKeys || [], 'xingchi');
+    : prepareVaultDispatch(config.xingchi.apiKeys || [], 'xingchi', startIndexOffset);
 
   const hasDbXingchiKeys =
     !useLocalFastPath && (config.xingchi.apiKeys || []).some((k) => k.source === 'db');
@@ -1229,8 +1266,71 @@ async function callXingchiWithModel(
   };
 }
 
+async function callIndexTranslateWithModel(
+  prompt: string,
+  systemInstruction: string,
+  config: AIConfig,
+  modelName: string
+): Promise<AICompletionResult> {
+  const reqStart = Date.now();
+  const res = await fetch('/api/ai/index-translate', {
+    method: 'POST',
+    headers: buildAdminJsonHeaders(),
+    body: JSON.stringify({
+      prompt,
+      systemInstruction,
+      baseUrl: config.indexTranslate?.baseUrl || DEFAULT_INDEX_TRANSLATE_BASE_URL,
+      model: modelName || DEFAULT_INDEX_TRANSLATE_MODEL,
+      apiKey: config.indexTranslate?.apiKey?.trim() || '',
+      temperature:
+        typeof config.indexTranslate?.temperature === 'number'
+          ? config.indexTranslate.temperature
+          : 0.25,
+    }),
+  });
+
+  const data = await safeReadJson<{
+    text?: string;
+    error?: string;
+    code?: string;
+    errorCode?: string;
+    model?: string;
+    latencyMs?: number;
+  }>(res, `Index-Translate (${modelName})`);
+
+  const elapsed = typeof data.latencyMs === 'number' ? data.latencyMs : Date.now() - reqStart;
+
+  if (!res.ok) {
+    recordModelCallStat({
+      provider: 'index_translate',
+      model: modelName,
+      ok: false,
+      latencyMs: elapsed,
+      rateLimited: res.status === 429 || data.errorCode === 'QUOTA_EXHAUSTED',
+    });
+    handleIfAdminAuthFailure(res.status, data);
+    throw new Error(data.error || `Index-Translate lỗi HTTP ${res.status}`);
+  }
+
+  recordModelCallStat({
+    provider: 'index_translate',
+    model: data.model || modelName,
+    ok: true,
+    latencyMs: elapsed,
+  });
+
+  return {
+    text: data.text ?? '',
+    provider: 'index_translate',
+    model: data.model || modelName,
+  };
+}
+
 function getSlotDefaultModel(config: AIConfig, provider: AIProviderType): string {
   if (provider === 'gemini') return config.geminiModel || 'gemini-4-hydrogen';
+  if (provider === 'index_translate') {
+    return config.indexTranslate?.model || DEFAULT_INDEX_TRANSLATE_MODEL;
+  }
   return config.xingchi.model || 'gpt-6.1-sol';
 }
 
@@ -1239,18 +1339,34 @@ export async function runSlotCompletion(
   prompt: string,
   systemInstruction: string,
   config: AIConfig,
-  onKeyAttempts?: (attempts: KeyAttemptLog[]) => void
+  onKeyAttempts?: (attempts: KeyAttemptLog[]) => void,
+  startIndexOffset?: number
 ): Promise<AICompletionResult> {
   const modelName = (slot.model || getSlotDefaultModel(config, slot.provider)).trim();
   try {
     if (slot.provider === 'gemini') {
-      const res = await callGeminiWithModel(prompt, systemInstruction, config, modelName);
+      const res = await callGeminiWithModel(
+        prompt,
+        systemInstruction,
+        config,
+        modelName,
+        startIndexOffset
+      );
       if (res.keyAttempts && onKeyAttempts) {
         onKeyAttempts(res.keyAttempts);
       }
       return res;
     }
-    const res = await callXingchiWithModel(prompt, systemInstruction, config, modelName);
+    if (slot.provider === 'index_translate') {
+      return await callIndexTranslateWithModel(prompt, systemInstruction, config, modelName);
+    }
+    const res = await callXingchiWithModel(
+      prompt,
+      systemInstruction,
+      config,
+      modelName,
+      startIndexOffset
+    );
     if (res.keyAttempts && onKeyAttempts) {
       onKeyAttempts(res.keyAttempts);
     }
@@ -1268,9 +1384,10 @@ export async function runAICompletion(
   prompt: string,
   systemInstruction: string,
   config: AIConfig,
-  onKeyAttempts?: (attempts: KeyAttemptLog[]) => void
+  onKeyAttempts?: (attempts: KeyAttemptLog[]) => void,
+  options?: AICompletionOptions
 ): Promise<AICompletionResult> {
-  const primarySlot: AIModelSlot = config.primarySlot?.provider
+  const defaultPrimary: AIModelSlot = config.primarySlot?.provider
     ? {
         provider: config.primarySlot.provider,
         model: (config.primarySlot.model || getSlotDefaultModel(config, config.primarySlot.provider)).trim(),
@@ -1280,28 +1397,57 @@ export async function runAICompletion(
         model: getSlotDefaultModel(config, config.activeProvider).trim(),
       };
 
+  const primarySlot: AIModelSlot = options?.preferredSlot
+    ? {
+        provider: options.preferredSlot.provider,
+        model: (
+          options.preferredSlot.model || getSlotDefaultModel(config, options.preferredSlot.provider)
+        ).trim(),
+      }
+    : defaultPrimary;
+
   try {
-    return await runSlotCompletion(primarySlot, prompt, systemInstruction, config, onKeyAttempts);
+    return await runSlotCompletion(
+      primarySlot,
+      prompt,
+      systemInstruction,
+      config,
+      onKeyAttempts,
+      options?.startIndexOffset
+    );
   } catch (primaryErr) {
+    if (options?.skipFallback) {
+      throw primaryErr;
+    }
     const primaryMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
-    const secondary = config.secondarySlot;
-    const secondaryModel = secondary?.model?.trim() || '';
+    const fallbackCandidate: AIModelSlot | null =
+      options?.preferredSlot &&
+      (defaultPrimary.provider !== primarySlot.provider || defaultPrimary.model !== primarySlot.model)
+        ? defaultPrimary
+        : config.secondarySlot
+        ? {
+            provider: config.secondarySlot.provider,
+            model: (config.secondarySlot.model || '').trim(),
+          }
+        : null;
+    const secondaryModel = fallbackCandidate?.model?.trim() || '';
     const isSameSlot =
-      secondary &&
-      secondary.provider === primarySlot.provider &&
+      fallbackCandidate &&
+      fallbackCandidate.provider === primarySlot.provider &&
       secondaryModel === primarySlot.model;
 
-    if (!config.autoFallback || !secondary || !secondaryModel || isSameSlot) {
+    if (!config.autoFallback || !fallbackCandidate || !secondaryModel || isSameSlot) {
       throw primaryErr;
     }
 
     try {
       const fallbackRes = await runSlotCompletion(
-        { provider: secondary.provider, model: secondaryModel },
+        { provider: fallbackCandidate.provider, model: secondaryModel },
         prompt,
         systemInstruction,
         config,
-        onKeyAttempts
+        onKeyAttempts,
+        options?.startIndexOffset
       );
       return {
         ...fallbackRes,
@@ -1315,7 +1461,7 @@ export async function runAICompletion(
         : `• Model chính ${primarySlot.provider.toUpperCase()} (${primarySlot.model}): ${primaryMsg}`;
       const secondaryFormatted = secMsg.startsWith('[')
         ? `• Model phụ: ${secMsg}`
-        : `• Model phụ ${secondary.provider.toUpperCase()} (${secondaryModel}): ${secMsg}`;
+        : `• Model phụ ${fallbackCandidate.provider.toUpperCase()} (${secondaryModel}): ${secMsg}`;
       throw new Error(`${primaryFormatted}\n${secondaryFormatted}`);
     }
   }

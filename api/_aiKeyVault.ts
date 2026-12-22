@@ -6,6 +6,7 @@ import { requireAdminAuth } from './_adminAuth.ts';
 import { classifyGeminiError, classifyXingchiErrorDetailed } from './_aiErrors.ts';
 
 export type VaultProvider = 'gemini' | 'xingchi';
+export type SettingsProvider = VaultProvider | 'index_translate';
 export type VaultKeyStatus = 'active' | 'ready' | 'quota_exhausted' | 'invalid';
 
 export interface VaultRequestLike {
@@ -44,10 +45,10 @@ export interface VaultDecryptedKey {
 }
 
 export interface VaultSettingsPayload {
-  activeProvider: VaultProvider;
+  activeProvider: SettingsProvider;
   autoFallback: boolean;
-  primarySlot: { provider: VaultProvider; model: string };
-  secondarySlot: { provider: VaultProvider; model: string } | null;
+  primarySlot: { provider: SettingsProvider; model: string };
+  secondarySlot: { provider: SettingsProvider; model: string } | null;
   geminiModel: string;
   xingchi: {
     baseUrl: string;
@@ -56,6 +57,12 @@ export interface VaultSettingsPayload {
     wireApi: 'responses' | 'chat';
     httpHeaders: Record<string, string>;
     discoveredModels: string[];
+  };
+  indexTranslate: {
+    baseUrl: string;
+    model: string;
+    temperature: number;
+    chunkChars: number;
   };
 }
 
@@ -193,14 +200,23 @@ async function ensureVaultSchemaPg(pool: Pool): Promise<void> {
 
       create table if not exists public.ai_settings (
         id text primary key default 'default',
-        active_provider text not null default 'gemini' check (active_provider in ('gemini', 'xingchi')),
+        active_provider text not null default 'gemini' check (active_provider in ('gemini', 'xingchi', 'index_translate')),
         auto_fallback boolean not null default true,
         primary_slot jsonb not null default '{"provider":"gemini","model":"gemini-4-hydrogen"}'::jsonb,
         secondary_slot jsonb default '{"provider":"gemini","model":"gemini-3.5-flash-lite"}'::jsonb,
         gemini_model text not null default 'gemini-4-hydrogen',
         xingchi_config jsonb not null default '{}'::jsonb,
+        index_translate_config jsonb not null default '{}'::jsonb,
         updated_at bigint not null default (extract(epoch from now()) * 1000)::bigint
       );
+
+      alter table public.ai_settings
+        add column if not exists index_translate_config jsonb not null default '{}'::jsonb;
+      alter table public.ai_settings
+        drop constraint if exists ai_settings_active_provider_check;
+      alter table public.ai_settings
+        add constraint ai_settings_active_provider_check
+        check (active_provider in ('gemini', 'xingchi', 'index_translate'));
 
       alter table public.ai_provider_keys enable row level security;
       alter table public.ai_settings enable row level security;
@@ -389,7 +405,13 @@ function toPublicKey(row: DbKeyRow): VaultKeyPublic {
   };
 }
 
-function normalizeProvider(raw: unknown): VaultProvider {
+function normalizeProvider(raw: unknown): SettingsProvider {
+  if (raw === 'xingchi') return 'xingchi';
+  if (raw === 'index_translate') return 'index_translate';
+  return 'gemini';
+}
+
+function normalizeVaultProvider(raw: unknown): VaultProvider {
   return raw === 'xingchi' ? 'xingchi' : 'gemini';
 }
 
@@ -406,9 +428,11 @@ function sanitizeSettingsPayload(raw: unknown): VaultSettingsPayload | null {
       ? rawPrimary.model.trim()
       : primaryProvider === 'xingchi'
       ? 'gpt-6.1-sol'
+      : primaryProvider === 'index_translate'
+      ? 'Index-Translate-35B-A3B'
       : 'gemini-4-hydrogen';
 
-  let secondarySlot: { provider: VaultProvider; model: string } | null = null;
+  let secondarySlot: { provider: SettingsProvider; model: string } | null = null;
   if (obj.secondarySlot && typeof obj.secondarySlot === 'object') {
     const rawSec = obj.secondarySlot as Record<string, unknown>;
     const secProvider = normalizeProvider(rawSec.provider);
@@ -417,6 +441,8 @@ function sanitizeSettingsPayload(raw: unknown): VaultSettingsPayload | null {
         ? rawSec.model.trim()
         : secProvider === 'xingchi'
         ? 'gpt-6.1-sol'
+        : secProvider === 'index_translate'
+        ? 'Index-Translate-35B-A3B'
         : 'gemini-3.5-flash-lite';
     secondarySlot = { provider: secProvider, model: secModel };
   }
@@ -448,6 +474,10 @@ function sanitizeSettingsPayload(raw: unknown): VaultSettingsPayload | null {
       )
     : [];
 
+  const rawIndex = (obj.indexTranslate || {}) as Record<string, unknown>;
+  const rawTemp = Number(rawIndex.temperature);
+  const rawChunk = Number(rawIndex.chunkChars);
+
   return {
     activeProvider,
     autoFallback,
@@ -470,6 +500,20 @@ function sanitizeSettingsPayload(raw: unknown): VaultSettingsPayload | null {
       wireApi: rawXingchi.wireApi === 'chat' ? 'chat' : 'responses',
       httpHeaders: safeHeaders,
       discoveredModels,
+    },
+    indexTranslate: {
+      baseUrl:
+        typeof rawIndex.baseUrl === 'string' && rawIndex.baseUrl.trim()
+          ? rawIndex.baseUrl.trim()
+          : 'https://index-translate.bilibili.com/v1',
+      model:
+        typeof rawIndex.model === 'string' && rawIndex.model.trim()
+          ? rawIndex.model.trim()
+          : 'Index-Translate-35B-A3B',
+      temperature: Number.isFinite(rawTemp) ? Math.min(1.2, Math.max(0, rawTemp)) : 0.25,
+      chunkChars: Number.isFinite(rawChunk)
+        ? Math.min(6000, Math.max(600, Math.round(rawChunk)))
+        : 2200,
     },
   };
 }
@@ -508,11 +552,27 @@ async function fetchPublicKeysListSupabase(
 async function fetchSavedAiSettingsSupabase(
   supabase: SupabaseClient
 ): Promise<VaultSettingsPayload | null> {
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('ai_settings')
-    .select('active_provider, auto_fallback, primary_slot, secondary_slot, gemini_model, xingchi_config')
+    .select(
+      'active_provider, auto_fallback, primary_slot, secondary_slot, gemini_model, xingchi_config, index_translate_config'
+    )
     .eq('id', 'default')
     .maybeSingle();
+
+  if (error && error.message?.includes('index_translate_config')) {
+    const legacy = await supabase
+      .from('ai_settings')
+      .select(
+        'active_provider, auto_fallback, primary_slot, secondary_slot, gemini_model, xingchi_config'
+      )
+      .eq('id', 'default')
+      .maybeSingle();
+    data = legacy.data
+      ? ({ ...legacy.data, index_translate_config: {} } as typeof data)
+      : null;
+    error = legacy.error;
+  }
 
   if (error || !data) return null;
 
@@ -523,6 +583,7 @@ async function fetchSavedAiSettingsSupabase(
     secondarySlot: data.secondary_slot,
     geminiModel: data.gemini_model,
     xingchi: data.xingchi_config,
+    indexTranslate: data.index_translate_config,
   });
 }
 
@@ -582,8 +643,9 @@ async function fetchSavedAiSettingsPg(pool: Pool): Promise<VaultSettingsPayload 
     secondary_slot: unknown;
     gemini_model: string;
     xingchi_config: unknown;
+    index_translate_config: unknown;
   }>(
-    `select active_provider, auto_fallback, primary_slot, secondary_slot, gemini_model, xingchi_config
+    `select active_provider, auto_fallback, primary_slot, secondary_slot, gemini_model, xingchi_config, index_translate_config
      from public.ai_settings
      where id = 'default'
      limit 1`
@@ -598,6 +660,7 @@ async function fetchSavedAiSettingsPg(pool: Pool): Promise<VaultSettingsPayload 
     secondarySlot: data.secondary_slot,
     geminiModel: data.gemini_model,
     xingchi: data.xingchi_config,
+    indexTranslate: data.index_translate_config,
   });
 }
 
@@ -946,6 +1009,7 @@ export async function handleAiKeysRequest(
                 secondary_slot: sanitized.secondarySlot,
                 gemini_model: sanitized.geminiModel,
                 xingchi_config: sanitized.xingchi,
+                index_translate_config: sanitized.indexTranslate,
                 updated_at: now,
               },
               { onConflict: 'id' }
@@ -953,6 +1017,14 @@ export async function handleAiKeysRequest(
             if (error) {
               if (isMissingSchemaError(error)) {
                 return { missingTable: true as const };
+              }
+              if (
+                error.message?.includes('index_translate_config') ||
+                error.message?.includes('ai_settings_active_provider_check')
+              ) {
+                throw new Error(
+                  'Bảng ai_settings cần cập nhật schema cho Index-Translate. Vui lòng chạy lại supabase/shared_schema.sql trong Supabase SQL Editor.'
+                );
               }
               throw new Error(`Không thể lưu cấu hình AI: ${error.message}`);
             }
@@ -963,9 +1035,9 @@ export async function handleAiKeysRequest(
             await pool.query(
               `insert into public.ai_settings (
                  id, active_provider, auto_fallback, primary_slot, secondary_slot,
-                 gemini_model, xingchi_config, updated_at
+                 gemini_model, xingchi_config, index_translate_config, updated_at
                )
-               values ('default', $1, $2, $3::jsonb, $4::jsonb, $5, $6::jsonb, $7)
+               values ('default', $1, $2, $3::jsonb, $4::jsonb, $5, $6::jsonb, $7::jsonb, $8)
                on conflict (id) do update set
                  active_provider = excluded.active_provider,
                  auto_fallback = excluded.auto_fallback,
@@ -973,6 +1045,7 @@ export async function handleAiKeysRequest(
                  secondary_slot = excluded.secondary_slot,
                  gemini_model = excluded.gemini_model,
                  xingchi_config = excluded.xingchi_config,
+                 index_translate_config = excluded.index_translate_config,
                  updated_at = excluded.updated_at`,
               [
                 sanitized.activeProvider,
@@ -981,6 +1054,7 @@ export async function handleAiKeysRequest(
                 sanitized.secondarySlot ? JSON.stringify(sanitized.secondarySlot) : null,
                 sanitized.geminiModel,
                 JSON.stringify(sanitized.xingchi),
+                JSON.stringify(sanitized.indexTranslate),
                 now,
               ]
             );
@@ -1001,7 +1075,11 @@ export async function handleAiKeysRequest(
         return;
       }
 
-      const provider = normalizeProvider(body.provider);
+      if ((body.provider as unknown) === 'index_translate') {
+        res.status(400).json({ error: 'Index-Translate không lưu API Key trong kho chung.' });
+        return;
+      }
+      const provider = normalizeVaultProvider(body.provider);
 
       if (action === 'import') {
         if (!health.hasKeyVaultEncryption) {
@@ -1671,7 +1749,12 @@ export async function handleAiKeysRequest(
         (getQueryParam(req, 'mode') as 'single' | 'exhausted' | 'all' | '') ||
         'single';
       const id = body.id || getQueryParam(req, 'id');
-      const provider = normalizeProvider(body.provider || getQueryParam(req, 'provider'));
+      const rawProvider = body.provider || getQueryParam(req, 'provider');
+      if (rawProvider === 'index_translate') {
+        res.status(400).json({ error: 'Index-Translate không lưu API Key trong kho chung.' });
+        return;
+      }
+      const provider = normalizeVaultProvider(rawProvider);
 
       if (mode === 'single' && !id) {
         res.status(400).json({ error: 'Thiếu ID của key cần xóa.' });

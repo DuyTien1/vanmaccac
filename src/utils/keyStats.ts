@@ -1,6 +1,8 @@
+import type { AIProviderType } from '../types/xianxia';
+
 export interface ProviderModelStat {
   key: string; // `${provider}:${model}`
-  provider: 'gemini' | 'xingchi';
+  provider: AIProviderType;
   model: string;
   successCount: number;
   failCount: number;
@@ -61,7 +63,7 @@ function scheduleFlush(): void {
 }
 
 export function recordModelCallStat(params: {
-  provider: 'gemini' | 'xingchi';
+  provider: AIProviderType;
   model: string;
   ok: boolean;
   latencyMs: number;

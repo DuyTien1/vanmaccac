@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import type {
   AIConfig,
+  AIModelSlot,
   AIProviderType,
   BatchCheckpoint,
   Chapter,
@@ -42,6 +43,8 @@ import {
   buildRawTermExtractionPrompt,
   buildStoryBibleUpdatePrompt,
   buildXianxiaTranslationPrompt,
+  type AICompletionOptions,
+  DEFAULT_INDEX_TRANSLATE_MODEL,
   DEFAULT_XIANXIA_MASTER_RULES,
   type KeyAttemptLog,
   parseRawTermExtractionResponse,
@@ -76,6 +79,7 @@ import {
   type ChapterSortMode,
   filterChaptersForQueue,
   findChronologicalPredecessorContext,
+  findChronologicalPredecessorRawTail,
   matchChaptersByRange,
   resolveEffectiveChapterNumber,
   sortChaptersForQueue,
@@ -272,23 +276,91 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
       return true;
     }
   });
-  const [concurrency, setConcurrency] = useState<1 | 2 | 3>(() => {
+  const [concurrency, setConcurrency] = useState<number>(() => {
     try {
       const raw = Number(localStorage.getItem('vanmaccac_batch_concurrency_v1') || '1');
-      if (raw === 2 || raw === 3) return raw;
+      if (Number.isFinite(raw) && raw >= 1 && raw <= 6) return Math.floor(raw);
       return 1;
     } catch {
       return 1;
     }
   });
-  const updateConcurrency = (nextVal: 1 | 2 | 3) => {
-    setConcurrency(nextVal);
+  const updateConcurrency = (nextVal: number) => {
+    const clamped = Math.max(1, Math.min(6, Math.floor(nextVal) || 1));
+    setConcurrency(clamped);
     try {
-      localStorage.setItem('vanmaccac_batch_concurrency_v1', String(nextVal));
+      localStorage.setItem('vanmaccac_batch_concurrency_v1', String(clamped));
     } catch {
       // ignore storage errors
     }
   };
+  const readBoolPref = (key: string, fallback: boolean): boolean => {
+    try {
+      const saved = localStorage.getItem(key);
+      if (saved === null) return fallback;
+      return saved === '1' || saved === 'true';
+    } catch {
+      return fallback;
+    }
+  };
+  const writeBoolPref = (key: string, val: boolean) => {
+    try {
+      localStorage.setItem(key, val ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const [preScanTermsBeforeBatch, setPreScanTermsBeforeBatch] = useState<boolean>(() =>
+    readBoolPref('vanmaccac_batch_prescan_v1', true)
+  );
+  const [parallelChunksEnabled, setParallelChunksEnabled] = useState<boolean>(() =>
+    readBoolPref('vanmaccac_batch_parallel_chunks_v1', true)
+  );
+  const [asyncRepairQueueEnabled, setAsyncRepairQueueEnabled] = useState<boolean>(() =>
+    readBoolPref('vanmaccac_batch_async_repair_v1', true)
+  );
+  const [adaptiveThrottleEnabled, setAdaptiveThrottleEnabled] = useState<boolean>(() =>
+    readBoolPref('vanmaccac_batch_aimd_v1', true)
+  );
+  const [hybridPoolEnabled, setHybridPoolEnabled] = useState<boolean>(() =>
+    readBoolPref('vanmaccac_batch_hybrid_pool_v1', false)
+  );
+  const healthyGeminiKeyCount = useMemo(
+    () =>
+      (aiConfig.geminiKeys || []).filter(
+        (k) => k.status === 'active' || k.status === 'ready'
+      ).length,
+    [aiConfig.geminiKeys]
+  );
+  const healthyXingchiKeyCount = useMemo(
+    () =>
+      (aiConfig.xingchi.apiKeys || []).filter(
+        (k) => k.status === 'active' || k.status === 'ready'
+      ).length,
+    [aiConfig.xingchi.apiKeys]
+  );
+  const canUseHybridPool =
+    healthyGeminiKeyCount > 0 &&
+    (aiConfig.primarySlot.provider === 'index_translate' ||
+      aiConfig.secondarySlot?.provider === 'index_translate');
+  const recommendedConcurrency = useMemo(() => {
+    if (hybridPoolEnabled && canUseHybridPool) {
+      return Math.min(6, 2 + Math.max(1, Math.min(3, healthyGeminiKeyCount)));
+    }
+    if (aiConfig.primarySlot.provider === 'gemini') {
+      return Math.max(1, Math.min(6, healthyGeminiKeyCount || 1));
+    }
+    if (aiConfig.primarySlot.provider === 'xingchi') {
+      return Math.max(1, Math.min(6, healthyXingchiKeyCount || 2));
+    }
+    return 2;
+  }, [
+    hybridPoolEnabled,
+    canUseHybridPool,
+    aiConfig.primarySlot.provider,
+    healthyGeminiKeyCount,
+    healthyXingchiKeyCount,
+  ]);
   const [notifyOnComplete, setNotifyOnComplete] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('vanmaccac_batch_notify_v1');
@@ -404,8 +476,18 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
   const [previewMode, setPreviewMode] = useState<'translated' | 'compare'>('translated');
 
   // Batch runtime state
-  type BatchPhase = 'translating' | 'cleaning' | 'completed' | 'paused' | 'error';
+  type BatchPhase = 'prescan' | 'translating' | 'cleaning' | 'completed' | 'paused' | 'error';
   type ChapterBatchStepStatus = 'pending' | 'running' | 'cleaning' | 'done' | 'error' | 'cancelled';
+  type ActiveWorkerSnapshot = {
+    workerId: number;
+    chapterId: string;
+    chapterTitle: string;
+    providerLabel: string;
+    chunk: number;
+    totalChunks: number;
+    stage: 'translating' | 'cleaning' | 'retrying' | 'repairing';
+    note?: string;
+  };
 
   const [batchProgress, setBatchProgress] = useState<{
     phase: BatchPhase;
@@ -421,6 +503,13 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
     providerLabel: string;
     startedAt: number;
     finishedAt?: number;
+    activeWorkers: ActiveWorkerSnapshot[];
+    effectiveWorkers: number;
+    targetWorkers: number;
+    adaptiveNote?: string;
+    repairPending: number;
+    preScannedCount?: number;
+    bibleWavesUpdated?: number;
     steps: Array<{
       id: string;
       title: string;
@@ -542,7 +631,9 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
   };
 
   const isBatchRunning =
-    batchProgress?.phase === 'translating' || batchProgress?.phase === 'cleaning';
+    batchProgress?.phase === 'prescan' ||
+    batchProgress?.phase === 'translating' ||
+    batchProgress?.phase === 'cleaning';
 
   const consumedFocusNonceRef = useRef<number | null>(null);
   useEffect(() => {
@@ -954,8 +1045,16 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
     setNotice(`Đã nhập thêm ${parsedBulkChapters.length} chương Raw vào "${novel.title}".`);
   };
 
-  const repairLeftoverParagraphs = async (translatedText: string): Promise<string> => {
-    const scan = scanLeftoverHanzi(translatedText, false, scopedGlossary);
+  const repairLeftoverParagraphs = async (
+    translatedText: string,
+    opts?: {
+      glossaryOverride?: GlossaryEntry[];
+      preferredSlot?: AIModelSlot;
+      startIndexOffset?: number;
+    }
+  ): Promise<string> => {
+    const activeGlossary = opts?.glossaryOverride || scopedGlossary;
+    const scan = scanLeftoverHanzi(translatedText, false, activeGlossary);
     if (scan.stats.hanziOccurrences === 0) return translatedText;
 
     const affectedLines = Array.from(
@@ -984,10 +1083,13 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
         prevParagraph: findNearest(-1),
         targetParagraph: preparedTarget,
         nextParagraph: findNearest(1),
-        glossary: scopedGlossary,
+        glossary: activeGlossary,
       });
 
-      const res = await runAICompletion(prompt, systemInstruction, aiConfig, forwardKeyAttempts);
+      const res = await runAICompletion(prompt, systemInstruction, aiConfig, forwardKeyAttempts, {
+        preferredSlot: opts?.preferredSlot,
+        startIndexOffset: opts?.startIndexOffset,
+      });
       setBatchTokenStats((prev) => ({
         inputTokens: prev.inputTokens + estimateTokens(prompt + systemInstruction, true),
         outputTokens: prev.outputTokens + estimateTokens(res.text, false),
@@ -1034,6 +1136,37 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
       novel.chapters.map((c) => [c.id, c.translatedText])
     );
     let pendingFlushCount = 0;
+    let syncInFlight = false;
+    let bibleWavesUpdated = 0;
+    const activeWorkersMap = new Map<number, ActiveWorkerSnapshot>();
+
+    const useHybridNow = hybridPoolEnabled && canUseHybridPool;
+    const indexSlot: AIModelSlot = {
+      provider: 'index_translate',
+      model:
+        aiConfig.primarySlot.provider === 'index_translate'
+          ? aiConfig.primarySlot.model
+          : aiConfig.secondarySlot?.provider === 'index_translate'
+          ? aiConfig.secondarySlot.model
+          : aiConfig.indexTranslate?.model || DEFAULT_INDEX_TRANSLATE_MODEL,
+    };
+    const geminiSlot: AIModelSlot = {
+      provider: 'gemini',
+      model:
+        aiConfig.primarySlot.provider === 'gemini'
+          ? aiConfig.primarySlot.model
+          : aiConfig.secondarySlot?.provider === 'gemini'
+          ? aiConfig.secondarySlot.model
+          : aiConfig.geminiModel || 'gemini-4-hydrogen',
+    };
+
+    const targetWorkerCount = Math.max(1, Math.min(6, concurrency, queue.length));
+    let effectiveWorkerLimit = targetWorkerCount;
+    let consecutiveTransient = 0;
+    let consecutiveClean = 0;
+    let adaptiveNote: string | undefined;
+    let preScannedCount = 0;
+    let repairPendingCount = 0;
 
     const activeRefSample = resolveReferenceStyleSample(novels, currentProfile);
 
@@ -1057,8 +1190,65 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
       status: 'pending' as const,
     }));
 
+    const syncProgressWorkers = () => {
+      setBatchProgress((prev) =>
+        prev
+          ? {
+              ...prev,
+              activeWorkers: Array.from(activeWorkersMap.values()).sort(
+                (a, b) => a.workerId - b.workerId
+              ),
+              effectiveWorkers: effectiveWorkerLimit,
+              targetWorkers: targetWorkerCount,
+              adaptiveNote,
+              repairPending: repairPendingCount,
+              preScannedCount,
+              bibleWavesUpdated,
+            }
+          : prev
+      );
+    };
+
+    const flushAutoSync = (force = false) => {
+      if (!autoSyncAfterBatch || !onAutoSyncNovel || syncInFlight) return;
+      if (!force && pendingFlushCount < 4) return;
+      if (pendingFlushCount === 0) return;
+      const flushed = pendingFlushCount;
+      pendingFlushCount = 0;
+      syncInFlight = true;
+      const snapshot: Novel = {
+        ...novel,
+        updatedAt: Date.now(),
+        chapters: novel.chapters.map((c) => {
+          const nextText = latestTranslatedMap.get(c.id);
+          return nextText !== undefined ? { ...c, translatedText: nextText } : c;
+        }),
+      };
+      setAutoSyncBanner({
+        status: 'syncing',
+        message: force
+          ? `Đang đồng bộ delta ${flushed} chương cuối lên Supabase ở nền...`
+          : `Đang gom & đồng bộ nền (${successCount}/${queue.length} chương đã xong)...`,
+      });
+      void onAutoSyncNovel(novel.id, snapshot)
+        .then((res) => {
+          setAutoSyncBanner({
+            status: res.ok ? 'ok' : 'error',
+            message: res.message,
+          });
+        })
+        .catch(() => {})
+        .finally(() => {
+          syncInFlight = false;
+        });
+    };
+
+    const providerBanner = useHybridNow
+      ? `LAI: INDEX-TRANSLATE + GEMINI (${geminiSlot.model})`
+      : `${aiConfig.primarySlot.provider.toUpperCase()} (${aiConfig.primarySlot.model})`;
+
     setBatchProgress({
-      phase: 'translating',
+      phase: preScanTermsBeforeBatch && queue.length >= 2 ? 'prescan' : 'translating',
       done: 0,
       failed: 0,
       total: queue.length,
@@ -1067,47 +1257,400 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
       currentChapterTitle: queue[0].title,
       currentChunk: 1,
       totalChunks: 1,
-      providerLabel: `${aiConfig.primarySlot.provider.toUpperCase()} (${aiConfig.primarySlot.model})`,
+      statusDetail:
+        preScanTermsBeforeBatch && queue.length >= 2
+          ? 'Đang quét nhanh thuật ngữ & tên riêng của cụm chương đầu...'
+          : undefined,
+      providerLabel: providerBanner,
       startedAt,
+      activeWorkers: [],
+      effectiveWorkers: effectiveWorkerLimit,
+      targetWorkers: targetWorkerCount,
+      repairPending: 0,
+      preScannedCount: 0,
+      bibleWavesUpdated: 0,
       steps: initialSteps,
     });
 
-    const workerCount = Math.max(1, Math.min(3, concurrency, queue.length));
-    let nextCursor = 0;
+    // Phase 1: Batch Glossary Pre-scan (locks terminology before parallel workers fan out)
+    let batchGlossary: GlossaryEntry[] = scopedGlossary;
+    if (preScanTermsBeforeBatch && queue.length >= 2 && !cancelRef.current) {
+      try {
+        const sampleChapters = queue.slice(0, Math.min(6, queue.length));
+        const perChapterBudget = Math.max(900, Math.floor(7500 / sampleChapters.length));
+        const rawExcerpt = sampleChapters
+          .map((c) => `### ${c.title}\n${c.rawText.trim().slice(0, perChapterBudget)}`)
+          .join('\n\n');
+        const { systemInstruction, prompt } = buildRawTermExtractionPrompt(
+          rawExcerpt,
+          scopedGlossary,
+          novel.title
+        );
+        const scanSlot = useHybridNow ? geminiSlot : undefined;
+        const scanRes = await runAICompletion(
+          prompt,
+          systemInstruction,
+          aiConfig,
+          forwardKeyAttempts,
+          scanSlot ? { preferredSlot: scanSlot } : undefined
+        );
+        setBatchTokenStats((prev) => ({
+          inputTokens: prev.inputTokens + estimateTokens(prompt + systemInstruction, true),
+          outputTokens: prev.outputTokens + estimateTokens(scanRes.text, false),
+          calls: prev.calls + 1,
+        }));
+        const parsedTerms = parseRawTermExtractionResponse(scanRes.text);
+        if (parsedTerms.length > 0) {
+          const existingSet = new Set(scopedGlossary.map((g) => g.hanzi.trim()));
+          const tempEntries: GlossaryEntry[] = [];
+          for (const t of parsedTerms) {
+            const h = t.hanzi.trim();
+            const v = t.vietnamese.trim();
+            if (!h || !v || existingSet.has(h)) continue;
+            existingSet.add(h);
+            tempEntries.push({
+              id: `prescan-${Date.now()}-${tempEntries.length}`,
+              hanzi: h,
+              vietnamese: v,
+              category: t.category,
+              novelId: novel.id,
+            });
+          }
+          if (tempEntries.length > 0) {
+            preScannedCount = tempEntries.length;
+            batchGlossary = [...scopedGlossary, ...tempEntries];
+            setExtractedTerms(parsedTerms.map((item) => ({ ...item, selected: true })));
+            setShowExtractedPanel(true);
+          }
+        }
+      } catch {
+        // Non-fatal: continue parallel translation with existing glossary
+      }
+    }
 
-    const runWorker = async () => {
+    const isTransientError = (err: unknown): boolean => {
+      const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+      return (
+        msg.includes('429') ||
+        msg.includes('503') ||
+        msg.includes('502') ||
+        msg.includes('504') ||
+        msg.includes('quota') ||
+        msg.includes('rate limit') ||
+        msg.includes('temporarily unavailable') ||
+        msg.includes('overloaded') ||
+        msg.includes('timeout') ||
+        msg.includes('quá thời gian') ||
+        msg.includes('failed to fetch') ||
+        msg.includes('network')
+      );
+    };
+
+    const callWithRetry = async (
+      prompt: string,
+      systemInstruction: string,
+      aiOpts: AICompletionOptions,
+      onRetryNotice?: (msg: string) => void
+    ) => {
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt <= 2; attempt++) {
+        if (cancelRef.current) return null;
+        try {
+          const out = await runAICompletion(
+            prompt,
+            systemInstruction,
+            aiConfig,
+            forwardKeyAttempts,
+            aiOpts
+          );
+          consecutiveTransient = 0;
+          consecutiveClean++;
+          if (
+            adaptiveThrottleEnabled &&
+            effectiveWorkerLimit < targetWorkerCount &&
+            consecutiveClean >= 4
+          ) {
+            effectiveWorkerLimit = Math.min(targetWorkerCount, effectiveWorkerLimit + 1);
+            consecutiveClean = 0;
+            adaptiveNote =
+              effectiveWorkerLimit < targetWorkerCount
+                ? `Đang tăng nhịp: ${effectiveWorkerLimit}/${targetWorkerCount} luồng`
+                : undefined;
+            syncProgressWorkers();
+          }
+          return out;
+        } catch (err) {
+          lastErr = err;
+          if (isTransientError(err)) {
+            consecutiveClean = 0;
+            consecutiveTransient++;
+            if (adaptiveThrottleEnabled && effectiveWorkerLimit > 1 && consecutiveTransient >= 2) {
+              effectiveWorkerLimit = Math.max(1, Math.floor(effectiveWorkerLimit / 2));
+              consecutiveTransient = 0;
+              adaptiveNote = `Gặp 429/503 — tự hạ còn ${effectiveWorkerLimit}/${targetWorkerCount} luồng`;
+              syncProgressWorkers();
+            }
+          }
+          if (attempt < 2 && isTransientError(err) && !cancelRef.current) {
+            const waitMs = attempt === 0 ? 3000 : 6000;
+            onRetryNotice?.(`Lỗi tạm thời, thử lại ${attempt + 1}/2 (${waitMs / 1000}s)...`);
+            let waited = 0;
+            while (waited < waitMs && !cancelRef.current) {
+              await new Promise((resolve) => window.setTimeout(resolve, 200));
+              waited += 200;
+            }
+            continue;
+          }
+          throw err;
+        }
+      }
+      throw lastErr instanceof Error ? lastErr : new Error('Không thể gọi AI cho đoạn này.');
+    };
+
+    const pickWorkerSlot = (workerId: number): AIModelSlot | undefined => {
+      if (!useHybridNow) return undefined;
+      // Assign up to 2 lanes to free Index-Translate and remaining lanes to Gemini multi-key
+      const indexCap = Math.min(2, Math.max(1, Math.floor(targetWorkerCount / 2)));
+      return workerId <= indexCap ? indexSlot : geminiSlot;
+    };
+
+    // Wave-based Story Bible queue (non-blocking, runs 1 update every 5 completed chapters)
+    const waveBibleExcerpts: Array<{ title: string; text: string }> = [];
+    let bibleUpdatePromise: Promise<void> | null = null;
+    const triggerWaveStoryBible = (force = false) => {
+      if (!currentProfile.autoUpdateStoryBible || cancelRef.current) return;
+      if (bibleUpdatePromise) return;
+      if (!force && waveBibleExcerpts.length < 5) return;
+      if (waveBibleExcerpts.length === 0) return;
+
+      const batchItems = waveBibleExcerpts.splice(0, waveBibleExcerpts.length);
+      const latestItem = batchItems[batchItems.length - 1];
+      const combinedExcerpt = batchItems
+        .map((it) => `--- ${it.title} ---\n${it.text.slice(0, 1200)}`)
+        .join('\n\n')
+        .slice(0, 5200);
+
+      bibleUpdatePromise = (async () => {
+        try {
+          const biblePrompt = buildStoryBibleUpdatePrompt({
+            novelTitle: novel.title,
+            previousBible: rollingBibleRef.current || currentProfile.storyBible || '',
+            chapterTitle:
+              batchItems.length > 1
+                ? `${batchItems[0].title} → ${latestItem.title}`
+                : latestItem.title,
+            chapterExcerpt: combinedExcerpt,
+          });
+          const bibleRes = await runAICompletion(
+            biblePrompt.prompt,
+            biblePrompt.systemInstruction,
+            aiConfig,
+            forwardKeyAttempts,
+            useHybridNow ? { preferredSlot: geminiSlot } : undefined
+          );
+          const nextBible = bibleRes.text.trim();
+          if (nextBible) {
+            rollingBibleRef.current = nextBible;
+            updateCurrentProfile({ storyBible: nextBible });
+            bibleWavesUpdated++;
+            syncProgressWorkers();
+          }
+        } catch {
+          // ignore non-fatal Story Bible update errors so batch keeps running
+        } finally {
+          bibleUpdatePromise = null;
+        }
+      })();
+    };
+
+    // Decoupled background leftover-Hanzi repair queue
+    type RepairTask = { ch: Chapter; text: string; startedAt: number };
+    const repairQueue: RepairTask[] = [];
+    let allTranslationWorkersDone = false;
+
+    const finalizeChapterResult = (ch: Chapter, finalText: string, chStartedAt: number) => {
+      const finalLeftover = scanLeftoverHanzi(finalText, false).stats.hanziOccurrences;
+      onUpdateChapterTranslation(novel.id, ch.id, finalText);
+      latestTranslatedMap.set(ch.id, finalText);
+      pendingFlushCount++;
+      flushAutoSync(false);
+
+      setLastPreview({
+        chapterId: ch.id,
+        title: ch.title,
+        rawText: ch.rawText,
+        translatedText: finalText,
+        leftoverCount: finalLeftover,
+      });
+      setSuggestedTerms([]);
+      successCount++;
+      cpPending = cpPending.filter((id) => id !== ch.id);
+      if (!cpCompleted.includes(ch.id)) cpCompleted.push(ch.id);
+      saveCheckpoint({
+        novelId: novel.id,
+        novelTitle: novel.title,
+        pendingChapterIds: cpPending,
+        completedChapterIds: cpCompleted,
+        failedChapterIds: cpFailed,
+        totalCount: queue.length,
+        delayMs: delayBetweenChaptersMs,
+        updatedAt: Date.now(),
+      });
+
+      const chDuration = Date.now() - chStartedAt;
+      setBatchProgress((prev) =>
+        prev
+          ? {
+              ...prev,
+              done: successCount,
+              repairPending: repairPendingCount,
+              steps: prev.steps.map((s) =>
+                s.id === ch.id ? { ...s, status: 'done', durationMs: chDuration } : s
+              ),
+            }
+          : prev
+      );
+
+      waveBibleExcerpts.push({ title: ch.title, text: finalText });
+      triggerWaveStoryBible(false);
+    };
+
+    const runRepairWorker = async (repairWorkerId: number) => {
+      while (!cancelRef.current) {
+        const task = repairQueue.shift();
+        if (!task) {
+          if (allTranslationWorkersDone) break;
+          await new Promise((resolve) => window.setTimeout(resolve, 180));
+          continue;
+        }
+        const workerKey = 100 + repairWorkerId;
+        activeWorkersMap.set(workerKey, {
+          workerId: workerKey,
+          chapterId: task.ch.id,
+          chapterTitle: task.ch.title,
+          providerLabel: useHybridNow ? `GEMINI (Vá Hán)` : 'Vá Hán',
+          chunk: 1,
+          totalChunks: 1,
+          stage: 'repairing',
+        });
+        syncProgressWorkers();
+        try {
+          const repaired = await repairLeftoverParagraphs(task.text, {
+            glossaryOverride: batchGlossary,
+            preferredSlot: useHybridNow ? geminiSlot : undefined,
+            startIndexOffset: repairWorkerId,
+          });
+          finalizeChapterResult(task.ch, repaired, task.startedAt);
+        } catch {
+          // Keep draft translation if background repair encounters an error
+          finalizeChapterResult(task.ch, task.text, task.startedAt);
+        } finally {
+          repairPendingCount = Math.max(0, repairPendingCount - 1);
+          activeWorkersMap.delete(workerKey);
+          syncProgressWorkers();
+        }
+      }
+    };
+
+    const useAsyncRepair =
+      Boolean(currentProfile.autoRepairLeftover) && asyncRepairQueueEnabled && queue.length >= 2;
+    const repairWorkerPromises = useAsyncRepair
+      ? Array.from({ length: Math.min(2, Math.max(1, targetWorkerCount)) }, (_, idx) =>
+          runRepairWorker(idx + 1)
+        )
+      : [];
+
+    setBatchProgress((prev) =>
+      prev
+        ? {
+            ...prev,
+            phase: 'translating',
+            statusDetail:
+              preScannedCount > 0
+                ? `Đã khóa tạm ${preScannedCount} thuật ngữ mới trước khi dịch song song`
+                : undefined,
+            preScannedCount,
+          }
+        : prev
+    );
+
+    let nextCursor = 0;
+    let activeTranslationCount = 0;
+
+    const runWorker = async (workerId: number) => {
       while (true) {
         if (cancelRef.current || stoppedByError) break;
+
+        // Respect AIMD dynamic concurrency ceiling (always allow at least 1 worker to proceed)
+        if (activeTranslationCount >= effectiveWorkerLimit && activeTranslationCount > 0) {
+          await new Promise((resolve) => window.setTimeout(resolve, 160));
+          continue;
+        }
+
         const i = nextCursor++;
         if (i >= queue.length) break;
 
+        activeTranslationCount++;
         const ch = queue[i];
         const chStartedAt = Date.now();
+        const workerSlot = pickWorkerSlot(workerId);
+        const workerProviderLabel = workerSlot
+          ? `${workerSlot.provider.toUpperCase()} (${workerSlot.model})`
+          : `${aiConfig.primarySlot.provider.toUpperCase()} (${aiConfig.primarySlot.model})`;
+
         try {
-        const preparedRaw = preCleanRaw
-          ? cleanRawNovelText(ch.rawText, {
-              stripAds: true,
-              removeDuplicateTitle: ch.title,
-              fixSpacing: true,
-            }).cleanedText || ch.rawText
-          : ch.rawText;
-        const chunkSize = currentProfile.chunkMaxChars || 3200;
-        const chunks = chunkLongChapters
-          ? splitRawIntoChunks(preparedRaw, chunkSize)
-          : [preparedRaw.trim()];
-        const translatedParts: string[] = [];
-        let localTail = useContinuity
-          ? findChronologicalPredecessorContext(
+          const preparedRaw = preCleanRaw
+            ? cleanRawNovelText(ch.rawText, {
+                stripAds: true,
+                removeDuplicateTitle: ch.title,
+                fixSpacing: true,
+              }).cleanedText || ch.rawText
+            : ch.rawText;
+          const activeProviderForChunk = workerSlot?.provider || aiConfig.primarySlot.provider;
+          const rawChunkLimit = currentProfile.chunkMaxChars || 3200;
+          const chunkSize =
+            activeProviderForChunk === 'index_translate'
+              ? Math.min(rawChunkLimit, aiConfig.indexTranslate?.chunkChars || 2200)
+              : rawChunkLimit;
+          const chunks = chunkLongChapters
+            ? splitRawIntoChunks(preparedRaw, chunkSize)
+            : [preparedRaw.trim()];
+
+          // Phase 2: Instant continuity — prefer translated predecessor, fallback to raw tail
+          let predecessorContext = '';
+          let predecessorIsRaw = false;
+          if (useContinuity) {
+            const translatedTail = findChronologicalPredecessorContext(
               novel.chapters,
               ch.id,
               latestTranslatedMap,
               contextLen
-            )
-          : '';
+            );
+            if (translatedTail) {
+              predecessorContext = translatedTail;
+            } else {
+              const rawTail = findChronologicalPredecessorRawTail(
+                novel.chapters,
+                ch.id,
+                Math.min(600, contextLen)
+              );
+              if (rawTail) {
+                predecessorContext = `[Đoạn cuối bản gốc chương trước để giữ ngữ cảnh/xưng hô]:\n${rawTail}`;
+                predecessorIsRaw = true;
+              }
+            }
+          }
 
-        for (let partIdx = 0; partIdx < chunks.length; partIdx++) {
-          if (cancelRef.current) break;
-
+          activeWorkersMap.set(workerId, {
+            workerId,
+            chapterId: ch.id,
+            chapterTitle: ch.title,
+            providerLabel: workerProviderLabel,
+            chunk: 1,
+            totalChunks: chunks.length,
+            stage: 'translating',
+            note: predecessorIsRaw ? 'ngữ cảnh Raw' : undefined,
+          });
           setBatchProgress((prev) =>
             prev
               ? {
@@ -1118,9 +1661,15 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   currentChapterIndex: i,
                   currentChapterId: ch.id,
                   currentChapterTitle: ch.title,
-                  currentChunk: partIdx + 1,
+                  currentChunk: 1,
                   totalChunks: chunks.length,
                   statusDetail: undefined,
+                  activeWorkers: Array.from(activeWorkersMap.values()).sort(
+                    (a, b) => a.workerId - b.workerId
+                  ),
+                  effectiveWorkers: effectiveWorkerLimit,
+                  targetWorkers: targetWorkerCount,
+                  adaptiveNote,
                   steps: prev.steps.map((s) =>
                     s.id === ch.id ? { ...s, status: 'running' } : s
                   ),
@@ -1128,333 +1677,375 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
               : prev
           );
 
-          const { systemInstruction, prompt } = buildXianxiaTranslationPrompt(
-            chunks[partIdx],
-            scopedGlossary,
-            currentProfile.style,
-            {
-              customRules: currentProfile.customRules,
-              characterVoices: currentProfile.characterVoices,
-              characterPairs: currentProfile.characterPairs,
-              storyBible: rollingBibleRef.current || currentProfile.storyBible,
-              pronounMode: currentProfile.pronounMode,
-              hanVietLevel: currentProfile.hanVietLevel,
-              pacingMode: currentProfile.pacingMode,
-              previousContext: useContinuity ? localTail : undefined,
-              chapterTitle: partIdx === 0 ? ch.title : undefined,
-              referenceNovelTitle: activeRefSample?.novelTitle,
-              referenceTranslatedSample: activeRefSample?.translatedSample,
-              referenceRawSample: activeRefSample?.rawSample,
-            }
-          );
+          const remainingItems = queue.length - nextCursor;
+          const allowParallelChunks =
+            parallelChunksEnabled &&
+            chunks.length > 1 &&
+            (remainingItems <= 0 || targetWorkerCount === 1);
 
-          const isTransientError = (err: unknown): boolean => {
-            const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-            return (
-              msg.includes('429') ||
-              msg.includes('503') ||
-              msg.includes('502') ||
-              msg.includes('504') ||
-              msg.includes('quota') ||
-              msg.includes('rate limit') ||
-              msg.includes('temporarily unavailable') ||
-              msg.includes('overloaded') ||
-              msg.includes('timeout') ||
-              msg.includes('quá thời gian') ||
-              msg.includes('failed to fetch') ||
-              msg.includes('network')
-            );
-          };
+          const translatedParts = new Array<string>(chunks.length).fill('');
 
-          let res: Awaited<ReturnType<typeof runAICompletion>> | null = null;
-          let lastChunkErr: unknown = null;
-          for (let attempt = 0; attempt <= 2; attempt++) {
-            if (cancelRef.current) break;
-            try {
-              res = await runAICompletion(prompt, systemInstruction, aiConfig, forwardKeyAttempts);
-              break;
-            } catch (chunkErr) {
-              lastChunkErr = chunkErr;
-              if (attempt < 2 && isTransientError(chunkErr) && !cancelRef.current) {
-                const waitMs = attempt === 0 ? 3000 : 6000;
-                setBatchProgress((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        statusDetail: `Lỗi tạm thời (429/503), thử lại lần ${attempt + 1}/2 sau ${
-                          waitMs / 1000
-                        }s...`,
-                      }
-                    : prev
+          if (allowParallelChunks) {
+            let chunkCursor = 0;
+            let doneChunks = 0;
+            const chunkLaneCount = Math.min(3, chunks.length, Math.max(2, effectiveWorkerLimit));
+            const runChunkLane = async (laneIdx: number) => {
+              while (!cancelRef.current) {
+                const cIdx = chunkCursor++;
+                if (cIdx >= chunks.length) break;
+                const chunkContext =
+                  cIdx === 0
+                    ? predecessorContext
+                    : `[Cuối đoạn trước để nối mạch câu]:\n${chunks[cIdx - 1].slice(
+                        -Math.min(450, contextLen)
+                      )}`;
+                const { systemInstruction, prompt } = buildXianxiaTranslationPrompt(
+                  chunks[cIdx],
+                  batchGlossary,
+                  currentProfile.style,
+                  {
+                    customRules: currentProfile.customRules,
+                    characterVoices: currentProfile.characterVoices,
+                    characterPairs: currentProfile.characterPairs,
+                    storyBible: rollingBibleRef.current || currentProfile.storyBible,
+                    pronounMode: currentProfile.pronounMode,
+                    hanVietLevel: currentProfile.hanVietLevel,
+                    pacingMode: currentProfile.pacingMode,
+                    previousContext: useContinuity ? chunkContext : undefined,
+                    chapterTitle: cIdx === 0 ? ch.title : undefined,
+                    referenceNovelTitle: activeRefSample?.novelTitle,
+                    referenceTranslatedSample: activeRefSample?.translatedSample,
+                    referenceRawSample: activeRefSample?.rawSample,
+                  }
                 );
-                let waited = 0;
-                while (waited < waitMs && !cancelRef.current) {
-                  await new Promise((resolve) => window.setTimeout(resolve, 200));
-                  waited += 200;
+                const res = await callWithRetry(
+                  prompt,
+                  systemInstruction,
+                  {
+                    preferredSlot: workerSlot,
+                    startIndexOffset: workerId - 1 + laneIdx,
+                  },
+                  (retryMsg) => {
+                    activeWorkersMap.set(workerId, {
+                      workerId,
+                      chapterId: ch.id,
+                      chapterTitle: ch.title,
+                      providerLabel: workerProviderLabel,
+                      chunk: doneChunks + 1,
+                      totalChunks: chunks.length,
+                      stage: 'retrying',
+                      note: retryMsg,
+                    });
+                    syncProgressWorkers();
+                  }
+                );
+                if (!res) break;
+                setBatchTokenStats((prev) => ({
+                  inputTokens: prev.inputTokens + estimateTokens(prompt + systemInstruction, true),
+                  outputTokens: prev.outputTokens + estimateTokens(res.text, false),
+                  calls: prev.calls + 1,
+                }));
+                let output = res.text.trim();
+                if (autoPostClean) {
+                  output = normalizeCjkPunctuation(stripParentheticalHanziNotes(output));
                 }
-                continue;
+                if (!output) {
+                  throw new Error('Model AI trả về nội dung rỗng.');
+                }
+                translatedParts[cIdx] = output;
+                doneChunks++;
+                activeWorkersMap.set(workerId, {
+                  workerId,
+                  chapterId: ch.id,
+                  chapterTitle: ch.title,
+                  providerLabel: `${res.provider.toUpperCase()} (${res.model}${
+                    res.usedFallback ? ' · dự phòng' : ''
+                  })`,
+                  chunk: Math.min(chunks.length, doneChunks),
+                  totalChunks: chunks.length,
+                  stage: 'translating',
+                  note: 'chunk song song',
+                });
+                syncProgressWorkers();
               }
-              throw chunkErr;
+            };
+            await Promise.all(Array.from({ length: chunkLaneCount }, (_, idx) => runChunkLane(idx)));
+          } else {
+            let localTail = predecessorContext;
+            for (let partIdx = 0; partIdx < chunks.length; partIdx++) {
+              if (cancelRef.current) break;
+
+              activeWorkersMap.set(workerId, {
+                workerId,
+                chapterId: ch.id,
+                chapterTitle: ch.title,
+                providerLabel: workerProviderLabel,
+                chunk: partIdx + 1,
+                totalChunks: chunks.length,
+                stage: 'translating',
+                note: predecessorIsRaw && partIdx === 0 ? 'ngữ cảnh Raw' : undefined,
+              });
+              setBatchProgress((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      phase: 'translating',
+                      currentChapterIndex: i,
+                      currentChapterId: ch.id,
+                      currentChapterTitle: ch.title,
+                      currentChunk: partIdx + 1,
+                      totalChunks: chunks.length,
+                      activeWorkers: Array.from(activeWorkersMap.values()).sort(
+                        (a, b) => a.workerId - b.workerId
+                      ),
+                    }
+                  : prev
+              );
+
+              const { systemInstruction, prompt } = buildXianxiaTranslationPrompt(
+                chunks[partIdx],
+                batchGlossary,
+                currentProfile.style,
+                {
+                  customRules: currentProfile.customRules,
+                  characterVoices: currentProfile.characterVoices,
+                  characterPairs: currentProfile.characterPairs,
+                  storyBible: rollingBibleRef.current || currentProfile.storyBible,
+                  pronounMode: currentProfile.pronounMode,
+                  hanVietLevel: currentProfile.hanVietLevel,
+                  pacingMode: currentProfile.pacingMode,
+                  previousContext: useContinuity ? localTail : undefined,
+                  chapterTitle: partIdx === 0 ? ch.title : undefined,
+                  referenceNovelTitle: activeRefSample?.novelTitle,
+                  referenceTranslatedSample: activeRefSample?.translatedSample,
+                  referenceRawSample: activeRefSample?.rawSample,
+                }
+              );
+
+              const res = await callWithRetry(
+                prompt,
+                systemInstruction,
+                {
+                  preferredSlot: workerSlot,
+                  startIndexOffset: workerId - 1,
+                },
+                (retryMsg) => {
+                  activeWorkersMap.set(workerId, {
+                    workerId,
+                    chapterId: ch.id,
+                    chapterTitle: ch.title,
+                    providerLabel: workerProviderLabel,
+                    chunk: partIdx + 1,
+                    totalChunks: chunks.length,
+                    stage: 'retrying',
+                    note: retryMsg,
+                  });
+                  syncProgressWorkers();
+                }
+              );
+              if (!res) break;
+              setBatchTokenStats((prev) => ({
+                inputTokens: prev.inputTokens + estimateTokens(prompt + systemInstruction, true),
+                outputTokens: prev.outputTokens + estimateTokens(res.text, false),
+                calls: prev.calls + 1,
+              }));
+              let output = res.text.trim();
+              const usedLabel = `${res.provider.toUpperCase()} (${res.model}${
+                res.usedFallback ? ' · dự phòng' : ''
+              })`;
+
+              if (autoPostClean) {
+                activeWorkersMap.set(workerId, {
+                  workerId,
+                  chapterId: ch.id,
+                  chapterTitle: ch.title,
+                  providerLabel: usedLabel,
+                  chunk: partIdx + 1,
+                  totalChunks: chunks.length,
+                  stage: 'cleaning',
+                });
+                syncProgressWorkers();
+                output = normalizeCjkPunctuation(stripParentheticalHanziNotes(output));
+              }
+
+              if (!output) {
+                throw new Error('Model AI trả về nội dung rỗng.');
+              }
+
+              translatedParts[partIdx] = output;
+              localTail = output.slice(-contextLen);
+              setBatchProgress((prev) => (prev ? { ...prev, providerLabel: usedLabel } : prev));
             }
           }
-          if (!res) {
-            if (cancelRef.current) break;
-            throw lastChunkErr instanceof Error
-              ? lastChunkErr
-              : new Error('Không thể gọi AI cho đoạn này.');
-          }
-          setBatchTokenStats((prev) => ({
-            inputTokens: prev.inputTokens + estimateTokens(prompt + systemInstruction, true),
-            outputTokens: prev.outputTokens + estimateTokens(res.text, false),
-            calls: prev.calls + 1,
-          }));
-          let output = res.text.trim();
 
-          const usedLabel = `${res.provider.toUpperCase()} (${res.model}${
-            res.usedFallback ? ' · dự phòng' : ''
-          })`;
-
-          if (autoPostClean) {
-            setBatchProgress((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    phase: 'cleaning',
-                    providerLabel: usedLabel,
-                    statusDetail: 'Chuẩn hóa dấu câu & ngoặc chú thích',
-                    steps: prev.steps.map((s) =>
-                      s.id === ch.id ? { ...s, status: 'cleaning' } : s
-                    ),
-                  }
-                : prev
-            );
-            output = stripParentheticalHanziNotes(output);
-            output = normalizeCjkPunctuation(output);
-          } else {
-            setBatchProgress((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    providerLabel: usedLabel,
-                  }
-                : prev
-            );
+          if (cancelRef.current) {
+            break;
           }
 
-          if (!output) {
-            throw new Error('Model AI trả về nội dung rỗng.');
-          }
+          let fullTranslated = translatedParts.filter(Boolean).join('\n\n');
+          const initialLeftover = currentProfile.autoRepairLeftover
+            ? scanLeftoverHanzi(fullTranslated, false).stats.hanziOccurrences
+            : 0;
 
-          translatedParts.push(output);
-          localTail = output.slice(-contextLen);
-        }
-
-        if (cancelRef.current) {
-          break;
-        }
-
-        let fullTranslated = translatedParts.join('\n\n');
-
-        if (currentProfile.autoRepairLeftover) {
-          const initialLeftover = scanLeftoverHanzi(fullTranslated, false).stats.hanziOccurrences;
-          if (initialLeftover > 0) {
+          if (currentProfile.autoRepairLeftover && initialLeftover > 0) {
+            if (useAsyncRepair) {
+              // Save draft immediately and hand leftover repair to background queue so worker grabs next chapter!
+              onUpdateChapterTranslation(novel.id, ch.id, fullTranslated);
+              latestTranslatedMap.set(ch.id, fullTranslated);
+              repairPendingCount++;
+              repairQueue.push({ ch, text: fullTranslated, startedAt: chStartedAt });
+              setBatchProgress((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      repairPending: repairPendingCount,
+                      steps: prev.steps.map((s) =>
+                        s.id === ch.id ? { ...s, status: 'cleaning' } : s
+                      ),
+                    }
+                  : prev
+              );
+              continue;
+            }
+            activeWorkersMap.set(workerId, {
+              workerId,
+              chapterId: ch.id,
+              chapterTitle: ch.title,
+              providerLabel: useHybridNow ? 'GEMINI (Vá Hán)' : workerProviderLabel,
+              chunk: chunks.length,
+              totalChunks: chunks.length,
+              stage: 'repairing',
+              note: `Vá ${initialLeftover} Hán tự`,
+            });
             setBatchProgress((prev) =>
               prev
                 ? {
                     ...prev,
                     phase: 'cleaning',
                     statusDetail: `Tự động vá ${initialLeftover} Hán tự còn sót`,
+                    activeWorkers: Array.from(activeWorkersMap.values()).sort(
+                      (a, b) => a.workerId - b.workerId
+                    ),
                     steps: prev.steps.map((s) =>
                       s.id === ch.id ? { ...s, status: 'cleaning' } : s
                     ),
                   }
                 : prev
             );
-            fullTranslated = await repairLeftoverParagraphs(fullTranslated);
-          }
-        }
-
-        const finalLeftover = scanLeftoverHanzi(fullTranslated, false).stats.hanziOccurrences;
-        onUpdateChapterTranslation(novel.id, ch.id, fullTranslated);
-        latestTranslatedMap.set(ch.id, fullTranslated);
-        pendingFlushCount++;
-        if (pendingFlushCount >= 3 && autoSyncAfterBatch && onAutoSyncNovel) {
-          pendingFlushCount = 0;
-          const partialSnapshot: Novel = {
-            ...novel,
-            updatedAt: Date.now(),
-            chapters: novel.chapters.map((c) => {
-              const nextText = latestTranslatedMap.get(c.id);
-              return nextText !== undefined ? { ...c, translatedText: nextText } : c;
-            }),
-          };
-          setAutoSyncBanner({
-            status: 'syncing',
-            message: `Đang lưu delta nền (${successCount + 1}/${queue.length} chương đã xong)...`,
-          });
-          void onAutoSyncNovel(novel.id, partialSnapshot)
-            .then((res) => {
-              setAutoSyncBanner({
-                status: res.ok ? 'ok' : 'error',
-                message: res.message,
-              });
-            })
-            .catch(() => {});
-        }
-        setLastPreview({
-          chapterId: ch.id,
-          title: ch.title,
-          rawText: ch.rawText,
-          translatedText: fullTranslated,
-          leftoverCount: finalLeftover,
-        });
-        setSuggestedTerms([]);
-        successCount++;
-        cpPending = cpPending.filter((id) => id !== ch.id);
-        cpCompleted.push(ch.id);
-        saveCheckpoint({
-          novelId: novel.id,
-          novelTitle: novel.title,
-          pendingChapterIds: cpPending,
-          completedChapterIds: cpCompleted,
-          failedChapterIds: cpFailed,
-          totalCount: queue.length,
-          delayMs: delayBetweenChaptersMs,
-          updatedAt: Date.now(),
-        });
-
-        const chDuration = Date.now() - chStartedAt;
-        setBatchProgress((prev) =>
-          prev
-            ? {
-                ...prev,
-                done: successCount,
-                steps: prev.steps.map((s) =>
-                  s.id === ch.id ? { ...s, status: 'done', durationMs: chDuration } : s
-                ),
-              }
-            : prev
-        );
-
-        // Rolling Story Bible auto-update (non-fatal, single-thread friendly)
-        if (currentProfile.autoUpdateStoryBible && concurrency === 1 && !cancelRef.current && fullTranslated.trim()) {
-          try {
-            const biblePrompt = buildStoryBibleUpdatePrompt({
-              novelTitle: novel.title,
-              previousBible: rollingBibleRef.current || currentProfile.storyBible || '',
-              chapterTitle: ch.title,
-              chapterExcerpt: fullTranslated,
+            fullTranslated = await repairLeftoverParagraphs(fullTranslated, {
+              glossaryOverride: batchGlossary,
+              preferredSlot: useHybridNow ? geminiSlot : undefined,
+              startIndexOffset: workerId - 1,
             });
-            const bibleRes = await runAICompletion(
-              biblePrompt.prompt,
-              biblePrompt.systemInstruction,
-              aiConfig,
-              forwardKeyAttempts
-            );
-            const nextBible = bibleRes.text.trim();
-            if (nextBible) {
-              rollingBibleRef.current = nextBible;
-              updateCurrentProfile({ storyBible: nextBible });
+          }
+
+          finalizeChapterResult(ch, fullTranslated, chStartedAt);
+
+          if (
+            nextCursor < queue.length &&
+            delayBetweenChaptersMs > 0 &&
+            !cancelRef.current &&
+            !stoppedByError
+          ) {
+            // Scale sleep lightly when multiple distinct keys share load
+            const effectiveDelay =
+              targetWorkerCount > 1 && healthyGeminiKeyCount >= targetWorkerCount && !useHybridNow
+                ? Math.min(delayBetweenChaptersMs, 500)
+                : delayBetweenChaptersMs;
+            let waited = 0;
+            while (waited < effectiveDelay && !cancelRef.current && !stoppedByError) {
+              const stepMs = Math.min(120, effectiveDelay - waited);
+              await new Promise((resolve) => window.setTimeout(resolve, stepMs));
+              waited += stepMs;
             }
-          } catch {
-            // ignore non-fatal Story Bible update errors so batch keeps running
           }
-        }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Lỗi không xác định';
+          failedCount++;
+          cpPending = cpPending.filter((id) => id !== ch.id);
+          if (!cpFailed.includes(ch.id)) cpFailed.push(ch.id);
+          saveCheckpoint({
+            novelId: novel.id,
+            novelTitle: novel.title,
+            pendingChapterIds: cpPending,
+            completedChapterIds: cpCompleted,
+            failedChapterIds: cpFailed,
+            totalCount: queue.length,
+            delayMs: delayBetweenChaptersMs,
+            updatedAt: Date.now(),
+          });
+          setChapterErrors((prev) => ({ ...prev, [ch.id]: msg }));
 
-        if (nextCursor < queue.length && delayBetweenChaptersMs > 0 && !cancelRef.current && !stoppedByError) {
-          let waited = 0;
-          while (waited < delayBetweenChaptersMs && !cancelRef.current && !stoppedByError) {
-            const stepMs = Math.min(120, delayBetweenChaptersMs - waited);
-            await new Promise((resolve) => window.setTimeout(resolve, stepMs));
-            waited += stepMs;
+          if (continueOnError && !cancelRef.current) {
+            setErrorMsg(
+              `Chương "${ch.title}" gặp lỗi (${msg}) — đã đánh dấu lỗi và bỏ qua để chạy tiếp.`
+            );
+            setBatchProgress((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    done: successCount,
+                    failed: failedCount,
+                    steps: prev.steps.map((s) =>
+                      s.id === ch.id ? { ...s, status: 'error', error: msg } : s
+                    ),
+                  }
+                : prev
+            );
+            continue;
           }
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Lỗi không xác định';
-        failedCount++;
-        cpPending = cpPending.filter((id) => id !== ch.id);
-        if (!cpFailed.includes(ch.id)) cpFailed.push(ch.id);
-        saveCheckpoint({
-          novelId: novel.id,
-          novelTitle: novel.title,
-          pendingChapterIds: cpPending,
-          completedChapterIds: cpCompleted,
-          failedChapterIds: cpFailed,
-          totalCount: queue.length,
-          delayMs: delayBetweenChaptersMs,
-          updatedAt: Date.now(),
-        });
-        setChapterErrors((prev) => ({ ...prev, [ch.id]: msg }));
 
-        if (continueOnError && !cancelRef.current) {
-          setErrorMsg(
-            `Chương "${ch.title}" gặp lỗi (${msg}) — đã đánh dấu lỗi và bỏ qua để chạy tiếp.`
-          );
+          stoppedByError = !continueOnError;
+          setErrorMsg(`Chương "${ch.title}" gặp lỗi: ${msg}`);
           setBatchProgress((prev) =>
             prev
               ? {
                   ...prev,
+                  phase: continueOnError ? 'completed' : 'error',
                   done: successCount,
                   failed: failedCount,
+                  finishedAt: Date.now(),
+                  activeWorkers: [],
                   steps: prev.steps.map((s) =>
-                    s.id === ch.id ? { ...s, status: 'error', error: msg } : s
+                    s.id === ch.id
+                      ? { ...s, status: 'error', error: msg }
+                      : s.status === 'pending' && !continueOnError
+                      ? { ...s, status: 'cancelled' }
+                      : s
                   ),
                 }
               : prev
           );
-          continue;
+          if (!continueOnError) {
+            break;
+          }
+        } finally {
+          activeTranslationCount = Math.max(0, activeTranslationCount - 1);
+          activeWorkersMap.delete(workerId);
+          syncProgressWorkers();
         }
-
-        stoppedByError = !continueOnError;
-        setErrorMsg(`Chương "${ch.title}" gặp lỗi: ${msg}`);
-        setBatchProgress((prev) =>
-          prev
-            ? {
-                ...prev,
-                phase: continueOnError ? 'completed' : 'error',
-                done: successCount,
-                failed: failedCount,
-                finishedAt: Date.now(),
-                steps: prev.steps.map((s) =>
-                  s.id === ch.id
-                    ? { ...s, status: 'error', error: msg }
-                    : s.status === 'pending' && !continueOnError
-                    ? { ...s, status: 'cancelled' }
-                    : s
-                ),
-              }
-            : prev
-        );
-        if (!continueOnError) {
-          break;
-        }
-      }
       }
     };
 
-    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    await Promise.all(
+      Array.from({ length: targetWorkerCount }, (_, idx) => runWorker(idx + 1))
+    );
+    allTranslationWorkersDone = true;
+
+    if (repairWorkerPromises.length > 0) {
+      await Promise.all(repairWorkerPromises);
+    }
+
+    // Flush final Story Bible wave if any completed chapters remain
+    if (!cancelRef.current && waveBibleExcerpts.length > 0) {
+      triggerWaveStoryBible(true);
+    }
+    if (bibleUpdatePromise) {
+      await bibleUpdatePromise;
+    }
 
     if (cancelRef.current && !stoppedByError) {
-      if (pendingFlushCount > 0 && autoSyncAfterBatch && onAutoSyncNovel) {
-        const pauseSnapshot: Novel = {
-          ...novel,
-          updatedAt: Date.now(),
-          chapters: novel.chapters.map((c) => {
-            const nextText = latestTranslatedMap.get(c.id);
-            return nextText !== undefined ? { ...c, translatedText: nextText } : c;
-          }),
-        };
-        setAutoSyncBanner({
-          status: 'syncing',
-          message: `Đang lưu delta ${pendingFlushCount} chương vừa hoàn tất trước khi tạm dừng...`,
-        });
-        void onAutoSyncNovel(novel.id, pauseSnapshot).then((res) => {
-          setAutoSyncBanner({
-            status: res.ok ? 'ok' : 'error',
-            message: res.message,
-          });
-        });
-      }
+      flushAutoSync(true);
       setBatchProgress((prev) =>
         prev
           ? {
@@ -1463,6 +2054,8 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
               done: successCount,
               failed: failedCount,
               finishedAt: Date.now(),
+              activeWorkers: [],
+              repairPending: 0,
               steps: prev.steps.map((s) =>
                 s.status === 'pending' || s.status === 'running' || s.status === 'cleaning'
                   ? { ...s, status: 'cancelled' }
@@ -1471,7 +2064,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
             }
           : prev
       );
-      setNotice(`Đã tạm dừng. Đã dịch hoàn tất ${successCount}/${queue.length} chương.`);
+      setNotice(`Đã tạm dừng mềm. Đã dịch hoàn tất ${successCount}/${queue.length} chương.`);
       return;
     }
 
@@ -1487,6 +2080,9 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
               done: successCount,
               failed: failedCount,
               finishedAt: Date.now(),
+              activeWorkers: [],
+              repairPending: 0,
+              bibleWavesUpdated,
             }
           : prev
       );
@@ -1500,6 +2096,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
       }
 
       if (successCount > 0 && autoSyncAfterBatch && onAutoSyncNovel) {
+        pendingFlushCount = 0;
         const snapshot: Novel = {
           ...novel,
           updatedAt: Date.now(),
@@ -1817,6 +2414,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                 [
                   { id: 'gemini', label: 'Gemini Đa Key' },
                   { id: 'xingchi', label: 'XingchiAPI' },
+                  { id: 'index_translate', label: 'Index-Translate' },
                 ] as const
               ).map((p) => (
                 <button
@@ -1829,6 +2427,8 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                       const nextModel =
                         nextProvider === 'gemini'
                           ? prev.geminiModel || 'gemini-4-hydrogen'
+                          : nextProvider === 'index_translate'
+                          ? prev.indexTranslate?.model || 'Index-Translate-35B-A3B'
                           : prev.xingchi.model || 'gpt-6.1-sol';
                       return {
                         ...prev,
@@ -2226,7 +2826,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                           }
                           className="rounded accent-[#2C5E4F]"
                         />
-                        <span>Tự cập nhật khi dịch 1 luồng</span>
+                        <span>Tự cập nhật theo từng đợt (5 chương/lần)</span>
                       </label>
                       <button
                         type="button"
@@ -2556,19 +3156,140 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                       <select
                         disabled={isBatchRunning}
                         value={concurrency}
-                        onChange={(e) => updateConcurrency(Number(e.target.value) as 1 | 2 | 3)}
+                        onChange={(e) => updateConcurrency(Number(e.target.value))}
                         className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] disabled:opacity-50"
                       >
                         <option value={1}>1 luồng (tuần tự · nối mạch chuẩn)</option>
                         <option value={2}>2 luồng song song (nhanh ~2x)</option>
-                        <option value={3}>3 luồng song song (tối đa · nhiều key)</option>
+                        <option value={3}>3 luồng song song (nhanh ~3x)</option>
+                        <option value={4}>4 luồng song song (nhiều key)</option>
+                        <option value={5}>5 luồng song song (tối ưu đa key)</option>
+                        <option value={6}>6 luồng song song (tối đa tốc độ)</option>
                       </select>
-                      {concurrency > 1 && (
-                        <p className="text-[10.5px] text-[#666058] dark:text-[#9D978E]">
-                          Sẽ dùng ngữ cảnh từ các chương đã dịch xong trước đó.
-                        </p>
-                      )}
+                      <p className="text-[10.5px] text-[#666058] dark:text-[#9D978E]">
+                        Gợi ý hiện tại: <strong>{recommendedConcurrency} luồng</strong> (tự xoay vòng
+                        Round-Robin qua từng key).
+                      </p>
                     </div>
+                  </div>
+
+                  {/* Smart 3-Level Parallel Optimization Controls */}
+                  <div className="mt-3 pt-3 border-t border-[#E3DDD1] dark:border-[#232725] grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px]">
+                    <label className="flex items-start gap-2 p-2 rounded border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/70 dark:bg-[#141715] cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        disabled={isBatchRunning}
+                        checked={preScanTermsBeforeBatch}
+                        onChange={(e) => {
+                          setPreScanTermsBeforeBatch(e.target.checked);
+                          writeBoolPref('vanmaccac_batch_prescan_v1', e.target.checked);
+                        }}
+                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                      />
+                      <span>
+                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                          Tiền quét thuật ngữ cả đợt
+                        </strong>
+                        <br />
+                        <span className="text-[#666058] dark:text-[#9D978E]">
+                          Khóa tên riêng/cảnh giới trước khi bung luồng
+                        </span>
+                      </span>
+                    </label>
+
+                    <label className="flex items-start gap-2 p-2 rounded border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/70 dark:bg-[#141715] cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        disabled={isBatchRunning}
+                        checked={asyncRepairQueueEnabled}
+                        onChange={(e) => {
+                          setAsyncRepairQueueEnabled(e.target.checked);
+                          writeBoolPref('vanmaccac_batch_async_repair_v1', e.target.checked);
+                        }}
+                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                      />
+                      <span>
+                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                          Hàng đợi vá Hán tự tách riêng
+                        </strong>
+                        <br />
+                        <span className="text-[#666058] dark:text-[#9D978E]">
+                          Dịch xong sang chương mới ngay, vá chạy nền
+                        </span>
+                      </span>
+                    </label>
+
+                    <label className="flex items-start gap-2 p-2 rounded border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/70 dark:bg-[#141715] cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        disabled={isBatchRunning}
+                        checked={parallelChunksEnabled}
+                        onChange={(e) => {
+                          setParallelChunksEnabled(e.target.checked);
+                          writeBoolPref('vanmaccac_batch_parallel_chunks_v1', e.target.checked);
+                        }}
+                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                      />
+                      <span>
+                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                          Song song cấp phân đoạn (Chunk)
+                        </strong>
+                        <br />
+                        <span className="text-[#666058] dark:text-[#9D978E]">
+                          Tăng tốc chương dài khi gần cuối hàng đợi
+                        </span>
+                      </span>
+                    </label>
+
+                    <label className="flex items-start gap-2 p-2 rounded border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/70 dark:bg-[#141715] cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        disabled={isBatchRunning}
+                        checked={adaptiveThrottleEnabled}
+                        onChange={(e) => {
+                          setAdaptiveThrottleEnabled(e.target.checked);
+                          writeBoolPref('vanmaccac_batch_aimd_v1', e.target.checked);
+                        }}
+                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                      />
+                      <span>
+                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                          Tự điều tiết tốc độ (AIMD)
+                        </strong>
+                        <br />
+                        <span className="text-[#666058] dark:text-[#9D978E]">
+                          Tự hạ luồng khi gặp 429/503, tự tăng lại khi êm
+                        </span>
+                      </span>
+                    </label>
+
+                    <label
+                      className={`flex items-start gap-2 p-2 rounded border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/70 dark:bg-[#141715] select-none ${
+                        canUseHybridPool ? 'cursor-pointer' : 'opacity-55 cursor-not-allowed'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={isBatchRunning || !canUseHybridPool}
+                        checked={hybridPoolEnabled && canUseHybridPool}
+                        onChange={(e) => {
+                          setHybridPoolEnabled(e.target.checked);
+                          writeBoolPref('vanmaccac_batch_hybrid_pool_v1', e.target.checked);
+                        }}
+                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                      />
+                      <span>
+                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                          Chạy lai Index-Translate + Gemini
+                        </strong>
+                        <br />
+                        <span className="text-[#666058] dark:text-[#9D978E]">
+                          {canUseHybridPool
+                            ? 'Chia luồng dịch + giao Gemini vá Hán & Story Bible'
+                            : 'Cần bật Index-Translate & có sẵn key Gemini'}
+                        </span>
+                      </span>
+                    </label>
                   </div>
                 </div>
 
@@ -2668,8 +3389,12 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     )}
 
                     <h2 className="font-display text-xl font-semibold text-[#1C1917] dark:text-[#EAE6DF] truncate">
+                      {batchProgress.phase === 'prescan' &&
+                        `Pha 1/3 · Đang tiền quét thuật ngữ cho cụm ${Math.min(6, batchProgress.total)} chương...`}
                       {batchProgress.phase === 'translating' &&
-                        `Đang chuyển ngữ chương ${batchProgress.currentChapterIndex + 1}/${batchProgress.total}: ${batchProgress.currentChapterTitle}`}
+                        (batchProgress.activeWorkers.length > 1
+                          ? `Đang dịch song song ${batchProgress.activeWorkers.length} chương (${batchProgress.done}/${batchProgress.total} hoàn tất)`
+                          : `Đang chuyển ngữ chương ${batchProgress.currentChapterIndex + 1}/${batchProgress.total}: ${batchProgress.currentChapterTitle}`)}
                       {batchProgress.phase === 'cleaning' &&
                         `${batchProgress.statusDetail || 'Đang làm sạch'}: ${batchProgress.currentChapterTitle}`}
                       {isDone &&
@@ -2708,6 +3433,40 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                       <>
                         <span aria-hidden="true">·</span>
                         <span>Ước tính còn ~{formatDuration(etaMs)}</span>
+                      </>
+                    )}
+                    {batchProgress.effectiveWorkers > 1 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-medium text-[#2C5E4F] dark:text-[#6EE7B7]">
+                          {batchProgress.effectiveWorkers}/{batchProgress.targetWorkers} luồng
+                        </span>
+                      </>
+                    )}
+                    {batchProgress.repairPending > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>Chờ vá Hán: {batchProgress.repairPending}</span>
+                      </>
+                    )}
+                    {(batchProgress.preScannedCount || 0) > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>Khóa {batchProgress.preScannedCount} thuật ngữ</span>
+                      </>
+                    )}
+                    {(batchProgress.bibleWavesUpdated || 0) > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>Story Bible: {batchProgress.bibleWavesUpdated} đợt</span>
+                      </>
+                    )}
+                    {batchProgress.adaptiveNote && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-[#9A3412] dark:text-[#FDBA74] font-medium">
+                          {batchProgress.adaptiveNote}
+                        </span>
                       </>
                     )}
                     {batchProgress.failed > 0 && (
@@ -2777,6 +3536,40 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     }`}
                   />
                 </div>
+
+                {isBatchRunning && batchProgress.activeWorkers.length > 0 && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+                    {batchProgress.activeWorkers.map((w) => {
+                      const stageLabel =
+                        w.stage === 'repairing'
+                          ? 'Vá Hán nền'
+                          : w.stage === 'cleaning'
+                          ? 'Làm sạch'
+                          : w.stage === 'retrying'
+                          ? 'Thử lại'
+                          : `Đoạn ${w.chunk}/${w.totalChunks}`;
+                      const label = w.workerId > 100 ? `V${w.workerId - 100}` : `L${w.workerId}`;
+                      return (
+                        <div
+                          key={w.workerId}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[11px] min-w-0"
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-mono-code font-semibold text-[#2C5E4F] dark:text-[#6EE7B7] shrink-0">
+                              {label}
+                            </span>
+                            <span className="truncate text-[#1C1917] dark:text-[#EAE6DF]">
+                              {w.chapterTitle}
+                            </span>
+                          </div>
+                          <span className="text-[10px] text-[#666058] dark:text-[#9D978E] whitespace-nowrap shrink-0 tabular-nums">
+                            {w.note ? `${stageLabel} · ${w.note}` : stageLabel}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {batchProgress.steps.length > 1 && batchProgress.steps.length <= 48 && (
                   <div className="flex items-center gap-1 pt-0.5">
@@ -3032,13 +3825,16 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                 aria-label="Số luồng dịch song song"
                 disabled={isBatchRunning}
                 value={concurrency}
-                onChange={(e) => updateConcurrency(Number(e.target.value) as 1 | 2 | 3)}
+                onChange={(e) => updateConcurrency(Number(e.target.value))}
                 title="Chọn số chương dịch song song cùng lúc"
                 className="px-2 py-2 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] disabled:opacity-45 cursor-pointer"
               >
                 <option value={1}>1 luồng</option>
                 <option value={2}>2 luồng</option>
                 <option value={3}>3 luồng</option>
+                <option value={4}>4 luồng</option>
+                <option value={5}>5 luồng</option>
+                <option value={6}>6 luồng</option>
               </select>
 
               <button

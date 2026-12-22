@@ -38,6 +38,7 @@ import {
 import type {
   AIConfig,
   BookmarkCategory,
+  Chapter,
   CustomFontMeta,
   GlossaryEntry,
   Novel,
@@ -172,6 +173,290 @@ function replaceAllInText(
   });
   return { nextText, count };
 }
+
+function normalizeChapterQuery(input: string): string {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .trim();
+}
+
+function extractChapterSearchNumber(raw: string): number | null {
+  const m = raw.trim().match(/^(?:chương|chuong|ch\.?|c|第)?\s*(\d+)\s*章?$/i);
+  if (!m) return null;
+  const num = Number.parseInt(m[1], 10);
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+interface QuickChapterSearchBarProps {
+  chapters: Chapter[];
+  activeChapterId: string;
+  onJump: (chapterId: string) => void;
+  compact?: boolean;
+  zenTheme?: {
+    surfaceBg: string;
+    pageBg: string;
+    border: string;
+    heading: string;
+    text: string;
+    muted: string;
+    accent: string;
+  };
+}
+
+const QuickChapterSearchBar: React.FC<QuickChapterSearchBarProps> = ({
+  chapters,
+  activeChapterId,
+  onJump,
+  compact = false,
+  zenTheme,
+}) => {
+  const [query, setQuery] = useState('');
+  const [open, setOpen] = useState(false);
+  const [highlightIdx, setHighlightIdx] = useState(0);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleOutside = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && containerRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    document.addEventListener('pointerdown', handleOutside, true);
+    return () => document.removeEventListener('pointerdown', handleOutside, true);
+  }, [open]);
+
+  const { items, totalMatches } = useMemo(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      return { items: [] as Chapter[], totalMatches: 0 };
+    }
+    const normQuery = normalizeChapterQuery(trimmed);
+    const numQuery = extractChapterSearchNumber(trimmed);
+    const exactNum: Chapter[] = [];
+    const prefixNum: Chapter[] = [];
+    const titleMatches: Chapter[] = [];
+
+    for (let i = 0; i < chapters.length; i++) {
+      const ch = chapters[i];
+      const numStr = String(ch.number || i + 1);
+      if (numQuery !== null) {
+        if ((ch.number || i + 1) === numQuery) {
+          exactNum.push(ch);
+          continue;
+        }
+        if (numStr.startsWith(String(numQuery))) {
+          prefixNum.push(ch);
+          continue;
+        }
+      }
+      const normTitle = normalizeChapterQuery(ch.title || '');
+      if (normTitle.includes(normQuery) || numStr.includes(normQuery)) {
+        titleMatches.push(ch);
+      }
+    }
+
+    const combined = [...exactNum, ...prefixNum, ...titleMatches];
+    return { items: combined.slice(0, 12), totalMatches: combined.length };
+  }, [chapters, query]);
+
+  useEffect(() => {
+    setHighlightIdx(0);
+  }, [query]);
+
+  const handleSelect = (ch: Chapter) => {
+    onJump(ch.id);
+    setQuery('');
+    setOpen(false);
+    inputRef.current?.blur();
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      setOpen(false);
+      inputRef.current?.blur();
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!open) setOpen(true);
+      setHighlightIdx((prev) => (items.length > 0 ? Math.min(items.length - 1, prev + 1) : 0));
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setHighlightIdx((prev) => Math.max(0, prev - 1));
+      return;
+    }
+    if (e.key === 'Enter') {
+      if (items.length > 0) {
+        e.preventDefault();
+        handleSelect(items[highlightIdx] || items[0]);
+      }
+    }
+  };
+
+  const showDropdown = open && query.trim().length > 0;
+
+  return (
+    <div
+      ref={containerRef}
+      className={`relative ${compact ? 'w-44 lg:w-52' : 'w-full md:w-64 lg:w-72'} min-w-0`}
+    >
+      <Search
+        style={zenTheme ? { color: zenTheme.muted } : undefined}
+        className={`w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none ${
+          zenTheme ? '' : 'text-[var(--muted)]'
+        }`}
+      />
+      <input
+        ref={inputRef}
+        type="search"
+        value={query}
+        onFocus={() => setOpen(true)}
+        onChange={(e) => {
+          setQuery(e.target.value);
+          if (!open) setOpen(true);
+        }}
+        onKeyDown={handleKeyDown}
+        placeholder={compact ? 'Tìm số / tên chương...' : 'Tìm nhanh số hoặc tên chương...'}
+        aria-label="Tìm nhanh chương truyện"
+        style={
+          zenTheme
+            ? {
+                backgroundColor: zenTheme.surfaceBg,
+                borderColor: zenTheme.border,
+                color: zenTheme.heading,
+              }
+            : undefined
+        }
+        className={`w-full pl-8 pr-7 text-xs rounded-full border focus:outline-none ${
+          compact ? 'h-8' : 'h-9'
+        } ${
+          zenTheme
+            ? ''
+            : 'border-[var(--line-2)] bg-[var(--card-2)] text-[var(--ink)] placeholder:text-[var(--muted)] focus:border-[var(--accent)]'
+        }`}
+      />
+      {query && (
+        <button
+          type="button"
+          onClick={() => {
+            setQuery('');
+            inputRef.current?.focus();
+          }}
+          aria-label="Xóa từ khóa tìm chương"
+          style={zenTheme ? { color: zenTheme.muted } : undefined}
+          className={`absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded-full hover:opacity-100 opacity-70 cursor-pointer ${
+            zenTheme ? '' : 'text-[var(--muted)]'
+          }`}
+        >
+          <X className="w-3 h-3" />
+        </button>
+      )}
+
+      {showDropdown && (
+        <div
+          role="listbox"
+          aria-label="Kết quả tìm chương"
+          style={
+            zenTheme
+              ? {
+                  backgroundColor: zenTheme.pageBg,
+                  borderColor: zenTheme.border,
+                  color: zenTheme.text,
+                }
+              : undefined
+          }
+          className={`absolute left-0 right-0 mt-1.5 z-50 rounded-xl border shadow-xl overflow-hidden ${
+            zenTheme
+              ? ''
+              : 'border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)]'
+          }`}
+        >
+          {items.length === 0 ? (
+            <div
+              style={zenTheme ? { color: zenTheme.muted } : undefined}
+              className={`px-3 py-3 text-xs text-center ${
+                zenTheme ? '' : 'text-[var(--muted)]'
+              }`}
+            >
+              Không tìm thấy chương phù hợp
+            </div>
+          ) : (
+            <div className="max-h-72 overflow-y-auto py-1">
+              {items.map((ch, idx) => {
+                const isCurrent = ch.id === activeChapterId;
+                const isHighlighted = idx === highlightIdx;
+                const hasTrans = Boolean(ch.translatedText && ch.translatedText.trim().length > 0);
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    role="option"
+                    aria-selected={isHighlighted}
+                    onMouseEnter={() => setHighlightIdx(idx)}
+                    onClick={() => handleSelect(ch)}
+                    style={
+                      zenTheme && isHighlighted
+                        ? { backgroundColor: zenTheme.surfaceBg, color: zenTheme.heading }
+                        : undefined
+                    }
+                    className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer ${
+                      zenTheme
+                        ? ''
+                        : isHighlighted
+                        ? 'bg-[var(--card-2)] text-[var(--ink)]'
+                        : 'hover:bg-[var(--card-2)]/70'
+                    }`}
+                  >
+                    <span className="min-w-0 flex items-center gap-2">
+                      <span
+                        style={zenTheme ? { color: zenTheme.accent } : undefined}
+                        className={`font-mono-code text-[10.5px] font-semibold tabular-nums shrink-0 ${
+                          zenTheme ? '' : 'text-[var(--accent-text)]'
+                        }`}
+                      >
+                        Ch.{ch.number}
+                      </span>
+                      <span className="truncate font-medium">
+                        {ch.title}
+                      </span>
+                    </span>
+                    <span
+                      style={zenTheme ? { color: zenTheme.muted } : undefined}
+                      className={`text-[10px] whitespace-nowrap shrink-0 ${
+                        zenTheme ? '' : isCurrent ? 'text-[var(--accent-text)] font-semibold' : 'text-[var(--muted)]'
+                      }`}
+                    >
+                      {isCurrent ? 'Đang đọc' : hasTrans ? 'Đã dịch' : 'Chưa dịch'}
+                    </span>
+                  </button>
+                );
+              })}
+              {totalMatches > items.length && (
+                <div
+                  style={zenTheme ? { color: zenTheme.muted, borderColor: zenTheme.border } : undefined}
+                  className={`px-3 py-1.5 text-[10.5px] border-t text-center tabular-nums ${
+                    zenTheme ? '' : 'border-[var(--line)] text-[var(--muted)]'
+                  }`}
+                >
+                  Hiển thị {items.length}/{totalMatches} chương phù hợp — gõ cụ thể hơn để lọc tiếp
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
 
 export const ReaderView: React.FC<ReaderViewProps> = ({
   isAdmin = false,
@@ -362,7 +647,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         if (activeEl && lookupCardRef.current?.contains(activeEl)) return;
 
         const sel = window.getSelection?.();
-        if (!sel || sel.isCollapsed) return;
+        if (!sel || sel.isCollapsed) {
+          if (lookupTermRef.current) {
+            setLookupTerm('');
+            setQuickAddOpen(false);
+            setQuickNoteOpen(false);
+            setInlinePolishOpen(false);
+            setReplaceOpen(false);
+            setReplaceConfirmNovel(false);
+          }
+          return;
+        }
         const anchorNode = sel.anchorNode;
         if (!anchorNode) return;
         if (lookupCardRef.current?.contains(anchorNode)) return;
@@ -400,10 +695,23 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         }
       }, 220);
     };
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      if (!lookupTermRef.current) return;
+      const target = e.target as Node | null;
+      if (target && lookupCardRef.current?.contains(target)) return;
+      setLookupTerm('');
+      setQuickAddOpen(false);
+      setQuickNoteOpen(false);
+      setInlinePolishOpen(false);
+      setReplaceOpen(false);
+      setReplaceConfirmNovel(false);
+    };
     document.addEventListener('selectionchange', handleSelectionChange);
+    document.addEventListener('pointerdown', handleOutsidePointerDown, true);
     return () => {
       if (timer) window.clearTimeout(timer);
       document.removeEventListener('selectionchange', handleSelectionChange);
+      document.removeEventListener('pointerdown', handleOutsidePointerDown, true);
     };
   }, []);
 
@@ -2996,6 +3304,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 <span className="truncate font-medium opacity-85">{chapter.title}</span>
               </div>
 
+              <div className="hidden lg:block shrink-0">
+                <QuickChapterSearchBar
+                  chapters={novel.chapters}
+                  activeChapterId={chapter.id}
+                  onJump={(cId) => onSelectChapter(novel.id, cId)}
+                  compact
+                  zenTheme={theme}
+                />
+              </div>
+
               <div className="flex items-center gap-2 shrink-0">
                 <span style={{ color: theme.muted }} className="hidden sm:inline tabular-nums">
                   {Math.round(scrollPercent)}%
@@ -3241,6 +3559,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 <span>{chapterOrderLabel}</span>
               </button>
             </div>
+
+            <QuickChapterSearchBar
+              chapters={novel.chapters}
+              activeChapterId={chapter.id}
+              onJump={(cId) => onSelectChapter(novel.id, cId)}
+            />
 
             {/* Reading Mode & Ergonomic Controls (horizontally scrollable on mobile) */}
             <div className="flex flex-nowrap md:flex-wrap items-center gap-2 overflow-x-auto md:overflow-visible pb-0.5 md:pb-0 -mx-1 px-1 md:mx-0 md:px-0">
@@ -3634,10 +3958,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   <strong className="font-medium text-[#1C1917] dark:text-[#EAE6DF]">
                     {aiConfig.primarySlot.provider === 'gemini'
                       ? `Gemini (${aiConfig.primarySlot.model})`
+                      : aiConfig.primarySlot.provider === 'index_translate'
+                      ? `Index-Translate (${aiConfig.primarySlot.model})`
                       : `XingchiAPI (${aiConfig.primarySlot.model})`}
                     {aiConfig.autoFallback && aiConfig.secondarySlot?.model
                       ? ` · Phụ: ${
-                          aiConfig.secondarySlot.provider === 'gemini' ? 'Gemini' : 'XingchiAPI'
+                          aiConfig.secondarySlot.provider === 'gemini'
+                            ? 'Gemini'
+                            : aiConfig.secondarySlot.provider === 'index_translate'
+                            ? 'Index-Translate'
+                            : 'XingchiAPI'
                         } (${aiConfig.secondarySlot.model})`
                       : ''}
                   </strong>

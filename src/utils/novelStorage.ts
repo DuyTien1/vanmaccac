@@ -142,10 +142,102 @@ export function persistNovelsToLocalStore(novels: Novel[]): Promise<void> {
   return writeQueue;
 }
 
+export function setMemoryLatestNovels(novels: Novel[]): void {
+  memoryLatestNovels = novels;
+}
+
 export function flushLatestNovelsNow(): void {
   if (!memoryLatestNovels) return;
   tryMirrorNovelsToLocalStorage(memoryLatestNovels);
   if (isIndexedDBAvailable()) {
     void writeIdbKey(IDB_NOVELS_KEY, memoryLatestNovels).catch(() => {});
+  }
+}
+
+const STORAGE_NOVELS_META_CACHE_KEY = 'vanmaccac_novels_meta_cache_v1';
+
+interface CachedNovelMeta {
+  id: string;
+  title: string;
+  chineseTitle: string;
+  author: string;
+  realmTag: string;
+  synopsis: string;
+  coverImage?: string;
+  coverWidth?: number;
+  coverHeight?: number;
+  novelSlug?: string;
+  sourceUrl?: string;
+  isPublished?: boolean;
+  updatedAt: number;
+  chapterCount: number;
+  translatedCount: number;
+}
+
+export function saveNovelsCatalogCache(novels: Novel[]): void {
+  try {
+    if (!Array.isArray(novels) || novels.length === 0) return;
+    const metas: CachedNovelMeta[] = novels.slice(0, 100).map((n) => {
+      const safeCover =
+        n.coverImage && !n.coverImage.startsWith('data:') && n.coverImage.length <= 2048
+          ? n.coverImage
+          : undefined;
+      const chapters = Array.isArray(n.chapters) ? n.chapters : [];
+      const translatedCount = chapters.reduce(
+        (acc, c) => acc + (c.translatedText && c.translatedText.trim().length > 0 ? 1 : 0),
+        0
+      );
+      return {
+        id: n.id,
+        title: n.title,
+        chineseTitle: n.chineseTitle || '',
+        author: n.author || '',
+        realmTag: n.realmTag || 'Tiên Hiệp',
+        synopsis: (n.synopsis || '').slice(0, 500),
+        ...(safeCover ? { coverImage: safeCover } : {}),
+        ...(typeof n.coverWidth === 'number' ? { coverWidth: n.coverWidth } : {}),
+        ...(typeof n.coverHeight === 'number' ? { coverHeight: n.coverHeight } : {}),
+        ...(n.novelSlug ? { novelSlug: n.novelSlug } : {}),
+        ...(n.sourceUrl ? { sourceUrl: n.sourceUrl } : {}),
+        ...(typeof n.isPublished === 'boolean' ? { isPublished: n.isPublished } : {}),
+        updatedAt: n.updatedAt || Date.now(),
+        chapterCount: chapters.length,
+        translatedCount,
+      };
+    });
+    localStorage.setItem(STORAGE_NOVELS_META_CACHE_KEY, JSON.stringify(metas));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function loadNovelsCatalogCache(): Novel[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_NOVELS_META_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as CachedNovelMeta[])
+      .filter((m) => m && typeof m.id === 'string' && typeof m.title === 'string')
+      .map((m) => ({
+        id: m.id,
+        title: m.title,
+        chineseTitle: m.chineseTitle || '',
+        author: m.author || '',
+        realmTag: m.realmTag || 'Tiên Hiệp',
+        synopsis: m.synopsis || '',
+        ...(m.coverImage ? { coverImage: m.coverImage } : {}),
+        ...(typeof m.coverWidth === 'number' ? { coverWidth: m.coverWidth } : {}),
+        ...(typeof m.coverHeight === 'number' ? { coverHeight: m.coverHeight } : {}),
+        ...(m.novelSlug ? { novelSlug: m.novelSlug } : {}),
+        ...(m.sourceUrl ? { sourceUrl: m.sourceUrl } : {}),
+        ...(typeof m.isPublished === 'boolean' ? { isPublished: m.isPublished } : {}),
+        chapters: [],
+        updatedAt: m.updatedAt || Date.now(),
+        syncStatus: 'synced' as const,
+        lastSyncedAt: m.updatedAt || Date.now(),
+      }));
+  } catch {
+    return [];
   }
 }

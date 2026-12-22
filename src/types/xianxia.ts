@@ -1,4 +1,4 @@
-export type AIProviderType = 'gemini' | 'xingchi';
+export type AIProviderType = 'gemini' | 'xingchi' | 'index_translate';
 
 export type TranslationStyle =
   | 'chinh_van'
@@ -144,6 +144,15 @@ export interface XingchiConfig {
   discoveredModels: string[];
 }
 
+export interface IndexTranslateConfig {
+  baseUrl: string;
+  model: string;
+  /** Tùy chọn: bỏ trống khi dùng endpoint công khai của Bilibili; chỉ nhập nếu tự host/proxy riêng */
+  apiKey: string;
+  temperature: number;
+  chunkChars: number;
+}
+
 export interface AIModelSlot {
   provider: AIProviderType;
   model: string;
@@ -157,6 +166,7 @@ export interface AIConfig {
   geminiModel: string;
   geminiKeys: GeminiKeyItem[];
   xingchi: XingchiConfig;
+  indexTranslate: IndexTranslateConfig;
 }
 
 export type HanziIssueKind = 'hanzi' | 'punctuation' | 'parenthetical_note' | 'signature';

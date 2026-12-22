@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import {
   handleGeminiRequest,
   handleHealthRequest,
+  handleIndexTranslateRequest,
   handleXingchiModelsRequest,
   handleXingchiRequest,
 } from './api/_aiHandlers.ts';
@@ -59,6 +60,10 @@ app.post('/api/ai/xingchi', (req: Request, res: Response) => {
 
 app.post('/api/ai/xingchi/models', (req: Request, res: Response) => {
   void handleXingchiModelsRequest(req, res);
+});
+
+app.post('/api/ai/index-translate', (req: Request, res: Response) => {
+  void handleIndexTranslateRequest(req, res);
 });
 
 app.post('/api/novels/sync', (req: Request, res: Response) => {

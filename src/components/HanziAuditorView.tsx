@@ -73,6 +73,127 @@ interface HanziAuditorViewProps {
   isActive?: boolean;
 }
 
+interface DirectChapterEditorProps {
+  novelId: string;
+  chapterId: string;
+  target: 'translated' | 'raw';
+  value: string;
+  onCommit: (novelId: string, chapterId: string, target: 'translated' | 'raw', nextText: string) => void;
+}
+
+const DirectChapterEditor = React.memo<DirectChapterEditorProps>(
+  ({ novelId, chapterId, target, value, onCommit }) => {
+    const [draft, setDraft] = useState(value);
+    const [isDirty, setIsDirty] = useState(false);
+
+    const timerRef = useRef<number | null>(null);
+    const stateRef = useRef({ novelId, chapterId, target, draft, isDirty, onCommit });
+    stateRef.current = { novelId, chapterId, target, draft, isDirty, onCommit };
+
+    const flush = (override?: { novelId: string; chapterId: string; target: 'translated' | 'raw'; draft: string; isDirty: boolean; onCommit: DirectChapterEditorProps['onCommit'] }) => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      const s = override || stateRef.current;
+      if (!s.isDirty) return;
+      stateRef.current.isDirty = false;
+      setIsDirty(false);
+      s.onCommit(s.novelId, s.chapterId, s.target, s.draft);
+    };
+
+    // Sync draft whenever switching chapters/targets or receiving an external clean update
+    useEffect(() => {
+      const prevMeta = {
+        novelId: stateRef.current.novelId,
+        chapterId: stateRef.current.chapterId,
+        target: stateRef.current.target,
+      };
+      if (!stateRef.current.isDirty) {
+        setDraft(value);
+      }
+      return () => {
+        // Flush unsaved edits into the previous chapter before switching away / unmounting
+        if (stateRef.current.isDirty) {
+          if (timerRef.current !== null) {
+            window.clearTimeout(timerRef.current);
+            timerRef.current = null;
+          }
+          const pendingDraft = stateRef.current.draft;
+          stateRef.current.isDirty = false;
+          stateRef.current.onCommit(prevMeta.novelId, prevMeta.chapterId, prevMeta.target, pendingDraft);
+        }
+      };
+    }, [novelId, chapterId, target]);
+
+    // When value updates externally (AI repair, replace-all, snapshot restore) while clean, sync draft
+    useEffect(() => {
+      if (!stateRef.current.isDirty && value !== stateRef.current.draft) {
+        setDraft(value);
+      }
+    }, [value]);
+
+    const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+      const next = e.target.value;
+      setDraft(next);
+      setIsDirty(true);
+      stateRef.current.draft = next;
+      stateRef.current.isDirty = true;
+
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        if (!stateRef.current.isDirty) return;
+        const s = stateRef.current;
+        stateRef.current.isDirty = false;
+        setIsDirty(false);
+        s.onCommit(s.novelId, s.chapterId, s.target, s.draft);
+      }, 900);
+    };
+
+    const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        flush();
+      }
+    };
+
+    return (
+      <div className="flex flex-col h-full gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E5DFD3] dark:border-[#242826] text-[11px]">
+          <span className="text-[#6B655E] dark:text-[#9D978E]">
+            {isDirty
+              ? 'Đang soạn (tự lưu sau khi ngừng gõ ~1 giây · không gây giật lag)'
+              : 'Đã lưu cục bộ — chỉnh sửa mượt trực tiếp trên bản nháp'}
+          </span>
+          <div className="flex items-center gap-2">
+            {isDirty && (
+              <button
+                type="button"
+                onClick={() => flush()}
+                className="px-2.5 py-1 rounded bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E] font-medium hover:opacity-90 cursor-pointer"
+              >
+                Lưu ngay (Ctrl+S)
+              </button>
+            )}
+          </div>
+        </div>
+        <textarea
+          value={draft}
+          onChange={handleChange}
+          onBlur={() => flush()}
+          onKeyDown={handleKeyDown}
+          rows={24}
+          spellCheck={false}
+          className="w-full flex-1 bg-transparent font-display text-[19px] leading-[1.85] text-[#1C1917] dark:text-[#EAE6DF] focus:outline-none resize-y"
+        />
+      </div>
+    );
+  }
+);
+
 const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
   novels,
   activeNovelId,
@@ -2180,23 +2301,15 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                   </div>
                 );
               })()
-            ) : (
-              <textarea
+            ) : inspectedChapter ? (
+              <DirectChapterEditor
+                novelId={novel.id}
+                chapterId={inspectedChapter.id}
+                target={committedRange.target}
                 value={inspectedText}
-                onChange={(e) => {
-                  if (inspectedChapter) {
-                    onUpdateChapterText(
-                      novel.id,
-                      inspectedChapter.id,
-                      committedRange.target,
-                      e.target.value
-                    );
-                  }
-                }}
-                rows={24}
-                className="w-full bg-transparent font-display text-[19px] leading-[1.85] text-[#1C1917] dark:text-[#EAE6DF] focus:outline-none resize-y"
+                onCommit={onUpdateChapterText}
               />
-            )}
+            ) : null}
           </div>
         </section>
       </div>

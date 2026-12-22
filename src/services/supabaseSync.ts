@@ -274,60 +274,56 @@ async function fetchAllChaptersForUser(userId: string): Promise<ChapterRow[]> {
   return allRows;
 }
 
-export async function fetchPublishedPublicNovels(): Promise<Novel[]> {
+export async function fetchPublishedPublicNovels(options?: {
+  onHeadersReady?: (headerNovels: Novel[]) => void;
+}): Promise<Novel[]> {
   if (!isSupabaseConfigured || !supabase) return [];
 
-  let { data: novelsData, error: novelsErr } = await supabase
-    .from('novels')
-    .select(
-      'id, user_id, title, chinese_title, author, realm_tag, synopsis, cover_image, cover_width, cover_height, novel_slug, source_url, is_published, updated_at'
-    )
-    .eq('is_published', true)
-    .order('updated_at', { ascending: false });
-
-  if (novelsErr && isMissingSchemaError(novelsErr)) {
-    const fallback = await supabase
+  const fetchHeaders = async () => {
+    let { data: novelsData, error: novelsErr } = await supabase!
       .from('novels')
       .select(
-        'id, user_id, title, chinese_title, author, realm_tag, synopsis, cover_image, novel_slug, source_url, is_published, updated_at'
+        'id, user_id, title, chinese_title, author, realm_tag, synopsis, cover_image, cover_width, cover_height, novel_slug, source_url, is_published, updated_at'
       )
       .eq('is_published', true)
       .order('updated_at', { ascending: false });
-    novelsData = fallback.data as typeof novelsData;
-    novelsErr = fallback.error;
-  }
+
+    if (novelsErr && isMissingSchemaError(novelsErr)) {
+      const fallback = await supabase!
+        .from('novels')
+        .select(
+          'id, user_id, title, chinese_title, author, realm_tag, synopsis, cover_image, novel_slug, source_url, is_published, updated_at'
+        )
+        .eq('is_published', true)
+        .order('updated_at', { ascending: false });
+      novelsData = fallback.data as typeof novelsData;
+      novelsErr = fallback.error;
+    }
+
+    return { novelsData, novelsErr };
+  };
+
+  const fetchMedia = async () =>
+    supabase!
+      .from('novel_media')
+      .select(
+        'id, novel_id, user_id, image_url, width, height, caption, is_cover, sort_order, created_at'
+      )
+      .order('sort_order', { ascending: true });
+
+  // Fetch novel metadata and media in parallel immediately (~1 round-trip)
+  const [{ novelsData, novelsErr }, { data: mediaData, error: mediaErr }] = await Promise.all([
+    fetchHeaders(),
+    fetchMedia(),
+  ]);
 
   if (novelsErr || !novelsData || novelsData.length === 0) {
     return [];
   }
 
   const novelRows = novelsData as NovelRow[];
-  const pageSize = 1000;
-  const allChapterRows: ChapterRow[] = [];
-  let from = 0;
-
-  while (true) {
-    const { data: chData, error: chErr } = await supabase
-      .from('chapters')
-      .select(
-        'id, novel_id, user_id, number, title, raw_text, translated_text, raw_chapter_id, source_url, updated_at'
-      )
-      .order('number', { ascending: true })
-      .range(from, from + pageSize - 1);
-
-    if (chErr) break;
-    const batch = (chData || []) as ChapterRow[];
-    allChapterRows.push(...batch);
-    if (batch.length < pageSize) break;
-    from += pageSize;
-  }
 
   const mediaByOwnerNovel = new Map<string, NovelMediaItem[]>();
-  const { data: mediaData, error: mediaErr } = await supabase
-    .from('novel_media')
-    .select('id, novel_id, user_id, image_url, width, height, caption, is_cover, sort_order, created_at')
-    .order('sort_order', { ascending: true });
-
   if (!mediaErr && Array.isArray(mediaData)) {
     for (const m of mediaData as NovelMediaRow[]) {
       const key = `${m.user_id}::${m.novel_id}`;
@@ -342,6 +338,87 @@ export async function fetchPublishedPublicNovels(): Promise<Novel[]> {
         createdAt: Number(m.created_at) || Date.now(),
       });
       mediaByOwnerNovel.set(key, list);
+    }
+  }
+
+  // Emit header-only novels right away so UI renders all novel cards before heavy chapters download
+  const mapNovelRows = (rows: NovelRow[], chapterMap?: Map<string, Chapter[]>): Novel[] =>
+    rows.map((n) => {
+      const updatedAt = Number(n.updated_at) || Date.now();
+      const ownerMedia = mediaByOwnerNovel.get(`${n.user_id}::${n.id}`);
+      const chapters = chapterMap
+        ? (chapterMap.get(`${n.user_id}::${n.id}`) || []).sort((a, b) => a.number - b.number)
+        : [];
+      return {
+        id: n.id,
+        title: n.title,
+        chineseTitle: n.chinese_title || '',
+        author: n.author || '',
+        realmTag: n.realm_tag || 'Tiên Hiệp',
+        synopsis: n.synopsis || '',
+        ...(n.cover_image ? { coverImage: n.cover_image } : {}),
+        ...(typeof n.cover_width === 'number' ? { coverWidth: n.cover_width } : {}),
+        ...(typeof n.cover_height === 'number' ? { coverHeight: n.cover_height } : {}),
+        ...(ownerMedia && ownerMedia.length > 0 ? { media: ownerMedia } : {}),
+        ...(n.novel_slug ? { novelSlug: n.novel_slug } : {}),
+        ...(n.source_url ? { sourceUrl: n.source_url } : {}),
+        isPublished: n.is_published ?? true,
+        chapters,
+        updatedAt,
+        syncStatus: 'synced' as const,
+        lastSyncedAt: updatedAt,
+      };
+    });
+
+  options?.onHeadersReady?.(mapNovelRows(novelRows));
+
+  // Fetch chapters filtered to published novels, using parallel page waves instead of sequential loop
+  const publishedIds = Array.from(new Set(novelRows.map((n) => n.id)));
+  const pageSize = 1000;
+  const allChapterRows: ChapterRow[] = [];
+
+  const firstRes = await supabase
+    .from('chapters')
+    .select(
+      'id, novel_id, user_id, number, title, raw_text, translated_text, raw_chapter_id, source_url, updated_at',
+      { count: 'exact' }
+    )
+    .in('novel_id', publishedIds)
+    .order('number', { ascending: true })
+    .range(0, pageSize - 1);
+
+  if (!firstRes.error && Array.isArray(firstRes.data)) {
+    allChapterRows.push(...(firstRes.data as ChapterRow[]));
+    const totalCount = typeof firstRes.count === 'number' ? firstRes.count : firstRes.data.length;
+
+    if (firstRes.data.length === pageSize && totalCount > pageSize) {
+      const remainingStarts: number[] = [];
+      for (let offset = pageSize; offset < totalCount; offset += pageSize) {
+        remainingStarts.push(offset);
+      }
+
+      // Download remaining pages in parallel waves of 3
+      const waveSize = 3;
+      for (let i = 0; i < remainingStarts.length; i += waveSize) {
+        const wave = remainingStarts.slice(i, i + waveSize);
+        const waveResults = await Promise.all(
+          wave.map((start) =>
+            supabase!
+              .from('chapters')
+              .select(
+                'id, novel_id, user_id, number, title, raw_text, translated_text, raw_chapter_id, source_url, updated_at'
+              )
+              .in('novel_id', publishedIds)
+              .order('number', { ascending: true })
+              .range(start, start + pageSize - 1)
+          )
+        );
+        for (const r of waveResults) {
+          if (!r.error && Array.isArray(r.data)) {
+            allChapterRows.push(...(r.data as ChapterRow[]));
+          }
+        }
+      }
     }
   }
 
@@ -362,31 +439,7 @@ export async function fetchPublishedPublicNovels(): Promise<Novel[]> {
     chaptersByOwnerNovel.set(key, list);
   }
 
-  return novelRows.map((n) => {
-    const updatedAt = Number(n.updated_at) || Date.now();
-    const ownerMedia = mediaByOwnerNovel.get(`${n.user_id}::${n.id}`);
-    return {
-      id: n.id,
-      title: n.title,
-      chineseTitle: n.chinese_title || '',
-      author: n.author || '',
-      realmTag: n.realm_tag || 'Tiên Hiệp',
-      synopsis: n.synopsis || '',
-      ...(n.cover_image ? { coverImage: n.cover_image } : {}),
-      ...(typeof n.cover_width === 'number' ? { coverWidth: n.cover_width } : {}),
-      ...(typeof n.cover_height === 'number' ? { coverHeight: n.cover_height } : {}),
-      ...(ownerMedia && ownerMedia.length > 0 ? { media: ownerMedia } : {}),
-      ...(n.novel_slug ? { novelSlug: n.novel_slug } : {}),
-      ...(n.source_url ? { sourceUrl: n.source_url } : {}),
-      isPublished: n.is_published ?? true,
-      chapters: (chaptersByOwnerNovel.get(`${n.user_id}::${n.id}`) || []).sort(
-        (a, b) => a.number - b.number
-      ),
-      updatedAt,
-      syncStatus: 'synced',
-      lastSyncedAt: updatedAt,
-    };
-  });
+  return mapNovelRows(novelRows, chaptersByOwnerNovel);
 }
 
 export async function fetchCloudWorkspace(userId: string): Promise<CloudWorkspaceSnapshot> {

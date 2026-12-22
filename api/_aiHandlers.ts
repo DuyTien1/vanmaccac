@@ -454,9 +454,10 @@ async function buildOrderedXingchiKeys(
 
   if (!skipDbVault) {
     const dbKeys = await loadVaultExecutionKeys('xingchi');
+    const dbEntries: ExecutionCandidateKey[] = [];
     dbKeys.forEach((item, idx) => {
-      if (!ordered.some((k) => k.key === item.key)) {
-        ordered.push({
+      if (!dbEntries.some((k) => k.key === item.key)) {
+        dbEntries.push({
           keyId: item.id,
           key: item.key,
           vaultIndex: idx,
@@ -464,6 +465,13 @@ async function buildOrderedXingchiKeys(
         });
       }
     });
+    if (dbEntries.length > 1) {
+      const rawStart = Number(startIndex) || 0;
+      const safeDbStart = ((Math.floor(rawStart) % dbEntries.length) + dbEntries.length) % dbEntries.length;
+      ordered.push(...dbEntries.slice(safeDbStart), ...dbEntries.slice(0, safeDbStart));
+    } else {
+      ordered.push(...dbEntries);
+    }
   }
 
   const legacyKeys: ExecutionCandidateKey[] = [];
@@ -576,9 +584,10 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
 
     const orderedKeys: ExecutionCandidateKey[] = [];
 
+    const dbEntries: ExecutionCandidateKey[] = [];
     dbKeys.forEach((item, idx) => {
-      if (!orderedKeys.some((k) => k.key === item.key)) {
-        orderedKeys.push({
+      if (!dbEntries.some((k) => k.key === item.key)) {
+        dbEntries.push({
           keyId: item.id,
           key: item.key,
           vaultIndex: idx,
@@ -586,6 +595,13 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
         });
       }
     });
+    if (dbEntries.length > 1) {
+      const rawStart = Number(startIndex) || 0;
+      const safeDbStart = ((Math.floor(rawStart) % dbEntries.length) + dbEntries.length) % dbEntries.length;
+      orderedKeys.push(...dbEntries.slice(safeDbStart), ...dbEntries.slice(0, safeDbStart));
+    } else {
+      orderedKeys.push(...dbEntries);
+    }
 
     const legacyKeys: ExecutionCandidateKey[] = [];
     if (Array.isArray(apiKeys)) {
@@ -1185,6 +1201,232 @@ export async function handleXingchiModelsRequest(req: ApiRequestLike, res: ApiRe
   } catch (err) {
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Lỗi kết nối danh mục model XingchiAPI.',
+    });
+  }
+}
+
+const DEFAULT_INDEX_TRANSLATE_BASE_URL = 'https://index-translate.bilibili.com/v1';
+const DEFAULT_INDEX_TRANSLATE_MODEL = 'Index-Translate-35B-A3B';
+
+function normalizeIndexTranslateChatUrl(rawBaseUrl: string): string {
+  const parsed = validateExternalHttpsUrl(rawBaseUrl.trim() || DEFAULT_INDEX_TRANSLATE_BASE_URL);
+  let cleanPath = parsed.pathname.replace(/\/+$/, '');
+  if (!cleanPath.endsWith('/chat/completions')) {
+    if (!cleanPath || cleanPath === '/') {
+      cleanPath = '/v1/chat/completions';
+    } else if (cleanPath.endsWith('/v1')) {
+      cleanPath = `${cleanPath}/chat/completions`;
+    } else {
+      cleanPath = `${cleanPath}/chat/completions`;
+    }
+  }
+  return `${parsed.origin}${cleanPath}`;
+}
+
+export async function handleIndexTranslateRequest(
+  req: ApiRequestLike,
+  res: ApiResponseLike
+): Promise<void> {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Method Not Allowed' });
+    return;
+  }
+
+  if (!requireAdminAuth(req, res)) {
+    return;
+  }
+
+  try {
+    const body = parseJsonBody<{
+      prompt?: string;
+      systemInstruction?: string;
+      baseUrl?: string;
+      model?: string;
+      apiKey?: string;
+      temperature?: number;
+    }>(req);
+
+    const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+    const systemInstruction =
+      typeof body.systemInstruction === 'string' ? body.systemInstruction.trim() : '';
+    const model =
+      typeof body.model === 'string' && body.model.trim()
+        ? body.model.trim().slice(0, 120)
+        : DEFAULT_INDEX_TRANSLATE_MODEL;
+    const rawBaseUrl =
+      typeof body.baseUrl === 'string' && body.baseUrl.trim()
+        ? body.baseUrl.trim()
+        : DEFAULT_INDEX_TRANSLATE_BASE_URL;
+    const rawApiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+    const rawTemp = Number(body.temperature);
+    const temperature = Number.isFinite(rawTemp)
+      ? Math.min(1.2, Math.max(0, rawTemp))
+      : 0.25;
+
+    if (!prompt.trim()) {
+      res.status(400).json({ error: 'Thiếu nội dung prompt gửi tới Index-Translate.' });
+      return;
+    }
+
+    let endpointUrl: string;
+    try {
+      endpointUrl = normalizeIndexTranslateChatUrl(rawBaseUrl);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Base URL Index-Translate không hợp lệ.',
+      });
+      return;
+    }
+
+    const messages: Array<{ role: 'system' | 'user'; content: string }> = [];
+    if (systemInstruction) {
+      messages.push({ role: 'system', content: systemInstruction });
+    }
+    messages.push({ role: 'user', content: prompt });
+
+    const payload = JSON.stringify({
+      model,
+      messages,
+      temperature,
+      stream: false,
+    });
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      // Required by Bilibili Index-Translate WAF on the public preview endpoint
+      'User-Agent': 'Index-Translate-Client/1.0',
+    };
+    if (rawApiKey) {
+      headers['Authorization'] = `Bearer ${rawApiKey}`;
+    } else if (endpointUrl.includes('index-translate.bilibili.com')) {
+      headers['Authorization'] = 'Bearer not-needed';
+    }
+
+    const deadline = Date.now() + 48000;
+    const maxAttempts = 2;
+    let lastStatus = 502;
+    let lastErrorText = 'Index-Translate không phản hồi.';
+    const startedAt = Date.now();
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs < 4000) {
+        lastStatus = 504;
+        lastErrorText = `Hết ngân sách thời gian request khi gọi Index-Translate (${model}).`;
+        break;
+      }
+
+      const timeoutMs = Math.min(34000, Math.max(6000, remainingMs - 1500));
+      try {
+        const upstream = await xingchiHttpRequest(endpointUrl, {
+          method: 'POST',
+          headers,
+          body: payload,
+          timeoutMs,
+        });
+
+        const rawText = upstream.text || '';
+        const isTransient =
+          upstream.status === 429 ||
+          upstream.status === 502 ||
+          upstream.status === 503 ||
+          upstream.status === 504;
+
+        if (!upstream.ok) {
+          let errMsg = '';
+          try {
+            const parsedErr = JSON.parse(rawText) as {
+              error?: { message?: string } | string;
+              message?: string;
+            };
+            if (typeof parsedErr.error === 'string') {
+              errMsg = parsedErr.error;
+            } else if (parsedErr.error && typeof parsedErr.error.message === 'string') {
+              errMsg = parsedErr.error.message;
+            } else if (typeof parsedErr.message === 'string') {
+              errMsg = parsedErr.message;
+            }
+          } catch {
+            errMsg = '';
+          }
+
+          lastStatus = upstream.status;
+          lastErrorText = sanitizeErrorDetail(
+            errMsg || rawText.slice(0, 260) || `Index-Translate lỗi HTTP ${upstream.status}`
+          );
+
+          if (isTransient && attempt < maxAttempts && deadline - Date.now() > 8000) {
+            await new Promise((resolve) => setTimeout(resolve, 900));
+            continue;
+          }
+          break;
+        }
+
+        let text = '';
+        if (rawText.trim().startsWith('data:')) {
+          const sse = extractSseText(rawText);
+          if (sse.error) {
+            lastStatus = 502;
+            lastErrorText = sanitizeErrorDetail(sse.error);
+            break;
+          }
+          text = sse.text;
+        } else {
+          try {
+            const data = JSON.parse(rawText) as Record<string, unknown>;
+            text = extractResponsesText(data);
+          } catch {
+            lastStatus = 502;
+            lastErrorText = sanitizeErrorDetail(
+              `Index-Translate trả về dữ liệu không phải JSON hợp lệ: ${rawText.slice(0, 180)}`
+            );
+            break;
+          }
+        }
+
+        if (!text.trim()) {
+          lastStatus = 502;
+          lastErrorText = 'Index-Translate trả về nội dung rỗng.';
+          break;
+        }
+
+        res.status(200).json({
+          text,
+          provider: 'index_translate',
+          model,
+          latencyMs: Date.now() - startedAt,
+        });
+        return;
+      } catch (err) {
+        lastStatus = 504;
+        lastErrorText = sanitizeErrorDetail(
+          err instanceof Error ? err.message : 'Lỗi kết nối tới Index-Translate.'
+        );
+        if (attempt < maxAttempts && deadline - Date.now() > 8000) {
+          await new Promise((resolve) => setTimeout(resolve, 700));
+          continue;
+        }
+        break;
+      }
+    }
+
+    const codeLabel =
+      lastStatus === 429
+        ? 'QUOTA_EXHAUSTED'
+        : lastStatus === 504
+        ? 'TIMEOUT'
+        : lastStatus === 401 || lastStatus === 403
+        ? 'AUTH_ERROR'
+        : 'UPSTREAM_ERROR';
+
+    res.status(lastStatus).json({
+      error: `[INDEX_TRANSLATE · ${codeLabel} · HTTP ${lastStatus}] ${lastErrorText}`,
+      errorCode: codeLabel,
+      latencyMs: Date.now() - startedAt,
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Lỗi nội bộ khi gọi Index-Translate.',
     });
   }
 }
