@@ -32,6 +32,7 @@ interface NovelSyncBody {
     | 'upsert_chapters'
     | 'upload_image'
     | 'sync_workspace_meta'
+    | 'update_novel_meta'
     | 'delete_novel'
     | 'delete_chapter'
     | 'sync_glossary'
@@ -2072,8 +2073,48 @@ export async function handleNovelSyncRequest(
     }
 
     // ------------------------------------------------------------------
-    // 7. AUTO-SYNC MUTATIONS (delete_novel, delete_chapter, sync_glossary, delete_glossary)
+    // 7. AUTO-SYNC MUTATIONS (update_novel_meta, delete_novel, delete_chapter, sync_glossary, delete_glossary)
     // ------------------------------------------------------------------
+    if (action === 'update_novel_meta') {
+      const novelId = body.novelId?.trim() || body.novel?.id?.trim();
+      const nextTitle = typeof body.novel?.title === 'string' ? body.novel.title.trim() : '';
+      const nextChineseTitle =
+        typeof body.novel?.chineseTitle === 'string' ? body.novel.chineseTitle.trim() : undefined;
+      if (!novelId || !nextTitle) {
+        res.status(400).json({ error: 'Thiếu novelId hoặc title mới.' });
+        return;
+      }
+      const now = Date.now();
+      if (pgPool) {
+        if (nextChineseTitle !== undefined) {
+          await pgPool.query(
+            `update public.novels set title = $1, chinese_title = $2, updated_at = $3 where id = $4`,
+            [nextTitle, nextChineseTitle, now, novelId]
+          );
+        } else {
+          await pgPool.query(
+            `update public.novels set title = $1, updated_at = $2 where id = $3`,
+            [nextTitle, now, novelId]
+          );
+        }
+      } else if (adminClient) {
+        const patch: { title: string; chinese_title?: string; updated_at: number } = {
+          title: nextTitle,
+          updated_at: now,
+        };
+        if (nextChineseTitle !== undefined) {
+          patch.chinese_title = nextChineseTitle;
+        }
+        const { error } = await adminClient.from('novels').update(patch).eq('id', novelId);
+        if (error) {
+          res.status(500).json({ error: `Lỗi cập nhật tên truyện: ${error.message}` });
+          return;
+        }
+      }
+      res.status(200).json({ updated: true, title: nextTitle });
+      return;
+    }
+
     if (action === 'delete_novel') {
       const novelId = body.novelId?.trim();
       if (!novelId) {

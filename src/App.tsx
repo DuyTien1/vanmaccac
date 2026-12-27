@@ -55,6 +55,7 @@ import {
   mergeReadingProgressMaps,
   syncChapterDeltasToCloud,
   syncGlossaryEntriesUnified,
+  updateNovelTitleUnified,
   upsertReadingProgressToCloud,
 } from './services/supabaseSync';
 import {
@@ -1387,10 +1388,13 @@ export default function App() {
     novelId: string,
     chapterId: string,
     target: 'translated' | 'raw',
-    newText: string
+    newText: string,
+    nextTitle?: string
   ) => {
     if (!isAdmin) return;
     const now = Date.now();
+    const cleanNextTitle =
+      typeof nextTitle === 'string' && nextTitle.trim() ? nextTitle.trim() : undefined;
     const sourceNovel = novelsRef.current.find((n) => n.id === novelId);
     const sourceChapter = sourceNovel?.chapters.find((c) => c.id === chapterId);
 
@@ -1403,9 +1407,10 @@ export default function App() {
           syncStatus: n.syncStatus === 'local_only' ? 'local_only' : 'dirty',
           chapters: n.chapters.map((c) => {
             if (c.id !== chapterId) return c;
+            const titlePatch = cleanNextTitle ? { title: cleanNextTitle } : {};
             return target === 'translated'
-              ? { ...c, translatedText: newText, updatedAt: now }
-              : { ...c, rawText: newText, updatedAt: now };
+              ? { ...c, ...titlePatch, translatedText: newText, updatedAt: now }
+              : { ...c, ...titlePatch, rawText: newText, updatedAt: now };
           }),
         };
         return nextNovel;
@@ -1424,7 +1429,7 @@ export default function App() {
         novelSlug: sourceNovel.novelSlug,
         chapterId: sourceChapter.id,
         number: sourceChapter.number,
-        title: sourceChapter.title,
+        title: cleanNextTitle || sourceChapter.title,
         field: target,
         text: newText,
         rawChapterId: sourceChapter.rawChapterId,
@@ -1439,6 +1444,43 @@ export default function App() {
       pendingOutboxMapRef.current.set(outboxKey, { timerId, payload });
     }
   };
+
+  const handleUpdateNovelTitle = useCallback(
+    (novelId: string, nextTitle: string, preservedChineseTitle?: string) => {
+      if (!isAdmin) return;
+      const cleanTitle = nextTitle.trim();
+      if (!novelId || !cleanTitle) return;
+      const now = Date.now();
+      const sourceNovel = novelsRef.current.find((n) => n.id === novelId);
+      const nextChinese =
+        typeof preservedChineseTitle === 'string' && preservedChineseTitle.trim()
+          ? preservedChineseTitle.trim()
+          : sourceNovel?.chineseTitle;
+
+      setNovels((prev) =>
+        prev.map((n) => {
+          if (n.id !== novelId) return n;
+          return {
+            ...n,
+            title: cleanTitle,
+            ...(nextChinese !== undefined ? { chineseTitle: nextChinese } : {}),
+            updatedAt: now,
+            syncStatus: n.syncStatus === 'local_only' ? 'local_only' : 'dirty',
+          };
+        })
+      );
+
+      if (isSupabaseConfigured && sourceNovel?.syncStatus !== 'local_only') {
+        void updateNovelTitleUnified(
+          supabaseUser?.id,
+          novelId,
+          cleanTitle,
+          nextChinese
+        ).catch(() => {});
+      }
+    },
+    [isAdmin, supabaseUser?.id]
+  );
 
   const handleBatchUpdateChapters = useCallback(
     (novelId: string, target: 'translated' | 'raw', updates: Record<string, string>) => {
@@ -1520,7 +1562,9 @@ export default function App() {
           const deltaItems = updatedNovelSnapshot.chapters
             .filter((c) => {
               const prev = prevById.get(c.id);
-              return prev ? c.translatedText !== prev.translatedText : c.translatedText.trim().length > 0;
+              return prev
+                ? c.translatedText !== prev.translatedText || c.title !== prev.title
+                : c.translatedText.trim().length > 0;
             })
             .map((c) => ({
               novelId: target.id,
@@ -2793,9 +2837,10 @@ export default function App() {
             isDark={isDark}
             onToggleDark={() => setIsDark((d) => !d)}
             onSelectChapter={(nId, cId) => handleSelectChapter(nId, cId)}
-            onUpdateChapterTranslation={(nId, cId, text) =>
-              handleUpdateChapterText(nId, cId, 'translated', text)
+            onUpdateChapterTranslation={(nId, cId, text, nextTitle) =>
+              handleUpdateChapterText(nId, cId, 'translated', text, nextTitle)
             }
+            onUpdateNovelTitle={handleUpdateNovelTitle}
             onBatchUpdateChapters={handleBatchUpdateChapters}
             onOpenAuditor={() => navigateToView('auditor')}
             onExportNovel={(nId, cId) => {
@@ -2824,9 +2869,10 @@ export default function App() {
               aiConfig={aiConfig}
               glossary={glossary}
               onChangeAIConfig={setAiConfig}
-              onUpdateChapterTranslation={(nId, cId, text) =>
-                handleUpdateChapterText(nId, cId, 'translated', text)
+              onUpdateChapterTranslation={(nId, cId, text, nextTitle) =>
+                handleUpdateChapterText(nId, cId, 'translated', text, nextTitle)
               }
+              onUpdateNovelTitle={handleUpdateNovelTitle}
               onAppendBulkChapters={handleAppendBulkChapters}
               onOpenChapter={(nId, cId, target) => handleSelectChapter(nId, cId, target)}
               onOpenGlossary={() => navigateToView('glossary')}

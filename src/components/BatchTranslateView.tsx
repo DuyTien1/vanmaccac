@@ -39,7 +39,9 @@ import type {
   TranslationStyle,
 } from '../types/xianxia';
 import {
+  buildChapterTitleTranslationPrompt,
   buildContextualParagraphRepairPrompt,
+  buildNovelTitleTranslationPrompt,
   buildRawTermExtractionPrompt,
   buildStoryBibleUpdatePrompt,
   buildXianxiaTranslationPrompt,
@@ -53,6 +55,14 @@ import {
   splitRawIntoChunks,
   TRANSLATION_STYLE_META,
 } from '../services/aiClient';
+import {
+  extractTranslatedChapterTitle,
+  hasCjkChars,
+  hasNonVietnameseChapterTitle,
+  needsNovelTitleTranslation,
+  normalizeTranslatedChapterTitle,
+  normalizeTranslatedNovelTitle,
+} from '../utils/titleTranslator';
 import {
   countQuickHanziOccurrences,
   hasAnyHanziChar,
@@ -91,7 +101,13 @@ interface BatchTranslateViewProps {
   aiConfig: AIConfig;
   glossary: GlossaryEntry[];
   onChangeAIConfig: (updater: (prev: AIConfig) => AIConfig) => void;
-  onUpdateChapterTranslation: (novelId: string, chapterId: string, translatedText: string) => void;
+  onUpdateChapterTranslation: (
+    novelId: string,
+    chapterId: string,
+    translatedText: string,
+    nextTitle?: string
+  ) => void;
+  onUpdateNovelTitle?: (novelId: string, nextTitle: string, preservedChineseTitle?: string) => void;
   onAppendBulkChapters: (
     novelId: string,
     chapters: Array<{ number: number; title: string; rawText: string }>
@@ -149,6 +165,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
   glossary,
   onChangeAIConfig,
   onUpdateChapterTranslation,
+  onUpdateNovelTitle,
   onAppendBulkChapters,
   onOpenChapter,
   onOpenGlossary,
@@ -1146,6 +1163,11 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
     const latestTranslatedMap = new Map<string, string>(
       novel.chapters.map((c) => [c.id, c.translatedText])
     );
+    const latestTitleMap = new Map<string, string>(
+      novel.chapters.map((c) => [c.id, c.title])
+    );
+    let workingNovelTitle = novel.title;
+    let workingNovelChineseTitle = novel.chineseTitle;
     let pendingFlushCount = 0;
     let syncInFlight = false;
     let bibleWavesUpdated = 0;
@@ -1229,10 +1251,18 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
       syncInFlight = true;
       const snapshot: Novel = {
         ...novel,
+        title: workingNovelTitle,
+        chineseTitle: workingNovelChineseTitle,
         updatedAt: Date.now(),
         chapters: novel.chapters.map((c) => {
           const nextText = latestTranslatedMap.get(c.id);
-          return nextText !== undefined ? { ...c, translatedText: nextText } : c;
+          const nextTitle = latestTitleMap.get(c.id);
+          if (nextText === undefined && nextTitle === undefined) return c;
+          return {
+            ...c,
+            ...(nextText !== undefined ? { translatedText: nextText } : {}),
+            ...(nextTitle !== undefined ? { title: nextTitle } : {}),
+          };
         }),
       };
       setAutoSyncBanner({
@@ -1282,6 +1312,40 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
       bibleWavesUpdated: 0,
       steps: initialSteps,
     });
+
+    // Phase 0: Auto-translate novel title if still Chinese / Pinyin from raw warehouse
+    if (needsNovelTitleTranslation(novel) && !cancelRef.current) {
+      try {
+        const sourceZh = hasCjkChars(novel.chineseTitle) ? novel.chineseTitle : novel.title;
+        const ntPrompt = buildNovelTitleTranslationPrompt({
+          chineseTitle: sourceZh,
+          currentTitle: novel.title,
+          synopsis: novel.synopsis,
+          glossary: scopedGlossary,
+        });
+        const ntRes = await runAICompletion(
+          ntPrompt.prompt,
+          ntPrompt.systemInstruction,
+          aiConfig,
+          forwardKeyAttempts,
+          useHybridNow ? { preferredSlot: geminiSlot } : undefined
+        );
+        const cleanedNovelTitle = normalizeTranslatedNovelTitle(ntRes.text);
+        if (cleanedNovelTitle && !hasCjkChars(cleanedNovelTitle)) {
+          const preservedZh = hasCjkChars(novel.chineseTitle)
+            ? novel.chineseTitle
+            : hasCjkChars(novel.title)
+            ? novel.title
+            : novel.chineseTitle;
+          workingNovelTitle = cleanedNovelTitle;
+          workingNovelChineseTitle = preservedZh;
+          onUpdateNovelTitle?.(novel.id, cleanedNovelTitle, preservedZh);
+          setNotice(`Đã dịch tên truyện: "${novel.title}" → "${cleanedNovelTitle}"`);
+        }
+      } catch {
+        // Non-fatal: continue translating chapters even if novel title call fails
+      }
+    }
 
     // Phase 1: Batch Glossary Pre-scan (locks terminology before parallel workers fan out)
     let batchGlossary: GlossaryEntry[] = scopedGlossary;
@@ -1475,20 +1539,29 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
     };
 
     // Decoupled background leftover-Hanzi repair queue
-    type RepairTask = { ch: Chapter; text: string; startedAt: number };
+    type RepairTask = { ch: Chapter; text: string; startedAt: number; translatedTitle?: string };
     const repairQueue: RepairTask[] = [];
     let allTranslationWorkersDone = false;
 
-    const finalizeChapterResult = (ch: Chapter, finalText: string, chStartedAt: number) => {
+    const finalizeChapterResult = (
+      ch: Chapter,
+      finalText: string,
+      chStartedAt: number,
+      translatedTitle?: string
+    ) => {
+      const effectiveTitle = translatedTitle || ch.title;
       const finalLeftover = scanLeftoverHanzi(finalText, false).stats.hanziOccurrences;
-      onUpdateChapterTranslation(novel.id, ch.id, finalText);
+      onUpdateChapterTranslation(novel.id, ch.id, finalText, translatedTitle);
       latestTranslatedMap.set(ch.id, finalText);
+      if (translatedTitle) {
+        latestTitleMap.set(ch.id, translatedTitle);
+      }
       pendingFlushCount++;
       flushAutoSync(false);
 
       setLastPreview({
         chapterId: ch.id,
-        title: ch.title,
+        title: effectiveTitle,
         rawText: ch.rawText,
         translatedText: finalText,
         leftoverCount: finalLeftover,
@@ -1499,7 +1572,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
       if (!cpCompleted.includes(ch.id)) cpCompleted.push(ch.id);
       saveCheckpoint({
         novelId: novel.id,
-        novelTitle: novel.title,
+        novelTitle: workingNovelTitle,
         pendingChapterIds: cpPending,
         completedChapterIds: cpCompleted,
         failedChapterIds: cpFailed,
@@ -1516,13 +1589,15 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
               done: successCount,
               repairPending: repairPendingCount,
               steps: prev.steps.map((s) =>
-                s.id === ch.id ? { ...s, status: 'done', durationMs: chDuration } : s
+                s.id === ch.id
+                  ? { ...s, title: effectiveTitle, status: 'done', durationMs: chDuration }
+                  : s
               ),
             }
           : prev
       );
 
-      waveBibleExcerpts.push({ title: ch.title, text: finalText });
+      waveBibleExcerpts.push({ title: effectiveTitle, text: finalText });
       triggerWaveStoryBible(false);
     };
 
@@ -1551,10 +1626,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
             preferredSlot: useHybridNow ? geminiSlot : undefined,
             startIndexOffset: repairWorkerId,
           });
-          finalizeChapterResult(task.ch, repaired, task.startedAt);
+          finalizeChapterResult(task.ch, repaired, task.startedAt, task.translatedTitle);
         } catch {
           // Keep draft translation if background repair encounters an error
-          finalizeChapterResult(task.ch, task.text, task.startedAt);
+          finalizeChapterResult(task.ch, task.text, task.startedAt, task.translatedTitle);
         } finally {
           repairPendingCount = Math.max(0, repairPendingCount - 1);
           activeWorkersMap.delete(workerKey);
@@ -1697,6 +1772,8 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
             (remainingItems <= 0 || targetWorkerCount === 1);
 
           const translatedParts = new Array<string>(chunks.length).fill('');
+          const shouldTranslateChapterTitle = hasNonVietnameseChapterTitle(ch.title);
+          let translatedChapterTitle: string | undefined;
 
           if (allowParallelChunks) {
             let chunkCursor = 0;
@@ -1726,6 +1803,8 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     pacingMode: currentProfile.pacingMode,
                     previousContext: useContinuity ? chunkContext : undefined,
                     chapterTitle: cIdx === 0 ? ch.title : undefined,
+                    chapterNumber: cIdx === 0 ? ch.number : undefined,
+                    translateChapterTitle: cIdx === 0 && shouldTranslateChapterTitle,
                     referenceNovelTitle: activeRefSample?.novelTitle,
                     referenceTranslatedSample: activeRefSample?.translatedSample,
                     referenceRawSample: activeRefSample?.rawSample,
@@ -1742,7 +1821,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     activeWorkersMap.set(workerId, {
                       workerId,
                       chapterId: ch.id,
-                      chapterTitle: ch.title,
+                      chapterTitle: translatedChapterTitle || ch.title,
                       providerLabel: workerProviderLabel,
                       chunk: doneChunks + 1,
                       totalChunks: chunks.length,
@@ -1759,6 +1838,13 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   calls: prev.calls + 1,
                 }));
                 let output = res.text.trim();
+                if (cIdx === 0 && shouldTranslateChapterTitle) {
+                  const extracted = extractTranslatedChapterTitle(output, ch.number);
+                  output = extracted.body;
+                  if (extracted.title) {
+                    translatedChapterTitle = extracted.title;
+                  }
+                }
                 if (autoPostClean) {
                   output = normalizeCjkPunctuation(stripParentheticalHanziNotes(output));
                 }
@@ -1829,6 +1915,8 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   pacingMode: currentProfile.pacingMode,
                   previousContext: useContinuity ? localTail : undefined,
                   chapterTitle: partIdx === 0 ? ch.title : undefined,
+                  chapterNumber: partIdx === 0 ? ch.number : undefined,
+                  translateChapterTitle: partIdx === 0 && shouldTranslateChapterTitle,
                   referenceNovelTitle: activeRefSample?.novelTitle,
                   referenceTranslatedSample: activeRefSample?.translatedSample,
                   referenceRawSample: activeRefSample?.rawSample,
@@ -1846,7 +1934,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   activeWorkersMap.set(workerId, {
                     workerId,
                     chapterId: ch.id,
-                    chapterTitle: ch.title,
+                    chapterTitle: translatedChapterTitle || ch.title,
                     providerLabel: workerProviderLabel,
                     chunk: partIdx + 1,
                     totalChunks: chunks.length,
@@ -1863,6 +1951,13 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                 calls: prev.calls + 1,
               }));
               let output = res.text.trim();
+              if (partIdx === 0 && shouldTranslateChapterTitle) {
+                const extracted = extractTranslatedChapterTitle(output, ch.number);
+                output = extracted.body;
+                if (extracted.title) {
+                  translatedChapterTitle = extracted.title;
+                }
+              }
               const usedLabel = `${res.provider.toUpperCase()} (${res.model}${
                 res.usedFallback ? ' · dự phòng' : ''
               })`;
@@ -1895,6 +1990,28 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
             break;
           }
 
+          if (shouldTranslateChapterTitle && !translatedChapterTitle && !cancelRef.current) {
+            try {
+              const ctPrompt = buildChapterTitleTranslationPrompt({
+                chapterNumber: ch.number,
+                rawTitle: ch.title,
+                glossary: batchGlossary,
+              });
+              const ctRes = await callWithRetry(ctPrompt.prompt, ctPrompt.systemInstruction, {
+                preferredSlot: workerSlot,
+                startIndexOffset: workerId - 1,
+              });
+              if (ctRes?.text) {
+                const fallbackTitle = normalizeTranslatedChapterTitle(ctRes.text, ch.number);
+                if (fallbackTitle && !hasCjkChars(fallbackTitle)) {
+                  translatedChapterTitle = fallbackTitle;
+                }
+              }
+            } catch {
+              // Non-fatal fallback
+            }
+          }
+
           let fullTranslated = translatedParts.filter(Boolean).join('\n\n');
           const initialLeftover = currentProfile.autoRepairLeftover
             ? scanLeftoverHanzi(fullTranslated, false).stats.hanziOccurrences
@@ -1903,17 +2020,31 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
           if (currentProfile.autoRepairLeftover && initialLeftover > 0) {
             if (useAsyncRepair) {
               // Save draft immediately and hand leftover repair to background queue so worker grabs next chapter!
-              onUpdateChapterTranslation(novel.id, ch.id, fullTranslated);
+              onUpdateChapterTranslation(novel.id, ch.id, fullTranslated, translatedChapterTitle);
               latestTranslatedMap.set(ch.id, fullTranslated);
+              if (translatedChapterTitle) {
+                latestTitleMap.set(ch.id, translatedChapterTitle);
+              }
               repairPendingCount++;
-              repairQueue.push({ ch, text: fullTranslated, startedAt: chStartedAt });
+              repairQueue.push({
+                ch,
+                text: fullTranslated,
+                startedAt: chStartedAt,
+                translatedTitle: translatedChapterTitle,
+              });
               setBatchProgress((prev) =>
                 prev
                   ? {
                       ...prev,
                       repairPending: repairPendingCount,
                       steps: prev.steps.map((s) =>
-                        s.id === ch.id ? { ...s, status: 'cleaning' } : s
+                        s.id === ch.id
+                          ? {
+                              ...s,
+                              title: translatedChapterTitle || s.title,
+                              status: 'cleaning',
+                            }
+                          : s
                       ),
                     }
                   : prev
@@ -1923,7 +2054,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
             activeWorkersMap.set(workerId, {
               workerId,
               chapterId: ch.id,
-              chapterTitle: ch.title,
+              chapterTitle: translatedChapterTitle || ch.title,
               providerLabel: useHybridNow ? 'GEMINI (Vá Hán)' : workerProviderLabel,
               chunk: chunks.length,
               totalChunks: chunks.length,
@@ -1940,7 +2071,13 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                       (a, b) => a.workerId - b.workerId
                     ),
                     steps: prev.steps.map((s) =>
-                      s.id === ch.id ? { ...s, status: 'cleaning' } : s
+                      s.id === ch.id
+                        ? {
+                            ...s,
+                            title: translatedChapterTitle || s.title,
+                            status: 'cleaning',
+                          }
+                        : s
                     ),
                   }
                 : prev
@@ -1952,7 +2089,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
             });
           }
 
-          finalizeChapterResult(ch, fullTranslated, chStartedAt);
+          finalizeChapterResult(ch, fullTranslated, chStartedAt, translatedChapterTitle);
 
           if (
             nextCursor < queue.length &&
@@ -2105,17 +2242,25 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
           : `Hoàn tất dịch hàng loạt ${successCount}/${queue.length} chương.`;
       setNotice(summaryMsg);
       if (successCount > 0 || failedCount > 0) {
-        triggerBatchDoneAlert(`Vân Mặc Các — ${novel.title}`, summaryMsg);
+        triggerBatchDoneAlert(`Vân Mặc Các — ${workingNovelTitle}`, summaryMsg);
       }
 
       if (successCount > 0 && autoSyncAfterBatch && onAutoSyncNovel) {
         pendingFlushCount = 0;
         const snapshot: Novel = {
           ...novel,
+          title: workingNovelTitle,
+          chineseTitle: workingNovelChineseTitle,
           updatedAt: Date.now(),
           chapters: novel.chapters.map((c) => {
             const nextText = latestTranslatedMap.get(c.id);
-            return nextText !== undefined ? { ...c, translatedText: nextText } : c;
+            const nextTitle = latestTitleMap.get(c.id);
+            if (nextText === undefined && nextTitle === undefined) return c;
+            return {
+              ...c,
+              ...(nextText !== undefined ? { translatedText: nextText } : {}),
+              ...(nextTitle !== undefined ? { title: nextTitle } : {}),
+            };
           }),
         };
         setAutoSyncBanner({
@@ -2142,10 +2287,18 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
     } else if (pendingFlushCount > 0 && autoSyncAfterBatch && onAutoSyncNovel) {
       const errorSnapshot: Novel = {
         ...novel,
+        title: workingNovelTitle,
+        chineseTitle: workingNovelChineseTitle,
         updatedAt: Date.now(),
         chapters: novel.chapters.map((c) => {
           const nextText = latestTranslatedMap.get(c.id);
-          return nextText !== undefined ? { ...c, translatedText: nextText } : c;
+          const nextTitle = latestTitleMap.get(c.id);
+          if (nextText === undefined && nextTitle === undefined) return c;
+          return {
+            ...c,
+            ...(nextText !== undefined ? { translatedText: nextText } : {}),
+            ...(nextTitle !== undefined ? { title: nextTitle } : {}),
+          };
         }),
       };
       void onAutoSyncNovel(novel.id, errorSnapshot).then((res) => {

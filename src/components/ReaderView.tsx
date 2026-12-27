@@ -53,14 +53,24 @@ import { classifyImageOrientation, getClampedAspectRatio } from '../utils/imageP
 import { scanLeftoverHanzi, stripParentheticalHanziNotes } from '../utils/hanziScanner';
 import { getEffectiveGlossaryForNovel } from '../utils/novelFrequency';
 import {
+  buildChapterTitleTranslationPrompt,
   buildContextualParagraphRepairPrompt,
   buildInlinePolishPrompt,
+  buildNovelTitleTranslationPrompt,
   buildXianxiaTranslationPrompt,
   type InlinePolishTone,
   type KeyAttemptLog,
   runAICompletion,
   TRANSLATION_STYLE_META,
 } from '../services/aiClient';
+import {
+  extractTranslatedChapterTitle,
+  hasCjkChars,
+  hasNonVietnameseChapterTitle,
+  needsNovelTitleTranslation,
+  normalizeTranslatedChapterTitle,
+  normalizeTranslatedNovelTitle,
+} from '../utils/titleTranslator';
 import { saveBulkEditSnapshot } from '../utils/snapshotStore';
 import {
   getNovelProfile,
@@ -99,7 +109,13 @@ interface ReaderViewProps {
   isDark: boolean;
   onToggleDark: () => void;
   onSelectChapter: (novelId: string, chapterId: string) => void;
-  onUpdateChapterTranslation: (novelId: string, chapterId: string, translatedText: string) => void;
+  onUpdateChapterTranslation: (
+    novelId: string,
+    chapterId: string,
+    translatedText: string,
+    nextTitle?: string
+  ) => void;
+  onUpdateNovelTitle?: (novelId: string, nextTitle: string, preservedChineseTitle?: string) => void;
   onBatchUpdateChapters?: (
     novelId: string,
     target: 'translated' | 'raw',
@@ -467,6 +483,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onToggleDark,
   onSelectChapter,
   onUpdateChapterTranslation,
+  onUpdateNovelTitle,
   onBatchUpdateChapters,
   onOpenAuditor,
   onExportNovel,
@@ -757,6 +774,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         oldText: string;
         newText: string;
         metaLabel: string;
+        nextTitle?: string;
       }
     | {
         kind: 'paragraph';
@@ -1717,12 +1735,53 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         style,
       };
       const refSample = resolveReferenceStyleSample(novels, currentProfile);
+      const shouldTranslateTitle = hasNonVietnameseChapterTitle(chapter.title);
+      const shouldTranslateNovelTitle =
+        Boolean(onUpdateNovelTitle) && needsNovelTitleTranslation(novel);
+
+      const novelTitleTask = shouldTranslateNovelTitle
+        ? (async () => {
+            try {
+              const sourceZh = hasCjkChars(novel.chineseTitle)
+                ? novel.chineseTitle
+                : novel.title;
+              const ntPrompt = buildNovelTitleTranslationPrompt({
+                chineseTitle: sourceZh,
+                currentTitle: novel.title,
+                synopsis: novel.synopsis,
+                glossary: scopedGlossary,
+              });
+              const ntRes = await runAICompletion(
+                ntPrompt.prompt,
+                ntPrompt.systemInstruction,
+                aiConfig,
+                onKeyAttempts
+              );
+              const cleanedNovelTitle = normalizeTranslatedNovelTitle(ntRes.text);
+              if (cleanedNovelTitle && !hasCjkChars(cleanedNovelTitle)) {
+                const preservedZh = hasCjkChars(novel.chineseTitle)
+                  ? novel.chineseTitle
+                  : hasCjkChars(novel.title)
+                  ? novel.title
+                  : novel.chineseTitle;
+                onUpdateNovelTitle?.(novel.id, cleanedNovelTitle, preservedZh);
+                return cleanedNovelTitle;
+              }
+            } catch {
+              // Non-fatal: never block chapter translation if novel title call fails
+            }
+            return null;
+          })()
+        : Promise.resolve<string | null>(null);
+
       const { systemInstruction, prompt } = buildXianxiaTranslationPrompt(
         chapter.rawText,
         scopedGlossary,
         style,
         {
           chapterTitle: chapter.title,
+          chapterNumber: chapter.number,
+          translateChapterTitle: shouldTranslateTitle,
           pronounMode: currentProfile.pronounMode,
           hanVietLevel: currentProfile.hanVietLevel,
           pacingMode: currentProfile.pacingMode,
@@ -1734,10 +1793,40 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         }
       );
       const res = await runAICompletion(prompt, systemInstruction, aiConfig, onKeyAttempts);
-      const nextText = res.text.trim();
+      let nextText = res.text.trim();
       if (!nextText) {
         throw new Error('Model AI trả về nội dung rỗng.');
       }
+      let translatedChapterTitle: string | undefined;
+      if (shouldTranslateTitle) {
+        const extracted = extractTranslatedChapterTitle(nextText, chapter.number);
+        nextText = extracted.body;
+        if (extracted.title) {
+          translatedChapterTitle = extracted.title;
+        } else {
+          try {
+            const ctPrompt = buildChapterTitleTranslationPrompt({
+              chapterNumber: chapter.number,
+              rawTitle: chapter.title,
+              glossary: scopedGlossary,
+            });
+            const ctRes = await runAICompletion(
+              ctPrompt.prompt,
+              ctPrompt.systemInstruction,
+              aiConfig,
+              onKeyAttempts
+            );
+            const fallbackTitle = normalizeTranslatedChapterTitle(ctRes.text, chapter.number);
+            if (fallbackTitle && !hasCjkChars(fallbackTitle)) {
+              translatedChapterTitle = fallbackTitle;
+            }
+          } catch {
+            // Non-fatal fallback
+          }
+        }
+      }
+      const nextNovelTitle = await novelTitleTask;
+      const displayTitle = translatedChapterTitle || chapter.title;
       if (
         confirmDiffBeforeOverwrite &&
         chapter.translatedText.trim() &&
@@ -1747,12 +1836,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           kind: 'chapter',
           oldText: chapter.translatedText,
           newText: nextText,
-          metaLabel: `${chapter.title} · ${res.provider.toUpperCase()} (${res.model})`,
+          nextTitle: translatedChapterTitle,
+          metaLabel: `${displayTitle} · ${res.provider.toUpperCase()} (${res.model})`,
         });
       } else {
-        onUpdateChapterTranslation(novel.id, chapter.id, nextText);
+        onUpdateChapterTranslation(novel.id, chapter.id, nextText, translatedChapterTitle);
         setViewMode('translated');
-        setStatusMsg(`Đã dịch xong bằng ${res.provider.toUpperCase()} (${res.model}).`);
+        const notes: string[] = [];
+        if (nextNovelTitle) notes.push(`tên truyện: "${nextNovelTitle}"`);
+        if (translatedChapterTitle) notes.push(`tiêu đề: "${translatedChapterTitle}"`);
+        setStatusMsg(
+          `Đã dịch xong bằng ${res.provider.toUpperCase()} (${res.model})${
+            notes.length > 0 ? ` · Đã dịch ${notes.join(', ')}.` : '.'
+          }`
+        );
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Lỗi khi dịch chương.');
@@ -5066,9 +5163,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               setErrorMsg('Không tìm thấy nguyên văn đoạn đã chọn để thay thế (văn bản có thể đã đổi).');
             }
           } else {
-            onUpdateChapterTranslation(novel.id, chapter.id, finalText);
+            onUpdateChapterTranslation(novel.id, chapter.id, finalText, pendingDiff.nextTitle);
             setViewMode('translated');
-            setStatusMsg(`Đã cập nhật bản dịch mới cho ${chapter.title}.`);
+            setStatusMsg(
+              `Đã cập nhật bản dịch mới cho ${pendingDiff.nextTitle || chapter.title}.`
+            );
           }
           setPendingDiff(null);
         }}

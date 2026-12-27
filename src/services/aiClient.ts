@@ -640,6 +640,8 @@ export function buildXianxiaTranslationPrompt(
     customRules?: string;
     previousContext?: string;
     chapterTitle?: string;
+    chapterNumber?: number;
+    translateChapterTitle?: boolean;
     pronounMode?: PronounMode;
     hanVietLevel?: HanVietLevel;
     pacingMode?: PacingMode;
@@ -744,11 +746,75 @@ ${DEFAULT_XIANXIA_MASTER_RULES}${storyBibleSection}${characterSection}${pairsBlo
     ? `[NGỮ CẢNH LIÊN MẠCH TỪ PHẦN TRƯỚC — Chỉ dùng để giữ thống nhất xưng hô & mạch truyện, KHÔNG dịch lại phần này]:\n${options.previousContext.trim()}\n\n`
     : '';
 
-  const titleHint = options?.chapterTitle?.trim()
+  const shouldTranslateTitle =
+    Boolean(options?.translateChapterTitle) && Boolean(options?.chapterTitle?.trim());
+
+  const titleHint = shouldTranslateTitle
+    ? `[TIÊU ĐỀ CHƯƠNG CẦN DỊCH SANG TIẾNG VIỆT]: ${options!.chapterTitle!.trim()}
+YÊU CẦU ĐỊNH DẠNG ĐẦU RA:
+- Dòng đầu tiên BẮT BUỘC ghi đúng mẫu:
+[TIÊU ĐỀ]: Chương ${options?.chapterNumber ?? ''}: <tên chương tiếng Việt chuẩn Hán-Việt/thuần Việt, không sót chữ Hán>
+- Sau đó để 1 dòng trống rồi mới dịch phần nội dung bên dưới.\n\n`
+    : options?.chapterTitle?.trim()
     ? `[TIÊU ĐỀ CHƯƠNG THAM CHIẾU]: ${options.chapterTitle.trim()}\n\n`
     : '';
 
   const prompt = `${prevCtx}${titleHint}[NỘI DUNG CẦN DỊCH SANG TIẾNG VIỆT]:\n${rawText}`;
+  return { systemInstruction, prompt };
+}
+
+export function buildChapterTitleTranslationPrompt(params: {
+  chapterNumber: number;
+  rawTitle: string;
+  glossary?: GlossaryEntry[];
+}): { systemInstruction: string; prompt: string } {
+  const glossaryLines = (params.glossary || [])
+    .filter((g) => g.hanzi.trim() && g.vietnamese.trim() && params.rawTitle.includes(g.hanzi.trim()))
+    .slice(0, 20)
+    .map((g) => `- ${g.hanzi.trim()} => ${g.vietnamese.trim()}`);
+  const glossaryHint =
+    glossaryLines.length > 0 ? `\nTừ điển tham chiếu:\n${glossaryLines.join('\n')}` : '';
+
+  const systemInstruction = `Bạn là dịch giả tiểu thuyết Tiên Hiệp chuyên nghiệp.
+Nhiệm vụ: Dịch tiêu đề chương từ tiếng Trung sang tiếng Việt ngắn gọn, tự nhiên, đậm chất tiểu thuyết.
+Quy tắc bắt buộc:
+- Tuyệt đối không để sót chữ Hán hay ký hiệu "第...章".
+- CHỈ xuất duy nhất 1 dòng theo mẫu: Chương ${params.chapterNumber}: <tên chương tiếng Việt>
+- Không giải thích, không đặt trong dấu ngoặc kép.${glossaryHint}`;
+
+  const prompt = `Tiêu đề gốc cần dịch: ${params.rawTitle.trim()}`;
+  return { systemInstruction, prompt };
+}
+
+export function buildNovelTitleTranslationPrompt(params: {
+  chineseTitle: string;
+  currentTitle?: string;
+  synopsis?: string;
+  glossary?: GlossaryEntry[];
+}): { systemInstruction: string; prompt: string } {
+  const source = params.chineseTitle.trim() || (params.currentTitle || '').trim();
+  const glossaryLines = (params.glossary || [])
+    .filter((g) => g.hanzi.trim() && g.vietnamese.trim() && source.includes(g.hanzi.trim()))
+    .slice(0, 15)
+    .map((g) => `- ${g.hanzi.trim()} => ${g.vietnamese.trim()}`);
+  const glossaryHint =
+    glossaryLines.length > 0 ? `\nTừ điển tham chiếu:\n${glossaryLines.join('\n')}` : '';
+
+  const systemInstruction = `Bạn là dịch giả tiểu thuyết Tiên Hiệp/Huyền Huyễn chuyên nghiệp.
+Nhiệm vụ: Chuyển tên truyện tiếng Trung sang tên truyện tiếng Việt chuẩn Hán-Việt quen thuộc, hoa mỹ và dễ nhớ (ví dụ: "荒古武神" => "Hoang Cổ Võ Thần", "凡人修仙传" => "Phàm Nhân Tu Tiên Truyện").
+Quy tắc bắt buộc:
+- Viết hoa chữ cái đầu mỗi tiếng của tên truyện.
+- Tuyệt đối không để sót chữ Hán.
+- CHỈ xuất duy nhất tên truyện tiếng Việt, không kèm lời dẫn hay dấu ngoặc kép.${glossaryHint}`;
+
+  const synopsisHint = params.synopsis?.trim()
+    ? `\nNgữ cảnh/tóm tắt: ${params.synopsis.trim().slice(0, 350)}`
+    : '';
+  const prompt = `Tên gốc cần dịch: ${source}${
+    params.currentTitle?.trim() && params.currentTitle.trim() !== source
+      ? `\nTên hiện tại (tham khảo): ${params.currentTitle.trim()}`
+      : ''
+  }${synopsisHint}`;
   return { systemInstruction, prompt };
 }
 

@@ -2220,6 +2220,48 @@ export async function retryFailedTranslationJobs(
   });
 }
 
+export async function updateNovelTitleUnified(
+  userId: string | undefined,
+  novelId: string,
+  title: string,
+  chineseTitle?: string
+): Promise<boolean> {
+  const cleanTitle = title.trim();
+  if (!novelId || !cleanTitle) return false;
+  try {
+    const caps = await getServerSyncCapabilities();
+    if (caps.serverSyncAvailable) {
+      await postAdminNovelSync<{ updated: boolean }>({
+        action: 'update_novel_meta',
+        novelId,
+        novel: {
+          id: novelId,
+          title: cleanTitle,
+          ...(chineseTitle !== undefined ? { chineseTitle } : {}),
+        },
+      });
+      return true;
+    }
+  } catch {
+    // Fallback to direct Supabase client update when signed in
+  }
+  if (!supabase || !userId) return false;
+  const patch: { title: string; chinese_title?: string; updated_at: number } = {
+    title: cleanTitle,
+    updated_at: Date.now(),
+  };
+  if (chineseTitle !== undefined) {
+    patch.chinese_title = chineseTitle;
+  }
+  const { error } = await supabase
+    .from('novels')
+    .update(patch)
+    .eq('user_id', userId)
+    .eq('id', novelId);
+  return !error;
+}
+
+
 
 
 
