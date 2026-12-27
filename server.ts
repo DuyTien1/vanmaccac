@@ -3,23 +3,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import {
-  handleFreeOpenAIRequest,
-  handleGeminiRequest,
-  handleHealthRequest,
-  handleIndexTranslateRequest,
-  handleXingchiModelsRequest,
-  handleXingchiRequest,
-} from './api/_aiHandlers.ts';
-import {
-  handleAdminLoginRequest,
-  handleAdminSetupRequest,
-  handleAdminStatusRequest,
-  handleAdminUsersRequest,
-} from './api/_adminAuth.ts';
-import { handleNovelSyncRequest } from './api/_novelSync.ts';
-import { handleAiKeysRequest } from './api/_aiKeyVault.ts';
-import { handleJobQueueRequest } from './api/_jobQueue.ts';
+import { dispatchApiRequest } from './api/_router.ts';
 
 dotenv.config();
 
@@ -31,56 +15,8 @@ const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: '4mb' }));
 
-app.get('/api/health', (req: Request, res: Response) => {
-  void handleHealthRequest(req, res);
-});
-
-app.get('/api/admin/status', (req: Request, res: Response) => {
-  void handleAdminStatusRequest(req, res);
-});
-
-app.post('/api/admin/setup', (req: Request, res: Response) => {
-  void handleAdminSetupRequest(req, res);
-});
-
-app.post('/api/admin/login', (req: Request, res: Response) => {
-  void handleAdminLoginRequest(req, res);
-});
-
-app.post('/api/admin/users', (req: Request, res: Response) => {
-  void handleAdminUsersRequest(req, res);
-});
-
-app.post('/api/ai/gemini', (req: Request, res: Response) => {
-  void handleGeminiRequest(req, res);
-});
-
-app.post('/api/ai/xingchi', (req: Request, res: Response) => {
-  void handleXingchiRequest(req, res);
-});
-
-app.post('/api/ai/xingchi/models', (req: Request, res: Response) => {
-  void handleXingchiModelsRequest(req, res);
-});
-
-app.post('/api/ai/index-translate', (req: Request, res: Response) => {
-  void handleIndexTranslateRequest(req, res);
-});
-
-app.post('/api/ai/free-openai', (req: Request, res: Response) => {
-  void handleFreeOpenAIRequest(req, res);
-});
-
-app.post('/api/novels/sync', (req: Request, res: Response) => {
-  void handleNovelSyncRequest(req, res);
-});
-
-app.all('/api/ai/keys', (req: Request, res: Response) => {
-  void handleAiKeysRequest(req, res);
-});
-
-app.post('/api/jobs/queue', (req: Request, res: Response) => {
-  void handleJobQueueRequest(req, res);
+app.use('/api', (req: Request, res: Response) => {
+  void dispatchApiRequest(req, res);
 });
 
 async function startServer() {
