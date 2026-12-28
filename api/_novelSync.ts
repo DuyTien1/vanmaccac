@@ -35,6 +35,9 @@ interface NovelSyncBody {
     | 'update_novel_meta'
     | 'delete_novel'
     | 'delete_chapter'
+    | 'delete_chapters'
+    | 'clear_chapters_field'
+    | 'update_chapter_titles'
     | 'sync_glossary'
     | 'delete_glossary';
   novel?: {
@@ -58,6 +61,9 @@ interface NovelSyncBody {
   keepChapterIds?: string[];
   novelId?: string;
   chapterId?: string;
+  chapterIds?: string[];
+  chapterTitles?: Array<{ id: string; title: string }>;
+  field?: 'raw' | 'translated';
   entryId?: string;
   ownerUserId?: string;
   novelSlug?: string | null;
@@ -2158,6 +2164,127 @@ export async function handleNovelSyncRequest(
         }
       }
       res.status(200).json({ deleted: true });
+      return;
+    }
+
+    if (action === 'delete_chapters') {
+      const novelId = body.novelId?.trim();
+      const rawIds = Array.isArray(body.chapterIds) ? body.chapterIds : [];
+      const chapterIds = Array.from(
+        new Set(rawIds.map((id) => (typeof id === 'string' ? id.trim() : '')).filter(Boolean))
+      );
+      if (!novelId || chapterIds.length === 0) {
+        res.status(400).json({ error: 'Thiếu novelId hoặc danh sách chapterIds.' });
+        return;
+      }
+      const chunkSize = 200;
+      if (pgPool) {
+        for (let idx = 0; idx < chapterIds.length; idx += chunkSize) {
+          const batch = chapterIds.slice(idx, idx + chunkSize);
+          await pgPool.query(
+            `delete from public.chapters where novel_id = $1 and id = any($2::text[])`,
+            [novelId, batch]
+          );
+        }
+      } else if (adminClient) {
+        for (let idx = 0; idx < chapterIds.length; idx += chunkSize) {
+          const batch = chapterIds.slice(idx, idx + chunkSize);
+          const { error } = await adminClient
+            .from('chapters')
+            .delete()
+            .eq('novel_id', novelId)
+            .in('id', batch);
+          if (error) {
+            res.status(500).json({ error: `Lỗi xóa lô chương: ${error.message}` });
+            return;
+          }
+        }
+      }
+      res.status(200).json({ deleted: true, count: chapterIds.length });
+      return;
+    }
+
+    if (action === 'clear_chapters_field') {
+      const novelId = body.novelId?.trim();
+      const field = body.field;
+      const rawIds = Array.isArray(body.chapterIds) ? body.chapterIds : [];
+      const chapterIds = Array.from(
+        new Set(rawIds.map((id) => (typeof id === 'string' ? id.trim() : '')).filter(Boolean))
+      );
+      if (!novelId || chapterIds.length === 0 || (field !== 'raw' && field !== 'translated')) {
+        res.status(400).json({ error: 'Thiếu novelId, chapterIds hoặc field hợp lệ (raw/translated).' });
+        return;
+      }
+      const column = field === 'raw' ? 'raw_text' : 'translated_text';
+      const now = Date.now();
+      const chunkSize = 200;
+      if (pgPool) {
+        for (let idx = 0; idx < chapterIds.length; idx += chunkSize) {
+          const batch = chapterIds.slice(idx, idx + chunkSize);
+          await pgPool.query(
+            `update public.chapters set ${column} = '', updated_at = $3 where novel_id = $1 and id = any($2::text[])`,
+            [novelId, batch, now]
+          );
+        }
+      } else if (adminClient) {
+        const patch =
+          field === 'raw'
+            ? { raw_text: '', updated_at: now }
+            : { translated_text: '', updated_at: now };
+        for (let idx = 0; idx < chapterIds.length; idx += chunkSize) {
+          const batch = chapterIds.slice(idx, idx + chunkSize);
+          const { error } = await adminClient
+            .from('chapters')
+            .update(patch)
+            .eq('novel_id', novelId)
+            .in('id', batch);
+          if (error) {
+            res.status(500).json({
+              error: `Lỗi xóa ${field === 'raw' ? 'bản Raw' : 'bản dịch'}: ${error.message}`,
+            });
+            return;
+          }
+        }
+      }
+      res.status(200).json({ updated: true, field, count: chapterIds.length });
+      return;
+    }
+
+    if (action === 'update_chapter_titles') {
+      const novelId = body.novelId?.trim();
+      const rawItems = Array.isArray(body.chapterTitles) ? body.chapterTitles : [];
+      const items = rawItems
+        .map((item) => ({
+          id: typeof item?.id === 'string' ? item.id.trim() : '',
+          title: typeof item?.title === 'string' ? item.title.trim() : '',
+        }))
+        .filter((item) => item.id && item.title);
+      if (!novelId || items.length === 0) {
+        res.status(400).json({ error: 'Thiếu novelId hoặc danh sách chapterTitles.' });
+        return;
+      }
+      const now = Date.now();
+      if (pgPool) {
+        for (const item of items) {
+          await pgPool.query(
+            `update public.chapters set title = $3, updated_at = $4 where novel_id = $1 and id = $2`,
+            [novelId, item.id, item.title, now]
+          );
+        }
+      } else if (adminClient) {
+        for (const item of items) {
+          const { error } = await adminClient
+            .from('chapters')
+            .update({ title: item.title, updated_at: now })
+            .eq('novel_id', novelId)
+            .eq('id', item.id);
+          if (error) {
+            res.status(500).json({ error: `Lỗi cập nhật tiêu đề chương: ${error.message}` });
+            return;
+          }
+        }
+      }
+      res.status(200).json({ updated: true, count: items.length });
       return;
     }
 

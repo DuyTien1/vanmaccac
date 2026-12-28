@@ -651,8 +651,10 @@ export function buildXianxiaTranslationPrompt(
     referenceNovelTitle?: string;
     referenceTranslatedSample?: string;
     referenceRawSample?: string;
+    compactMode?: boolean;
   }
 ): { systemInstruction: string; prompt: string } {
+  const isCompact = Boolean(options?.compactMode);
   const hasRaw = rawText.trim().length > 0;
   const mandatoryLines: string[] = [];
   const contextualLines: string[] = [];
@@ -662,6 +664,16 @@ export function buildXianxiaTranslationPrompt(
     const v = g.vietnamese.trim();
     if (!h || !v) continue;
     const mode = g.mode || 'exact';
+    if (isCompact) {
+      if (hasRaw && rawText.includes(h)) {
+        if (mode === 'contextual') {
+          contextualLines.push(`- ${h} ≈ ${v}`);
+        } else {
+          mandatoryLines.push(`- ${h} => ${v}`);
+        }
+      }
+      continue;
+    }
     if (mode === 'pinned') {
       mandatoryLines.push(`- ${h} => ${v}`);
     } else if (!hasRaw || rawText.includes(h)) {
@@ -698,28 +710,37 @@ export function buildXianxiaTranslationPrompt(
           .join('\n')}`
       : '';
 
-  const characterSection = options?.characterVoices?.trim()
-    ? `\n\nQUY ƯỚC NHÂN VẬT & XƯNG HÔ RIÊNG CỦA TRUYỆN NÀY:\n${options.characterVoices.trim()}`
+  const rawVoices = options?.characterVoices?.trim() || '';
+  const characterSection = rawVoices
+    ? `\n\nQUY ƯỚC NHÂN VẬT & XƯNG HÔ${isCompact ? '' : ' RIÊNG CỦA TRUYỆN NÀY'}:\n${
+        isCompact ? rawVoices.slice(0, 400) : rawVoices
+      }`
     : '';
 
-  const storyBibleSection = options?.storyBible?.trim()
-    ? `\n\nSTORY BIBLE (TÓM TẮT BỐI CẢNH & DIỄN BIẾN GẦN NHẤT — dùng để giữ mạch truyện nhất quán, KHÔNG dịch lại):\n${options.storyBible.trim()}`
+  const rawBible = options?.storyBible?.trim() || '';
+  const storyBibleSection = rawBible
+    ? isCompact
+      ? `\n\nBỐI CẢNH NGẮN (chỉ tham khảo, KHÔNG dịch lại):\n${rawBible.slice(0, 600)}`
+      : `\n\nSTORY BIBLE (TÓM TẮT BỐI CẢNH & DIỄN BIẾN GẦN NHẤT — dùng để giữ mạch truyện nhất quán, KHÔNG dịch lại):\n${rawBible}`
     : '';
 
-  const customSection = options?.customRules?.trim()
-    ? `\n\nYÊU CẦU BỔ SUNG CỦA DỊCH GIẢ:\n${options.customRules.trim()}`
+  const rawCustom = options?.customRules?.trim() || '';
+  const customSection = rawCustom
+    ? `\n\nYÊU CẦU BỔ SUNG:\n${isCompact ? rawCustom.slice(0, 350) : rawCustom}`
     : '';
 
-  const glossarySection = mandatoryLines.length > 0
-    ? `\n\nTỪ ĐIỂN TÊN RIÊNG & THUẬT NGỮ BẮT BUỘC TUÂN THỦ:\n${mandatoryLines.join('\n')}`
-    : '';
+  const glossarySection =
+    mandatoryLines.length > 0
+      ? `\n\nTỪ ĐIỂN BẮT BUỘC:\n${mandatoryLines.join('\n')}`
+      : '';
 
-  const contextualGlossarySection = contextualLines.length > 0
-    ? `\n\nTỪ ĐIỂN THAM CHIẾU THEO NGỮ CẢNH (ưu tiên nhưng có thể uyển chuyển theo sắc thái câu):\n${contextualLines.join('\n')}`
-    : '';
+  const contextualGlossarySection =
+    contextualLines.length > 0
+      ? `\n\nTỪ ĐIỂN THAM CHIẾU:\n${contextualLines.join('\n')}`
+      : '';
 
   let referenceStyleSection = '';
-  if (options?.referenceTranslatedSample?.trim()) {
+  if (!isCompact && options?.referenceTranslatedSample?.trim()) {
     const refTitle = options.referenceNovelTitle?.trim() || 'Truyện mẫu';
     const rawSampleBlock = options.referenceRawSample?.trim()
       ? `[Đoạn gốc tiếng Trung của mẫu]:\n${options.referenceRawSample.trim()}\n\n`
@@ -733,7 +754,18 @@ ${options.referenceTranslatedSample.trim()}
 ---`;
   }
 
-  const systemInstruction = `Bạn là bậc thầy dịch giả tiểu thuyết Trung văn sang tiếng Việt.
+  const compactRules = `- Dịch đầy đủ 100% sang tiếng Việt mượt mà, thuần Việt (tránh convert thô).
+- Xưng hô nhất quán theo ngữ cảnh và quy ước bên dưới.
+- Tuân thủ đúng từ điển thuật ngữ; tên riêng, tông môn, cảnh giới dùng âm Hán-Việt chuẩn.
+- KHÔNG sót chữ Hán, KHÔNG chèn ngoặc chú thích chữ Hán, KHÔNG thêm bình luận.
+- Đổi dấu câu Trung Quốc (。、「」『』《》：；！？) sang dấu câu tiếng Việt chuẩn; giữ phân đoạn gốc.`;
+
+  const systemInstruction = isCompact
+    ? `Dịch giả tiểu thuyết Trung–Việt chuyên nghiệp.
+${styleGuide}
+${tuningSection}
+${compactRules}${storyBibleSection}${characterSection}${pairsBlock}${customSection}${glossarySection}${contextualGlossarySection}`
+    : `Bạn là bậc thầy dịch giả tiểu thuyết Trung văn sang tiếng Việt.
 ${styleGuide}
 
 TINH CHỈNH DIỄN ĐẠT:
@@ -742,8 +774,18 @@ ${tuningSection}
 QUY TẮC DỊCH THUẬT CHUYÊN NGHIỆP:
 ${DEFAULT_XIANXIA_MASTER_RULES}${storyBibleSection}${characterSection}${pairsBlock}${customSection}${glossarySection}${contextualGlossarySection}${referenceStyleSection}`;
 
-  const prevCtx = options?.previousContext?.trim()
-    ? `[NGỮ CẢNH LIÊN MẠCH TỪ PHẦN TRƯỚC — Chỉ dùng để giữ thống nhất xưng hô & mạch truyện, KHÔNG dịch lại phần này]:\n${options.previousContext.trim()}\n\n`
+  const rawPrevCtx = options?.previousContext?.trim() || '';
+  const trimmedPrevCtx =
+    isCompact && rawPrevCtx.length > 320
+      ? (() => {
+          const tail = rawPrevCtx.slice(-320);
+          const breakIdx = tail.search(/[。.!?\n]/);
+          return breakIdx > 0 && breakIdx < tail.length - 40 ? tail.slice(breakIdx + 1).trim() : tail.trim();
+        })()
+      : rawPrevCtx;
+
+  const prevCtx = trimmedPrevCtx
+    ? `[NGỮ CẢNH ĐOẠN TRƯỚC — Chỉ tham khảo xưng hô & mạch truyện, KHÔNG dịch lại]:\n${trimmedPrevCtx}\n\n`
     : '';
 
   const shouldTranslateTitle =
@@ -898,6 +940,83 @@ export function splitRawIntoChunks(rawText: string, maxCharsPerChunk = 3200): st
     chunks.push(current.join('\n\n'));
   }
   return chunks;
+}
+
+export function isTimeoutError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /\b504\b|timeout|timed out|hết thời gian chờ|etimedout|gateway timeout|stream idle/i.test(
+    msg
+  );
+}
+
+/**
+ * Split a chunk into two balanced halves along paragraph or sentence boundaries
+ * when an upstream translation call times out. Returns null if the chunk is
+ * already too short to safely subdivide further.
+ */
+export function splitTextForAdaptiveRetry(text: string): string[] | null {
+  const cleaned = text.trim();
+  if (cleaned.length <= 420) return null;
+
+  const targetHalf = Math.max(250, Math.floor(cleaned.length * 0.52));
+  let parts = splitRawIntoChunks(cleaned, targetHalf).filter((p) => p.trim().length > 0);
+
+  if (parts.length < 2) {
+    const sentences = cleaned
+      .split(/(?<=[。！？；.!?;])\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (sentences.length >= 2) {
+      const mid = Math.floor(cleaned.length / 2);
+      let bestIdx = 1;
+      let acc = sentences[0].length;
+      let bestDist = Math.abs(acc - mid);
+      for (let idx = 1; idx < sentences.length; idx++) {
+        acc += sentences[idx].length;
+        const dist = Math.abs(acc - mid);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = idx + 1;
+        }
+      }
+      const left = sentences.slice(0, bestIdx).join('').trim();
+      const right = sentences.slice(bestIdx).join('').trim();
+      if (left && right) {
+        parts = [left, right];
+      }
+    }
+  }
+
+  if (parts.length < 2) {
+    const mid = Math.floor(cleaned.length / 2);
+    const left = cleaned.slice(0, mid).trim();
+    const right = cleaned.slice(mid).trim();
+    if (!left || !right) return null;
+    parts = [left, right];
+  }
+
+  if (parts.length > 2) {
+    const midChar = cleaned.length / 2;
+    let acc = 0;
+    const leftGroup: string[] = [];
+    const rightGroup: string[] = [];
+    for (const part of parts) {
+      if (leftGroup.length === 0 || acc + part.length / 2 < midChar) {
+        leftGroup.push(part);
+        acc += part.length;
+      } else {
+        rightGroup.push(part);
+      }
+    }
+    if (leftGroup.length > 0 && rightGroup.length > 0) {
+      parts = [leftGroup.join('\n\n'), rightGroup.join('\n\n')];
+    }
+  }
+
+  if (parts.length < 2 || parts.some((p) => p.length >= cleaned.length)) {
+    return null;
+  }
+  return parts;
 }
 
 export function buildHanziPatchPrompt(
@@ -1341,78 +1460,152 @@ async function callXingchiWithModel(
   };
 }
 
+const INDEX_TRANSLATE_MAX_CONCURRENCY = 3;
+const indexTranslateLimiter = {
+  active: 0,
+  limit: INDEX_TRANSLATE_MAX_CONCURRENCY,
+  consecutiveOk: 0,
+  queue: [] as Array<() => void>,
+};
+
+function acquireIndexTranslateSlot(): Promise<void> {
+  if (indexTranslateLimiter.active < indexTranslateLimiter.limit) {
+    indexTranslateLimiter.active++;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    indexTranslateLimiter.queue.push(() => {
+      indexTranslateLimiter.active++;
+      resolve();
+    });
+  });
+}
+
+function drainIndexTranslateQueue(): void {
+  while (
+    indexTranslateLimiter.active < indexTranslateLimiter.limit &&
+    indexTranslateLimiter.queue.length > 0
+  ) {
+    const next = indexTranslateLimiter.queue.shift();
+    next?.();
+  }
+}
+
+function releaseIndexTranslateSlot(outcome: 'ok' | 'backpressure' | 'error'): void {
+  indexTranslateLimiter.active = Math.max(0, indexTranslateLimiter.active - 1);
+  if (outcome === 'backpressure') {
+    indexTranslateLimiter.consecutiveOk = 0;
+    if (indexTranslateLimiter.limit > 1) {
+      indexTranslateLimiter.limit -= 1;
+    }
+  } else if (outcome === 'ok') {
+    indexTranslateLimiter.consecutiveOk += 1;
+    if (
+      indexTranslateLimiter.consecutiveOk >= 4 &&
+      indexTranslateLimiter.limit < INDEX_TRANSLATE_MAX_CONCURRENCY
+    ) {
+      indexTranslateLimiter.limit += 1;
+      indexTranslateLimiter.consecutiveOk = 0;
+    }
+  }
+  drainIndexTranslateQueue();
+}
+
 async function callIndexTranslateWithModel(
   prompt: string,
   systemInstruction: string,
   config: AIConfig,
   modelName: string
 ): Promise<AICompletionResult> {
-  const reqStart = Date.now();
-  const res = await fetch('/api/ai/index-translate', {
-    method: 'POST',
-    headers: buildAdminJsonHeaders(),
-    body: JSON.stringify({
-      prompt,
-      systemInstruction,
-      baseUrl: config.indexTranslate?.baseUrl || DEFAULT_INDEX_TRANSLATE_BASE_URL,
-      model: modelName || DEFAULT_INDEX_TRANSLATE_MODEL,
-      apiKey: config.indexTranslate?.apiKey?.trim() || '',
-      temperature:
-        typeof config.indexTranslate?.temperature === 'number'
-          ? config.indexTranslate.temperature
-          : 0.25,
-    }),
-  });
+  await acquireIndexTranslateSlot();
+  let slotOutcome: 'ok' | 'backpressure' | 'error' = 'error';
+  try {
+    const reqStart = Date.now();
+    const res = await fetch('/api/ai/index-translate', {
+      method: 'POST',
+      headers: buildAdminJsonHeaders(),
+      body: JSON.stringify({
+        prompt,
+        systemInstruction,
+        baseUrl: config.indexTranslate?.baseUrl || DEFAULT_INDEX_TRANSLATE_BASE_URL,
+        model: modelName || DEFAULT_INDEX_TRANSLATE_MODEL,
+        apiKey: config.indexTranslate?.apiKey?.trim() || '',
+        temperature:
+          typeof config.indexTranslate?.temperature === 'number'
+            ? config.indexTranslate.temperature
+            : 0.25,
+      }),
+    });
 
-  const data = await safeReadJson<{
-    text?: string;
-    error?: string;
-    code?: string;
-    errorCode?: string;
-    model?: string;
-    latencyMs?: number;
-  }>(res, `Index-Translate (${modelName})`);
+    const data = await safeReadJson<{
+      text?: string;
+      error?: string;
+      code?: string;
+      errorCode?: string;
+      model?: string;
+      latencyMs?: number;
+    }>(res, `Index-Translate (${modelName})`);
 
-  const elapsed = typeof data.latencyMs === 'number' ? data.latencyMs : Date.now() - reqStart;
+    const elapsed = typeof data.latencyMs === 'number' ? data.latencyMs : Date.now() - reqStart;
 
-  if (!res.ok) {
+    if (!res.ok) {
+      const isBackpressure =
+        res.status === 429 ||
+        res.status === 504 ||
+        data.errorCode === 'QUOTA_EXHAUSTED' ||
+        isTimeoutError(data.error);
+      slotOutcome = isBackpressure ? 'backpressure' : 'error';
+      recordModelCallStat({
+        provider: 'index_translate',
+        model: modelName,
+        ok: false,
+        latencyMs: elapsed,
+        rateLimited: res.status === 429 || data.errorCode === 'QUOTA_EXHAUSTED',
+      });
+      handleIfAdminAuthFailure(res.status, data);
+      throw new Error(data.error || `Index-Translate lỗi HTTP ${res.status}`);
+    }
+
+    slotOutcome = 'ok';
     recordModelCallStat({
       provider: 'index_translate',
-      model: modelName,
-      ok: false,
+      model: data.model || modelName,
+      ok: true,
       latencyMs: elapsed,
-      rateLimited: res.status === 429 || data.errorCode === 'QUOTA_EXHAUSTED',
     });
-    handleIfAdminAuthFailure(res.status, data);
-    throw new Error(data.error || `Index-Translate lỗi HTTP ${res.status}`);
+
+    return {
+      text: data.text ?? '',
+      provider: 'index_translate',
+      model: data.model || modelName,
+    };
+  } catch (err) {
+    if (slotOutcome === 'error' && isTimeoutError(err)) {
+      slotOutcome = 'backpressure';
+    }
+    throw err;
+  } finally {
+    releaseIndexTranslateSlot(slotOutcome);
   }
-
-  recordModelCallStat({
-    provider: 'index_translate',
-    model: data.model || modelName,
-    ok: true,
-    latencyMs: elapsed,
-  });
-
-  return {
-    text: data.text ?? '',
-    provider: 'index_translate',
-    model: data.model || modelName,
-  };
 }
 
 let freeOpenAIRoundRobinCursor = 0;
 
-async function callFreeOpenAIWithModel(
+async function callSingleFreeOpenAIPreset(
   prompt: string,
   systemInstruction: string,
-  config: AIConfig,
-  modelName: string,
+  presetId: FreeOpenAIConfig['presetId'],
+  profile: {
+    baseUrl?: string;
+    model?: string;
+    apiKeys?: GeminiKeyItem[];
+    temperature?: number;
+  },
   startIndexOffset?: number
 ): Promise<AICompletionResult> {
-  const freeCfg = config.freeOpenAI;
-  const preset = getFreeOpenAIPreset(freeCfg?.presetId);
-  const rawKeys = (freeCfg?.apiKeys || []).filter(
+  const preset = getFreeOpenAIPreset(presetId);
+  const effectiveModel = (profile.model || preset.defaultModel || DEFAULT_FREE_OPENAI_MODEL).trim();
+  const rawKeys = (profile.apiKeys || []).filter(
     (k) => k && typeof k.key === 'string' && k.key.trim().length > 0 && k.status !== 'invalid'
   );
   const activeOrReady = rawKeys.filter((k) => {
@@ -1420,11 +1613,7 @@ async function callFreeOpenAIWithModel(
     return getActiveCooldownUntil('free_openai', k.masked) === 0;
   });
   const orderedKeys =
-    activeOrReady.length > 0
-      ? activeOrReady
-      : rawKeys.length > 0
-      ? rawKeys
-      : [];
+    activeOrReady.length > 0 ? activeOrReady : rawKeys.length > 0 ? rawKeys : [];
 
   if (preset.requiresKey && orderedKeys.length === 0) {
     throw new Error(
@@ -1447,12 +1636,12 @@ async function callFreeOpenAIWithModel(
       prompt,
       systemInstruction,
       presetId: preset.id,
-      baseUrl: freeCfg?.baseUrl?.trim() || preset.baseUrl || DEFAULT_FREE_OPENAI_BASE_URL,
-      model: modelName || preset.defaultModel || DEFAULT_FREE_OPENAI_MODEL,
+      baseUrl: profile.baseUrl?.trim() || preset.baseUrl || DEFAULT_FREE_OPENAI_BASE_URL,
+      model: effectiveModel,
       apiKeys: orderedKeys.map((k) => k.key!.trim()),
       temperature:
-        typeof freeCfg?.temperature === 'number'
-          ? freeCfg.temperature
+        typeof profile.temperature === 'number'
+          ? profile.temperature
           : preset.recommendedTemperature,
       startIndexOffset: effectiveOffset,
     }),
@@ -1473,7 +1662,7 @@ async function callFreeOpenAIWithModel(
       latencyMs?: number;
     }>;
     latencyMs?: number;
-  }>(res, `${preset.shortName} (${modelName})`);
+  }>(res, `${preset.shortName} (${effectiveModel})`);
 
   const elapsed = typeof data.latencyMs === 'number' ? data.latencyMs : Date.now() - reqStart;
   const mappedAttempts: KeyAttemptLog[] = (data.attempts || []).map((a) => {
@@ -1498,7 +1687,7 @@ async function callFreeOpenAIWithModel(
   if (!res.ok) {
     recordModelCallStat({
       provider: 'free_openai',
-      model: modelName,
+      model: effectiveModel,
       ok: false,
       latencyMs: elapsed,
       rateLimited: res.status === 429 || data.errorCode === 'QUOTA_EXHAUSTED',
@@ -1513,7 +1702,7 @@ async function callFreeOpenAIWithModel(
 
   recordModelCallStat({
     provider: 'free_openai',
-    model: data.model || modelName,
+    model: data.model || effectiveModel,
     ok: true,
     latencyMs: elapsed,
   });
@@ -1521,10 +1710,124 @@ async function callFreeOpenAIWithModel(
   return {
     text: data.text ?? '',
     provider: 'free_openai',
-    model: data.model || modelName,
+    model: data.model || effectiveModel,
     usedKeyIndex: data.usedKeyIndex,
     keyAttempts: mappedAttempts,
   };
+}
+
+function shouldRotateFreePreset(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /\b(401|402|403|429|500|502|503|504)\b|quota|rate|timeout|timed out|hết thời gian|chưa có api key|không hợp lệ|overloaded|fetch/i.test(
+    msg
+  );
+}
+
+async function callFreeOpenAIWithModel(
+  prompt: string,
+  systemInstruction: string,
+  config: AIConfig,
+  modelName: string,
+  startIndexOffset?: number
+): Promise<AICompletionResult> {
+  const freeCfg = config.freeOpenAI;
+  const primaryPresetId = freeCfg?.presetId || 'siliconflow';
+  const primaryPresetMeta = getFreeOpenAIPreset(primaryPresetId);
+  const allAttempts: KeyAttemptLog[] = [];
+
+  try {
+    return await callSingleFreeOpenAIPreset(
+      prompt,
+      systemInstruction,
+      primaryPresetId,
+      {
+        baseUrl: freeCfg?.baseUrl,
+        model: modelName || freeCfg?.model,
+        apiKeys: freeCfg?.apiKeys,
+        temperature: freeCfg?.temperature,
+      },
+      startIndexOffset
+    );
+  } catch (primaryErr) {
+    const primErrWithAttempts = primaryErr as Error & { keyAttempts?: KeyAttemptLog[] };
+    if (primErrWithAttempts.keyAttempts) {
+      allAttempts.push(...primErrWithAttempts.keyAttempts);
+    }
+
+    const canRotate = freeCfg?.autoRotatePresets !== false && shouldRotateFreePreset(primaryErr);
+    if (!canRotate) {
+      throw primaryErr;
+    }
+
+    const profiles = freeCfg?.profiles || {};
+    const candidates = Object.entries(profiles)
+      .filter(([id, prof]) => {
+        if (id === primaryPresetId || !prof) return false;
+        const validKeys = (prof.apiKeys || []).filter(
+          (k) => k && typeof k.key === 'string' && k.key.trim().length > 0 && k.status !== 'invalid'
+        );
+        return validKeys.length > 0;
+      })
+      .map(([id, prof]) => {
+        const validKeys = (prof!.apiKeys || []).filter(
+          (k) => k && typeof k.key === 'string' && k.key.trim().length > 0 && k.status !== 'invalid'
+        );
+        const hasReadyNoCooldown = validKeys.some(
+          (k) => k.status !== 'quota_exhausted' && getActiveCooldownUntil('free_openai', k.masked) === 0
+        );
+        return {
+          presetId: id as FreeOpenAIConfig['presetId'],
+          profile: prof!,
+          hasReadyNoCooldown,
+        };
+      })
+      .sort((a, b) => Number(b.hasReadyNoCooldown) - Number(a.hasReadyNoCooldown));
+
+    if (candidates.length === 0) {
+      throw primaryErr;
+    }
+
+    const primaryMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+    const errorsSummary = [`${primaryPresetMeta.shortName}: ${primaryMsg}`];
+
+    for (const candidate of candidates) {
+      const backupMeta = getFreeOpenAIPreset(candidate.presetId);
+      try {
+        const res = await callSingleFreeOpenAIPreset(
+          prompt,
+          systemInstruction,
+          candidate.presetId,
+          {
+            baseUrl: candidate.profile.baseUrl || backupMeta.baseUrl,
+            model: candidate.profile.model || backupMeta.defaultModel,
+            apiKeys: candidate.profile.apiKeys,
+            temperature: candidate.profile.temperature,
+          },
+          startIndexOffset
+        );
+        return {
+          ...res,
+          usedFallback: true,
+          fallbackReason: `Tự xoay từ ${primaryPresetMeta.shortName} → ${backupMeta.shortName}`,
+          keyAttempts: [...allAttempts, ...(res.keyAttempts || [])],
+        };
+      } catch (backupErr) {
+        const bErrWithAttempts = backupErr as Error & { keyAttempts?: KeyAttemptLog[] };
+        if (bErrWithAttempts.keyAttempts) {
+          allAttempts.push(...bErrWithAttempts.keyAttempts);
+        }
+        errorsSummary.push(
+          `${backupMeta.shortName}: ${backupErr instanceof Error ? backupErr.message : String(backupErr)}`
+        );
+      }
+    }
+
+    const combined = new Error(
+      `Đã tự xoay qua ${candidates.length + 1} API miễn phí nhưng đều lỗi:\n${errorsSummary.join('\n')}`
+    ) as Error & { keyAttempts?: KeyAttemptLog[] };
+    combined.keyAttempts = allAttempts;
+    throw combined;
+  }
 }
 
 function getSlotDefaultModel(config: AIConfig, provider: AIProviderType): string {

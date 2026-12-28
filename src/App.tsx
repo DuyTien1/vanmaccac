@@ -23,6 +23,7 @@ import type {
   AIConfig,
   AIProviderType,
   AppView,
+  ChapterDeleteMode,
   GeminiKeyItem,
   GlossaryEntry,
   Novel,
@@ -47,7 +48,9 @@ import {
 } from './services/aiClient';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import {
+  clearChaptersFieldUnified,
   DEFAULT_WORKSPACE_USER_ID,
+  deleteChaptersUnified,
   deleteGlossaryEntryUnified,
   deleteNovelUnified,
   fetchPublishedPublicNovels,
@@ -55,6 +58,7 @@ import {
   mergeReadingProgressMaps,
   syncChapterDeltasToCloud,
   syncGlossaryEntriesUnified,
+  updateChapterTitlesUnified,
   updateNovelTitleUnified,
   upsertReadingProgressToCloud,
 } from './services/supabaseSync';
@@ -141,7 +145,7 @@ const DEFAULT_AI_CONFIG: AIConfig = {
     model: 'Index-Translate-35B-A3B',
     apiKey: '',
     temperature: 0.25,
-    chunkChars: 2200,
+    chunkChars: 1000,
   },
   freeOpenAI: createDefaultFreeOpenAIConfig(),
 };
@@ -239,7 +243,7 @@ function mergeSavedAIConfig(saved: Partial<AIConfig> | null | undefined): AIConf
         ? Math.min(1.2, Math.max(0, Number(saved.indexTranslate?.temperature)))
         : DEFAULT_AI_CONFIG.indexTranslate.temperature,
       chunkChars: Number.isFinite(Number(saved.indexTranslate?.chunkChars))
-        ? Math.min(6000, Math.max(600, Math.round(Number(saved.indexTranslate?.chunkChars))))
+        ? Math.min(6000, Math.max(400, Math.round(Number(saved.indexTranslate?.chunkChars))))
         : DEFAULT_AI_CONFIG.indexTranslate.chunkChars,
     },
     freeOpenAI: (() => {
@@ -438,8 +442,16 @@ export default function App() {
   const [deletedChapterUndo, setDeletedChapterUndo] = useState<{
     novelId: string;
     novelTitle: string;
-    chapter: Novel['chapters'][number];
-    index: number;
+    syncToCloud: boolean;
+    mode: ChapterDeleteMode;
+    entries: Array<{ chapter: Novel['chapters'][number]; index: number }>;
+  } | null>(null);
+  const pendingDeleteUndoRef = useRef<{
+    novelId: string;
+    novelTitle: string;
+    syncToCloud: boolean;
+    mode: ChapterDeleteMode;
+    entries: Array<{ chapter: Novel['chapters'][number]; index: number }>;
   } | null>(null);
   const undoDeleteTimerRef = useRef<number | null>(null);
   const [exportTarget, setExportTarget] = useState<{ novelId: string; chapterId?: string } | null>(
@@ -1482,6 +1494,44 @@ export default function App() {
     [isAdmin, supabaseUser?.id]
   );
 
+  const handleUpdateChapterTitles = useCallback(
+    (novelId: string, updates: Array<{ id: string; title: string }>) => {
+      if (!isAdmin) return;
+      const cleaned = updates
+        .map((u) => ({ id: u.id.trim(), title: u.title.trim() }))
+        .filter((u) => u.id && u.title);
+      if (!novelId || cleaned.length === 0) return;
+      const updateMap = new Map(cleaned.map((u) => [u.id, u.title]));
+      const now = Date.now();
+      const sourceNovel = novelsRef.current.find((n) => n.id === novelId);
+
+      setNovels((prev) =>
+        prev.map((n) => {
+          if (n.id !== novelId) return n;
+          let changed = false;
+          const nextChapters = n.chapters.map((c) => {
+            const nextTitle = updateMap.get(c.id);
+            if (!nextTitle || nextTitle === c.title) return c;
+            changed = true;
+            return { ...c, title: nextTitle, updatedAt: now };
+          });
+          if (!changed) return n;
+          return {
+            ...n,
+            updatedAt: now,
+            syncStatus: n.syncStatus === 'local_only' ? 'local_only' : 'dirty',
+            chapters: nextChapters,
+          };
+        })
+      );
+
+      if (isSupabaseConfigured && sourceNovel?.syncStatus !== 'local_only') {
+        void updateChapterTitlesUnified(supabaseUser?.id, novelId, cleaned).catch(() => {});
+      }
+    },
+    [isAdmin, supabaseUser?.id]
+  );
+
   const handleBatchUpdateChapters = useCallback(
     (novelId: string, target: 'translated' | 'raw', updates: Record<string, string>) => {
       if (!isAdmin) return;
@@ -2112,76 +2162,163 @@ export default function App() {
     }
   };
 
-  const handleDeleteChapter = (novelId: string, chapterId: string) => {
-    if (!isAdmin) return;
-    const sourceNovel = novels.find((n) => n.id === novelId);
-    const removedIdx = sourceNovel
-      ? sourceNovel.chapters.findIndex((c) => c.id === chapterId)
-      : -1;
-    const removedChapter = removedIdx >= 0 && sourceNovel ? sourceNovel.chapters[removedIdx] : null;
-    if (sourceNovel && removedChapter) {
-      if (undoDeleteTimerRef.current !== null) {
-        window.clearTimeout(undoDeleteTimerRef.current);
+  const commitPendingChapterDelete = useCallback(
+    (
+      snap: {
+        novelId: string;
+        syncToCloud: boolean;
+        mode: ChapterDeleteMode;
+        entries: Array<{ chapter: Novel['chapters'][number]; index: number }>;
+      } | null
+    ) => {
+      if (!snap || snap.entries.length === 0) return;
+      if (!snap.syncToCloud || !isSupabaseConfigured) return;
+      const ids = snap.entries.map((e) => e.chapter.id);
+      if (snap.mode === 'chapter') {
+        void deleteChaptersUnified(supabaseUser?.id, snap.novelId, ids);
+      } else {
+        void clearChaptersFieldUnified(supabaseUser?.id, snap.novelId, ids, snap.mode);
       }
-      setDeletedChapterUndo({
-        novelId: sourceNovel.id,
-        novelTitle: sourceNovel.title,
-        chapter: removedChapter,
-        index: removedIdx,
-      });
-      undoDeleteTimerRef.current = window.setTimeout(() => {
-        setDeletedChapterUndo(null);
-        undoDeleteTimerRef.current = null;
-      }, 20000);
-    }
-    void removeOutboxEntry(novelId, chapterId);
+    },
+    [supabaseUser?.id]
+  );
 
+  const handleDeleteChapters = (
+    novelId: string,
+    chapterIds: string[],
+    mode: ChapterDeleteMode = 'chapter'
+  ) => {
+    if (!isAdmin) return;
+    const idSet = new Set(chapterIds.map((id) => id.trim()).filter(Boolean));
+    if (idSet.size === 0) return;
+
+    const sourceNovel = novels.find((n) => n.id === novelId);
+    if (!sourceNovel) return;
+
+    // Flush any previous pending delete to cloud before starting a new undo window
+    if (undoDeleteTimerRef.current !== null) {
+      window.clearTimeout(undoDeleteTimerRef.current);
+      undoDeleteTimerRef.current = null;
+    }
+    if (pendingDeleteUndoRef.current) {
+      commitPendingChapterDelete(pendingDeleteUndoRef.current);
+      pendingDeleteUndoRef.current = null;
+    }
+
+    const entries: Array<{ chapter: Novel['chapters'][number]; index: number }> = [];
+    sourceNovel.chapters.forEach((ch, idx) => {
+      if (!idSet.has(ch.id)) return;
+      if (mode === 'translated' && !ch.translatedText.trim()) return;
+      if (mode === 'raw' && !ch.rawText.trim()) return;
+      entries.push({ chapter: ch, index: idx });
+    });
+    if (entries.length === 0) return;
+
+    const affectedIds = new Set(entries.map((e) => e.chapter.id));
+    const undoPayload = {
+      novelId: sourceNovel.id,
+      novelTitle: sourceNovel.title,
+      syncToCloud: sourceNovel.syncStatus !== 'local_only',
+      mode,
+      entries,
+    };
+    pendingDeleteUndoRef.current = undoPayload;
+    setDeletedChapterUndo(undoPayload);
+    undoDeleteTimerRef.current = window.setTimeout(() => {
+      const toCommit = pendingDeleteUndoRef.current;
+      pendingDeleteUndoRef.current = null;
+      undoDeleteTimerRef.current = null;
+      setDeletedChapterUndo(null);
+      commitPendingChapterDelete(toCommit);
+    }, 20000);
+
+    if (mode === 'chapter') {
+      affectedIds.forEach((cId) => {
+        void removeOutboxEntry(novelId, cId);
+      });
+    }
+
+    const now = Date.now();
     setNovels((prev) =>
       prev.map((n) => {
         if (n.id !== novelId) return n;
-        const remainingChapters = n.chapters.filter((c) => c.id !== chapterId);
-        if (activeNovelId === novelId && activeChapterId === chapterId) {
-          setActiveChapterId(remainingChapters[0]?.id || '');
+        if (mode === 'chapter') {
+          const remainingChapters = n.chapters.filter((c) => !affectedIds.has(c.id));
+          if (activeNovelId === novelId && affectedIds.has(activeChapterId)) {
+            const firstRemovedIdx = entries[0]?.index ?? 0;
+            const fallbackChapter =
+              remainingChapters[Math.min(firstRemovedIdx, remainingChapters.length - 1)] ||
+              remainingChapters[0];
+            setActiveChapterId(fallbackChapter?.id || '');
+          }
+          return {
+            ...n,
+            updatedAt: now,
+            syncStatus: n.syncStatus === 'local_only' ? 'local_only' : 'dirty',
+            chapters: remainingChapters,
+          };
         }
+        const nextChapters = n.chapters.map((c) => {
+          if (!affectedIds.has(c.id)) return c;
+          return mode === 'translated'
+            ? { ...c, translatedText: '', updatedAt: now }
+            : { ...c, rawText: '', updatedAt: now };
+        });
         return {
           ...n,
-          updatedAt: Date.now(),
+          updatedAt: now,
           syncStatus: n.syncStatus === 'local_only' ? 'local_only' : 'dirty',
-          chapters: remainingChapters,
+          chapters: nextChapters,
         };
       })
     );
 
-    try {
-      const rawProgress = localStorage.getItem('vanmaccac_reading_progress_v1');
-      if (rawProgress) {
-        const parsed = JSON.parse(rawProgress) as Record<
-          string,
-          {
-            lastChapterId?: string;
-            readChapterIds?: string[];
-            scrollByChapter?: Record<string, number>;
-            bookmarks?: Array<{ chapterId: string }>;
+    if (mode === 'chapter') {
+      try {
+        const rawProgress = localStorage.getItem('vanmaccac_reading_progress_v1');
+        if (rawProgress) {
+          const parsed = JSON.parse(rawProgress) as Record<
+            string,
+            {
+              lastChapterId?: string;
+              readChapterIds?: string[];
+              scrollByChapter?: Record<string, number>;
+              bookmarks?: Array<{ chapterId: string }>;
+            }
+          >;
+          const entry = parsed?.[novelId];
+          if (entry) {
+            if (entry.lastChapterId && affectedIds.has(entry.lastChapterId)) {
+              entry.lastChapterId = '';
+            }
+            if (Array.isArray(entry.readChapterIds)) {
+              entry.readChapterIds = entry.readChapterIds.filter((id) => !affectedIds.has(id));
+            }
+            if (entry.scrollByChapter) {
+              affectedIds.forEach((id) => {
+                if (entry.scrollByChapter && id in entry.scrollByChapter) {
+                  delete entry.scrollByChapter[id];
+                }
+              });
+            }
+            if (Array.isArray(entry.bookmarks)) {
+              entry.bookmarks = entry.bookmarks.filter((b) => !affectedIds.has(b.chapterId));
+            }
+            localStorage.setItem('vanmaccac_reading_progress_v1', JSON.stringify(parsed));
           }
-        >;
-        const entry = parsed?.[novelId];
-        if (entry) {
-          if (entry.lastChapterId === chapterId) entry.lastChapterId = '';
-          if (Array.isArray(entry.readChapterIds)) {
-            entry.readChapterIds = entry.readChapterIds.filter((id) => id !== chapterId);
-          }
-          if (entry.scrollByChapter && chapterId in entry.scrollByChapter) {
-            delete entry.scrollByChapter[chapterId];
-          }
-          if (Array.isArray(entry.bookmarks)) {
-            entry.bookmarks = entry.bookmarks.filter((b) => b.chapterId !== chapterId);
-          }
-          localStorage.setItem('vanmaccac_reading_progress_v1', JSON.stringify(parsed));
         }
+      } catch {
+        // ignore storage cleanup errors
       }
-    } catch {
-      // ignore storage cleanup errors
     }
+  };
+
+  const handleDeleteChapter = (
+    novelId: string,
+    chapterId: string,
+    mode: ChapterDeleteMode = 'chapter'
+  ) => {
+    handleDeleteChapters(novelId, [chapterId], mode);
   };
 
   const handleResplitNovel = (novelId: string): { added: number; total: number } => {
@@ -2823,7 +2960,13 @@ export default function App() {
             }}
             onDeleteNovel={handleDeleteNovel}
             onDeleteChapter={handleDeleteChapter}
+            onDeleteChapters={handleDeleteChapters}
             onResplitNovel={handleResplitNovel}
+            aiConfig={aiConfig}
+            glossary={glossary}
+            onKeyAttempts={handleKeyAttempts}
+            onUpdateNovelTitle={handleUpdateNovelTitle}
+            onUpdateChapterTitles={handleUpdateChapterTitles}
           />
         </div>
 
@@ -2856,6 +2999,7 @@ export default function App() {
             onKeyAttempts={handleKeyAttempts}
             onSyncProgress={isSupabaseConfigured ? handleSyncReadingProgress : undefined}
             externalProgressRevision={progressSyncRevision}
+            onDeleteChapter={isAdmin ? handleDeleteChapter : undefined}
           />
         )}
 
@@ -3184,7 +3328,17 @@ export default function App() {
           {deletedChapterUndo && (
             <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[60] flex flex-wrap items-center gap-3 px-4 py-2.5 rounded-xl border border-[#2C5E4F]/40 bg-[#141715] text-[#EAE6DF] shadow-xl text-xs">
               <span>
-                Đã xóa <strong>{deletedChapterUndo.chapter.title}</strong> ({deletedChapterUndo.novelTitle})
+                {deletedChapterUndo.mode === 'translated'
+                  ? 'Đã xóa bản dịch của '
+                  : deletedChapterUndo.mode === 'raw'
+                  ? 'Đã xóa bản Raw của '
+                  : 'Đã xóa '}
+                <strong>
+                  {deletedChapterUndo.entries.length === 1
+                    ? deletedChapterUndo.entries[0].chapter.title
+                    : `${deletedChapterUndo.entries.length} chương`}
+                </strong>{' '}
+                ({deletedChapterUndo.novelTitle})
               </span>
               <button
                 type="button"
@@ -3194,14 +3348,36 @@ export default function App() {
                     window.clearTimeout(undoDeleteTimerRef.current);
                     undoDeleteTimerRef.current = null;
                   }
+                  pendingDeleteUndoRef.current = null;
                   setNovels((prev) =>
                     prev.map((n) => {
                       if (n.id !== snap.novelId) return n;
-                      if (n.chapters.some((c) => c.id === snap.chapter.id)) return n;
-                      const nextChapters = [...n.chapters];
-                      const insertAt = Math.min(Math.max(0, snap.index), nextChapters.length);
-                      nextChapters.splice(insertAt, 0, snap.chapter);
-                      nextChapters.sort((a, b) => a.number - b.number);
+                      if (snap.mode === 'chapter') {
+                        const existingIds = new Set(n.chapters.map((c) => c.id));
+                        const nextChapters = [...n.chapters];
+                        const sortedEntries = [...snap.entries].sort((a, b) => a.index - b.index);
+                        for (const entry of sortedEntries) {
+                          if (existingIds.has(entry.chapter.id)) continue;
+                          const insertAt = Math.min(Math.max(0, entry.index), nextChapters.length);
+                          nextChapters.splice(insertAt, 0, entry.chapter);
+                          existingIds.add(entry.chapter.id);
+                        }
+                        nextChapters.sort((a, b) => a.number - b.number);
+                        return {
+                          ...n,
+                          updatedAt: Date.now(),
+                          syncStatus: n.syncStatus === 'local_only' ? 'local_only' : 'dirty',
+                          chapters: nextChapters,
+                        };
+                      }
+                      const snapMap = new Map(snap.entries.map((e) => [e.chapter.id, e.chapter]));
+                      const nextChapters = n.chapters.map((c) => {
+                        const orig = snapMap.get(c.id);
+                        if (!orig) return c;
+                        return snap.mode === 'translated'
+                          ? { ...c, translatedText: orig.translatedText, updatedAt: Date.now() }
+                          : { ...c, rawText: orig.rawText, updatedAt: Date.now() };
+                      });
                       return {
                         ...n,
                         updatedAt: Date.now(),
@@ -3223,9 +3399,12 @@ export default function App() {
                     window.clearTimeout(undoDeleteTimerRef.current);
                     undoDeleteTimerRef.current = null;
                   }
+                  const toCommit = pendingDeleteUndoRef.current;
+                  pendingDeleteUndoRef.current = null;
                   setDeletedChapterUndo(null);
+                  commitPendingChapterDelete(toCommit);
                 }}
-                aria-label="Đóng thông báo"
+                aria-label="Đóng và xác nhận xóa"
                 className="text-[#9D978E] hover:text-white cursor-pointer px-1"
               >
                 ×

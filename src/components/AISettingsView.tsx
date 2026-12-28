@@ -2625,10 +2625,10 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                 </label>
                 <input
                   type="number"
-                  min={600}
+                  min={400}
                   max={6000}
-                  step={200}
-                  value={aiConfig.indexTranslate?.chunkChars ?? 2200}
+                  step={100}
+                  value={aiConfig.indexTranslate?.chunkChars ?? 1000}
                   onChange={(e) => {
                     const nextVal = Number(e.target.value);
                     onChangeConfig((prev) => ({
@@ -2636,8 +2636,8 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                       indexTranslate: {
                         ...prev.indexTranslate,
                         chunkChars: Number.isFinite(nextVal)
-                          ? Math.min(6000, Math.max(600, Math.round(nextVal)))
-                          : 2200,
+                          ? Math.min(6000, Math.max(400, Math.round(nextVal)))
+                          : 1000,
                       },
                     }));
                   }}
@@ -2681,16 +2681,16 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                       model: DEFAULT_INDEX_TRANSLATE_MODEL,
                       apiKey: '',
                       temperature: 0.25,
-                      chunkChars: 2200,
+                      chunkChars: 1000,
                     },
                   }));
                   setErrorMsg(null);
-                  setStatusMsg('Đã khôi phục cấu hình mặc định Bilibili Index-Translate.');
+                  setStatusMsg('Đã khôi phục cấu hình tối ưu Index-Translate (1.000 ký tự/mảnh · streaming).');
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span>Khôi phục mặc định Bilibili</span>
+                <span>Khôi phục mặc định tối ưu</span>
               </button>
             </div>
           </div>

@@ -49,10 +49,12 @@ import {
   DEFAULT_INDEX_TRANSLATE_MODEL,
   DEFAULT_XIANXIA_MASTER_RULES,
   type KeyAttemptLog,
+  isTimeoutError,
   parseRawTermExtractionResponse,
   type RawExtractedTerm,
   runAICompletion,
   splitRawIntoChunks,
+  splitTextForAdaptiveRetry,
   TRANSLATION_STYLE_META,
 } from '../services/aiClient';
 import {
@@ -1425,7 +1427,8 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
       prompt: string,
       systemInstruction: string,
       aiOpts: AICompletionOptions,
-      onRetryNotice?: (msg: string) => void
+      onRetryNotice?: (msg: string) => void,
+      retryOpts?: { breakOnTimeout?: boolean }
     ) => {
       let lastErr: unknown = null;
       for (let attempt = 0; attempt <= 2; attempt++) {
@@ -1465,6 +1468,9 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
               adaptiveNote = `Gặp 429/503 — tự hạ còn ${effectiveWorkerLimit}/${targetWorkerCount} luồng`;
               syncProgressWorkers();
             }
+          }
+          if (retryOpts?.breakOnTimeout && isTimeoutError(err)) {
+            throw err;
           }
           if (attempt < 2 && isTransientError(err) && !cancelRef.current) {
             const waitMs = attempt === 0 ? 3000 : 6000;
@@ -1696,7 +1702,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
           const rawChunkLimit = currentProfile.chunkMaxChars || 3200;
           const chunkSize =
             activeProviderForChunk === 'index_translate'
-              ? Math.min(rawChunkLimit, aiConfig.indexTranslate?.chunkChars || 2200)
+              ? Math.min(rawChunkLimit, aiConfig.indexTranslate?.chunkChars || 1000)
               : activeProviderForChunk === 'free_openai'
               ? Math.min(rawChunkLimit, aiConfig.freeOpenAI?.chunkChars || 2400)
               : rawChunkLimit;
@@ -1775,6 +1781,154 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
           const shouldTranslateChapterTitle = hasNonVietnameseChapterTitle(ch.title);
           let translatedChapterTitle: string | undefined;
 
+          const translateChunkAdaptive = async (params: {
+            text: string;
+            context: string;
+            isFirstChunk: boolean;
+            startIndexOffset: number;
+            displayChunk: number;
+            depth?: number;
+          }): Promise<{
+            output: string;
+            provider: AIProviderType;
+            model: string;
+            usedFallback?: boolean;
+            title?: string;
+          } | null> => {
+            const depth = params.depth ?? 0;
+            const useCompact = activeProviderForChunk === 'index_translate' || depth > 0;
+            const halvesCandidate = depth < 2 ? splitTextForAdaptiveRetry(params.text) : null;
+            const effectiveContext =
+              useCompact && params.context.length > 320
+                ? params.context.slice(-320)
+                : params.context;
+            const { systemInstruction, prompt } = buildXianxiaTranslationPrompt(
+              params.text,
+              batchGlossary,
+              currentProfile.style,
+              {
+                customRules: currentProfile.customRules,
+                characterVoices: currentProfile.characterVoices,
+                characterPairs: currentProfile.characterPairs,
+                storyBible: rollingBibleRef.current || currentProfile.storyBible,
+                pronounMode: currentProfile.pronounMode,
+                hanVietLevel: currentProfile.hanVietLevel,
+                pacingMode: currentProfile.pacingMode,
+                previousContext: useContinuity ? effectiveContext : undefined,
+                chapterTitle: params.isFirstChunk ? ch.title : undefined,
+                chapterNumber: params.isFirstChunk ? ch.number : undefined,
+                translateChapterTitle: params.isFirstChunk && shouldTranslateChapterTitle,
+                referenceNovelTitle: activeRefSample?.novelTitle,
+                referenceTranslatedSample: activeRefSample?.translatedSample,
+                referenceRawSample: activeRefSample?.rawSample,
+                compactMode: useCompact,
+              }
+            );
+
+            try {
+              const res = await callWithRetry(
+                prompt,
+                systemInstruction,
+                {
+                  preferredSlot: workerSlot,
+                  startIndexOffset: params.startIndexOffset,
+                },
+                (retryMsg) => {
+                  activeWorkersMap.set(workerId, {
+                    workerId,
+                    chapterId: ch.id,
+                    chapterTitle: translatedChapterTitle || ch.title,
+                    providerLabel: workerProviderLabel,
+                    chunk: params.displayChunk,
+                    totalChunks: chunks.length,
+                    stage: 'retrying',
+                    note: retryMsg,
+                  });
+                  syncProgressWorkers();
+                },
+                { breakOnTimeout: Boolean(halvesCandidate) }
+              );
+              if (!res) return null;
+              setBatchTokenStats((prev) => ({
+                inputTokens: prev.inputTokens + estimateTokens(prompt + systemInstruction, true),
+                outputTokens: prev.outputTokens + estimateTokens(res.text, false),
+                calls: prev.calls + 1,
+              }));
+              let output = res.text.trim();
+              let extractedTitle: string | undefined;
+              if (params.isFirstChunk && shouldTranslateChapterTitle) {
+                const extracted = extractTranslatedChapterTitle(output, ch.number);
+                output = extracted.body;
+                if (extracted.title) {
+                  extractedTitle = extracted.title;
+                }
+              }
+              return {
+                output,
+                provider: res.provider,
+                model: res.model,
+                usedFallback: res.usedFallback,
+                title: extractedTitle,
+              };
+            } catch (err) {
+              if (!cancelRef.current && halvesCandidate && isTimeoutError(err)) {
+                const splitLabel = depth === 0 ? '504 · tự chẻ 2 mảnh' : '504 · chẻ sâu 4 mảnh';
+                activeWorkersMap.set(workerId, {
+                  workerId,
+                  chapterId: ch.id,
+                  chapterTitle: translatedChapterTitle || ch.title,
+                  providerLabel: workerProviderLabel,
+                  chunk: params.displayChunk,
+                  totalChunks: chunks.length,
+                  stage: 'retrying',
+                  note: splitLabel,
+                });
+                syncProgressWorkers();
+
+                const subOutputs: string[] = [];
+                let subContext = effectiveContext;
+                let lastMeta = {
+                  provider: activeProviderForChunk,
+                  model: workerSlot?.model || aiConfig.primarySlot.model,
+                  usedFallback: false as boolean | undefined,
+                };
+                let firstTitle: string | undefined;
+                for (let sIdx = 0; sIdx < halvesCandidate.length; sIdx++) {
+                  if (cancelRef.current) return null;
+                  const subRes = await translateChunkAdaptive({
+                    text: halvesCandidate[sIdx],
+                    context: subContext,
+                    isFirstChunk: params.isFirstChunk && sIdx === 0,
+                    startIndexOffset: params.startIndexOffset,
+                    displayChunk: params.displayChunk,
+                    depth: depth + 1,
+                  });
+                  if (!subRes) return null;
+                  if (subRes.title && !firstTitle) {
+                    firstTitle = subRes.title;
+                  }
+                  if (subRes.output.trim()) {
+                    subOutputs.push(subRes.output.trim());
+                    subContext = subRes.output.trim().slice(-320);
+                  }
+                  lastMeta = {
+                    provider: subRes.provider,
+                    model: subRes.model,
+                    usedFallback: subRes.usedFallback,
+                  };
+                }
+                return {
+                  output: subOutputs.join('\n\n'),
+                  provider: lastMeta.provider,
+                  model: lastMeta.model,
+                  usedFallback: lastMeta.usedFallback,
+                  title: firstTitle,
+                };
+              }
+              throw err;
+            }
+          };
+
           if (allowParallelChunks) {
             let chunkCursor = 0;
             let doneChunks = 0;
@@ -1789,61 +1943,17 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     : `[Cuối đoạn trước để nối mạch câu]:\n${chunks[cIdx - 1].slice(
                         -Math.min(450, contextLen)
                       )}`;
-                const { systemInstruction, prompt } = buildXianxiaTranslationPrompt(
-                  chunks[cIdx],
-                  batchGlossary,
-                  currentProfile.style,
-                  {
-                    customRules: currentProfile.customRules,
-                    characterVoices: currentProfile.characterVoices,
-                    characterPairs: currentProfile.characterPairs,
-                    storyBible: rollingBibleRef.current || currentProfile.storyBible,
-                    pronounMode: currentProfile.pronounMode,
-                    hanVietLevel: currentProfile.hanVietLevel,
-                    pacingMode: currentProfile.pacingMode,
-                    previousContext: useContinuity ? chunkContext : undefined,
-                    chapterTitle: cIdx === 0 ? ch.title : undefined,
-                    chapterNumber: cIdx === 0 ? ch.number : undefined,
-                    translateChapterTitle: cIdx === 0 && shouldTranslateChapterTitle,
-                    referenceNovelTitle: activeRefSample?.novelTitle,
-                    referenceTranslatedSample: activeRefSample?.translatedSample,
-                    referenceRawSample: activeRefSample?.rawSample,
-                  }
-                );
-                const res = await callWithRetry(
-                  prompt,
-                  systemInstruction,
-                  {
-                    preferredSlot: workerSlot,
-                    startIndexOffset: workerId - 1 + laneIdx,
-                  },
-                  (retryMsg) => {
-                    activeWorkersMap.set(workerId, {
-                      workerId,
-                      chapterId: ch.id,
-                      chapterTitle: translatedChapterTitle || ch.title,
-                      providerLabel: workerProviderLabel,
-                      chunk: doneChunks + 1,
-                      totalChunks: chunks.length,
-                      stage: 'retrying',
-                      note: retryMsg,
-                    });
-                    syncProgressWorkers();
-                  }
-                );
+                const res = await translateChunkAdaptive({
+                  text: chunks[cIdx],
+                  context: chunkContext,
+                  isFirstChunk: cIdx === 0,
+                  startIndexOffset: workerId - 1 + laneIdx,
+                  displayChunk: doneChunks + 1,
+                });
                 if (!res) break;
-                setBatchTokenStats((prev) => ({
-                  inputTokens: prev.inputTokens + estimateTokens(prompt + systemInstruction, true),
-                  outputTokens: prev.outputTokens + estimateTokens(res.text, false),
-                  calls: prev.calls + 1,
-                }));
-                let output = res.text.trim();
-                if (cIdx === 0 && shouldTranslateChapterTitle) {
-                  const extracted = extractTranslatedChapterTitle(output, ch.number);
-                  output = extracted.body;
-                  if (extracted.title) {
-                    translatedChapterTitle = extracted.title;
-                  }
+                let output = res.output;
+                if (cIdx === 0 && res.title) {
+                  translatedChapterTitle = res.title;
                 }
                 if (autoPostClean) {
                   output = normalizeCjkPunctuation(stripParentheticalHanziNotes(output));
@@ -1901,62 +2011,17 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   : prev
               );
 
-              const { systemInstruction, prompt } = buildXianxiaTranslationPrompt(
-                chunks[partIdx],
-                batchGlossary,
-                currentProfile.style,
-                {
-                  customRules: currentProfile.customRules,
-                  characterVoices: currentProfile.characterVoices,
-                  characterPairs: currentProfile.characterPairs,
-                  storyBible: rollingBibleRef.current || currentProfile.storyBible,
-                  pronounMode: currentProfile.pronounMode,
-                  hanVietLevel: currentProfile.hanVietLevel,
-                  pacingMode: currentProfile.pacingMode,
-                  previousContext: useContinuity ? localTail : undefined,
-                  chapterTitle: partIdx === 0 ? ch.title : undefined,
-                  chapterNumber: partIdx === 0 ? ch.number : undefined,
-                  translateChapterTitle: partIdx === 0 && shouldTranslateChapterTitle,
-                  referenceNovelTitle: activeRefSample?.novelTitle,
-                  referenceTranslatedSample: activeRefSample?.translatedSample,
-                  referenceRawSample: activeRefSample?.rawSample,
-                }
-              );
-
-              const res = await callWithRetry(
-                prompt,
-                systemInstruction,
-                {
-                  preferredSlot: workerSlot,
-                  startIndexOffset: workerId - 1,
-                },
-                (retryMsg) => {
-                  activeWorkersMap.set(workerId, {
-                    workerId,
-                    chapterId: ch.id,
-                    chapterTitle: translatedChapterTitle || ch.title,
-                    providerLabel: workerProviderLabel,
-                    chunk: partIdx + 1,
-                    totalChunks: chunks.length,
-                    stage: 'retrying',
-                    note: retryMsg,
-                  });
-                  syncProgressWorkers();
-                }
-              );
+              const res = await translateChunkAdaptive({
+                text: chunks[partIdx],
+                context: localTail,
+                isFirstChunk: partIdx === 0,
+                startIndexOffset: workerId - 1,
+                displayChunk: partIdx + 1,
+              });
               if (!res) break;
-              setBatchTokenStats((prev) => ({
-                inputTokens: prev.inputTokens + estimateTokens(prompt + systemInstruction, true),
-                outputTokens: prev.outputTokens + estimateTokens(res.text, false),
-                calls: prev.calls + 1,
-              }));
-              let output = res.text.trim();
-              if (partIdx === 0 && shouldTranslateChapterTitle) {
-                const extracted = extractTranslatedChapterTitle(output, ch.number);
-                output = extracted.body;
-                if (extracted.title) {
-                  translatedChapterTitle = extracted.title;
-                }
+              let output = res.output;
+              if (partIdx === 0 && res.title) {
+                translatedChapterTitle = res.title;
               }
               const usedLabel = `${res.provider.toUpperCase()} (${res.model}${
                 res.usedFallback ? ' · dự phòng' : ''

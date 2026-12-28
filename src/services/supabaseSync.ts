@@ -2261,7 +2261,117 @@ export async function updateNovelTitleUnified(
   return !error;
 }
 
+export async function deleteChaptersUnified(
+  userId: string | undefined,
+  novelId: string,
+  chapterIds: string[]
+): Promise<boolean> {
+  const uniqueIds = Array.from(new Set(chapterIds.map((id) => id.trim()).filter(Boolean)));
+  if (!novelId || uniqueIds.length === 0) return false;
+  try {
+    const caps = await getServerSyncCapabilities();
+    if (caps.serverSyncAvailable) {
+      await postAdminNovelSync<{ deleted: boolean; count: number }>({
+        action: 'delete_chapters',
+        novelId,
+        chapterIds: uniqueIds,
+      });
+      return true;
+    }
+  } catch {
+    // Fallback to direct Supabase client delete when signed in
+  }
+  if (!supabase || !userId) return false;
+  for (const batch of chunkArray(uniqueIds, 150)) {
+    const { error } = await supabase
+      .from('chapters')
+      .delete()
+      .eq('user_id', userId)
+      .eq('novel_id', novelId)
+      .in('id', batch);
+    if (error) return false;
+  }
+  return true;
+}
 
+export async function clearChaptersFieldUnified(
+  userId: string | undefined,
+  novelId: string,
+  chapterIds: string[],
+  field: 'raw' | 'translated'
+): Promise<boolean> {
+  const uniqueIds = Array.from(new Set(chapterIds.map((id) => id.trim()).filter(Boolean)));
+  if (!novelId || uniqueIds.length === 0) return false;
+  try {
+    const caps = await getServerSyncCapabilities();
+    if (caps.serverSyncAvailable) {
+      await postAdminNovelSync<{ updated: boolean; count: number }>({
+        action: 'clear_chapters_field',
+        novelId,
+        chapterIds: uniqueIds,
+        field,
+      });
+      return true;
+    }
+  } catch {
+    // Fallback to direct Supabase client update when signed in
+  }
+  if (!supabase || !userId) return false;
+  const patch =
+    field === 'raw'
+      ? { raw_text: '', updated_at: Date.now() }
+      : { translated_text: '', updated_at: Date.now() };
+  for (const batch of chunkArray(uniqueIds, 150)) {
+    const { error } = await supabase
+      .from('chapters')
+      .update(patch)
+      .eq('user_id', userId)
+      .eq('novel_id', novelId)
+      .in('id', batch);
+    if (error) return false;
+  }
+  return true;
+}
 
-
-
+export async function updateChapterTitlesUnified(
+  userId: string | undefined,
+  novelId: string,
+  chapterTitles: Array<{ id: string; title: string }>
+): Promise<boolean> {
+  const cleaned = chapterTitles
+    .map((item) => ({
+      id: item.id.trim(),
+      title: item.title.trim(),
+    }))
+    .filter((item) => item.id && item.title);
+  if (!novelId || cleaned.length === 0) return false;
+  try {
+    const caps = await getServerSyncCapabilities();
+    if (caps.serverSyncAvailable) {
+      await postAdminNovelSync<{ updated: boolean; count: number }>({
+        action: 'update_chapter_titles',
+        novelId,
+        chapterTitles: cleaned,
+      });
+      return true;
+    }
+  } catch {
+    // Fallback to direct Supabase client update when signed in
+  }
+  if (!supabase || !userId) return false;
+  const now = Date.now();
+  for (const batch of chunkArray(cleaned, 20)) {
+    const results = await Promise.all(
+      batch.map((item) =>
+        supabase!
+          .from('chapters')
+          .update({ title: item.title, updated_at: now })
+          .eq('user_id', userId)
+          .eq('novel_id', novelId)
+          .eq('id', item.id)
+      )
+    );
+    if (results.some((r) => r.error)) return false;
+  }
+  return true;
+}

@@ -334,11 +334,20 @@ function singleHttpsRequest(
       reqHeaders['Host'] = targetUrl.host;
     }
 
+    const idleTimeoutMs = Math.min(timeoutMs, 22000);
     let settled = false;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearTimers = () => {
+      clearTimeout(hardTimer);
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+    };
     const finishError = (err: Error) => {
       if (settled) return;
       settled = true;
-      clearTimeout(hardTimer);
+      clearTimers();
       reject(err);
     };
 
@@ -351,17 +360,30 @@ function singleHttpsRequest(
         headers: reqHeaders,
         family: resolvedIp ? undefined : 4,
         servername: targetUrl.hostname,
-        timeout: Math.min(timeoutMs, 15000),
+        timeout: idleTimeoutMs,
       },
       (res) => {
+        const resetIdleTimer = () => {
+          if (idleTimer) clearTimeout(idleTimer);
+          idleTimer = setTimeout(() => {
+            req.destroy(
+              Object.assign(
+                new Error(`Stream idle timeout sau ${Math.round(idleTimeoutMs / 1000)}s`),
+                { code: 'ETIMEDOUT' }
+              )
+            );
+          }, idleTimeoutMs);
+        };
+        resetIdleTimer();
         const chunks: Buffer[] = [];
         res.on('data', (chunk: Buffer | string) => {
+          resetIdleTimer();
           chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
         });
         res.on('end', () => {
           if (settled) return;
           settled = true;
-          clearTimeout(hardTimer);
+          clearTimers();
           const status = res.statusCode ?? 500;
           const contentTypeHeader = res.headers['content-type'];
           const contentType = Array.isArray(contentTypeHeader)
@@ -1288,11 +1310,13 @@ export async function handleIndexTranslateRequest(
       model,
       messages,
       temperature,
-      stream: false,
+      // Stream SSE so upstream starts emitting tokens quickly and resets idle socket timer
+      stream: true,
     });
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
+      Accept: 'text/event-stream, application/json',
       // Required by Bilibili Index-Translate WAF on the public preview endpoint
       'User-Agent': 'Index-Translate-Client/1.0',
     };
@@ -1302,7 +1326,8 @@ export async function handleIndexTranslateRequest(
       headers['Authorization'] = 'Bearer not-needed';
     }
 
-    const deadline = Date.now() + 48000;
+    // Keep total budget under Vercel Hobby's 60s hard ceiling
+    const deadline = Date.now() + 50000;
     const maxAttempts = 2;
     let lastStatus = 502;
     let lastErrorText = 'Index-Translate không phản hồi.';
@@ -1310,13 +1335,14 @@ export async function handleIndexTranslateRequest(
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       const remainingMs = deadline - Date.now();
-      if (remainingMs < 4000) {
+      if (remainingMs < 5000) {
         lastStatus = 504;
         lastErrorText = `Hết ngân sách thời gian request khi gọi Index-Translate (${model}).`;
         break;
       }
 
-      const timeoutMs = Math.min(34000, Math.max(6000, remainingMs - 1500));
+      const timeoutMs = Math.min(42000, Math.max(8000, remainingMs - 1500));
+      const attemptStartedAt = Date.now();
       try {
         const upstream = await xingchiHttpRequest(endpointUrl, {
           method: 'POST',
@@ -1398,11 +1424,16 @@ export async function handleIndexTranslateRequest(
         });
         return;
       } catch (err) {
+        const attemptElapsed = Date.now() - attemptStartedAt;
         lastStatus = 504;
         lastErrorText = sanitizeErrorDetail(
           err instanceof Error ? err.message : 'Lỗi kết nối tới Index-Translate.'
         );
-        if (attempt < maxAttempts && deadline - Date.now() > 8000) {
+        // Fail fast on slow timeouts so client adaptive splitter can halve the chunk immediately
+        if (attemptElapsed >= 16000) {
+          break;
+        }
+        if (attempt < maxAttempts && deadline - Date.now() > 10000) {
           await new Promise((resolve) => setTimeout(resolve, 700));
           continue;
         }

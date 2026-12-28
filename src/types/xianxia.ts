@@ -12,6 +12,7 @@ export type TranslationStyle =
 export type PronounMode = 'co_trang' | 'kiem_hiep' | 'linh_hoat' | 'do_thi';
 export type HanVietLevel = 'thuan_viet' | 'can_bang' | 'dam_han_viet';
 export type PacingMode = 'mac_dinh' | 'cham_rai' | 'nhanh_gon';
+export type ChapterDeleteMode = 'chapter' | 'translated' | 'raw';
 
 export interface CharacterPairRule {
   id: string;
@@ -180,6 +181,8 @@ export interface FreeOpenAIConfig {
   chunkChars: number;
   /** Snapshot riêng cho từng preset để đổi qua lại không bị mất URL / model / danh sách key */
   profiles?: Partial<Record<FreeOpenAIPresetId, FreeOpenAIProfile>>;
+  /** Tự động xoay sang preset miễn phí khác đã có key khi gặp lỗi / 429 / 504 */
+  autoRotatePresets?: boolean;
 }
 
 export interface AIModelSlot {

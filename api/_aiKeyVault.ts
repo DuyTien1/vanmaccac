@@ -568,8 +568,8 @@ function sanitizeSettingsPayload(raw: unknown): VaultSettingsPayload | null {
           : 'Index-Translate-35B-A3B',
       temperature: Number.isFinite(rawTemp) ? Math.min(1.2, Math.max(0, rawTemp)) : 0.25,
       chunkChars: Number.isFinite(rawChunk)
-        ? Math.min(6000, Math.max(600, Math.round(rawChunk)))
-        : 2200,
+        ? Math.min(6000, Math.max(400, Math.round(rawChunk)))
+        : 1000,
     },
     freeOpenAI: {
       presetId: freePresetId,

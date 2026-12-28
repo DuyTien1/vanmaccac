@@ -4,6 +4,7 @@ import {
   BookMarked,
   BookOpen,
   CheckCircle2,
+  CheckSquare,
   Cloud,
   CloudUpload,
   Database,
@@ -15,6 +16,7 @@ import {
   LayoutGrid,
   Library,
   List,
+  ListChecks,
   Loader2,
   Lock,
   Plus,
@@ -23,19 +25,38 @@ import {
   Search,
   SearchCheck,
   Sparkles,
+  Square,
   Star,
   Trash2,
   X,
 } from 'lucide-react';
 import type {
+  AIConfig,
   AppView,
   Chapter,
+  ChapterDeleteMode,
+  GlossaryEntry,
   LibraryReadingStatus,
   Novel,
   NovelMediaItem,
   NovelReadingProgress,
 } from '../types/xianxia';
+import { ChapterDeleteModal, formatChapterRangeLabel } from './ChapterDeleteModal';
 import type { RawNovelUpdateInfo } from '../services/chapterRawSource';
+import {
+  buildChapterTitleTranslationPrompt,
+  buildNovelTitleTranslationPrompt,
+  type KeyAttemptLog,
+  runAICompletion,
+} from '../services/aiClient';
+import { getEffectiveGlossaryForNovel } from '../utils/novelFrequency';
+import {
+  hasCjkChars,
+  hasNonVietnameseChapterTitle,
+  needsNovelTitleTranslation,
+  normalizeTranslatedChapterTitle,
+  normalizeTranslatedNovelTitle,
+} from '../utils/titleTranslator';
 import { countQuickHanziOccurrences } from '../utils/hanziScanner';
 import { detectChapterNumberGaps } from '../utils/chapterImporter';
 import {
@@ -142,8 +163,14 @@ interface LibraryViewProps {
   onSyncNovel?: (novelId: string) => void;
   onManageMedia?: (novelId: string) => void;
   onDeleteNovel: (novelId: string) => void;
-  onDeleteChapter: (novelId: string, chapterId: string) => void;
+  onDeleteChapter: (novelId: string, chapterId: string, mode?: ChapterDeleteMode) => void;
+  onDeleteChapters?: (novelId: string, chapterIds: string[], mode: ChapterDeleteMode) => void;
   onResplitNovel?: (novelId: string) => { added: number; total: number };
+  aiConfig?: AIConfig;
+  glossary?: GlossaryEntry[];
+  onKeyAttempts?: (attempts: KeyAttemptLog[]) => void;
+  onUpdateNovelTitle?: (novelId: string, nextTitle: string, preservedChineseTitle?: string) => void;
+  onUpdateChapterTitles?: (novelId: string, updates: Array<{ id: string; title: string }>) => void;
 }
 
 type CategoryFilter = 'all' | 'has_hanzi' | 'untranslated' | string;
@@ -183,11 +210,282 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
   onManageMedia,
   onDeleteNovel,
   onDeleteChapter,
+  onDeleteChapters,
   onResplitNovel,
+  aiConfig,
+  glossary = [],
+  onKeyAttempts,
+  onUpdateNovelTitle,
+  onUpdateChapterTitles,
 }) => {
   const [confirmNovelId, setConfirmNovelId] = useState<string | null>(null);
   const [confirmChapterKey, setConfirmChapterKey] = useState<string | null>(null);
+  const [selectModeNovelId, setSelectModeNovelId] = useState<string | null>(null);
+  const [selectedChapterIds, setSelectedChapterIds] = useState<Set<string>>(() => new Set());
+  const [lastSelectedChapterIdx, setLastSelectedChapterIdx] = useState<number | null>(null);
+  const [rangeFrom, setRangeFrom] = useState('');
+  const [rangeTo, setRangeTo] = useState('');
+  const [rangeOnlyDupes, setRangeOnlyDupes] = useState(false);
+  const [rangeNotice, setRangeNotice] = useState<string | null>(null);
+  const [deleteModalTarget, setDeleteModalTarget] = useState<{
+    novelId: string;
+    novelTitle: string;
+    chapters: Chapter[];
+    initialMode: ChapterDeleteMode;
+    clearSelectAfter: boolean;
+  } | null>(null);
   const [resplitNotices, setResplitNotices] = useState<Record<string, string>>({});
+  const [titleJob, setTitleJob] = useState<{
+    novelId: string;
+    done: number;
+    total: number;
+  } | null>(null);
+  const [titleFeedback, setTitleFeedback] = useState<Record<string, { kind: 'ok' | 'warn' | 'err'; text: string }>>({});
+  const titleCancelRef = useRef(false);
+
+  const handleBatchTranslateTitles = async (novel: Novel) => {
+    if (!isAdmin || !aiConfig || !onUpdateChapterTitles || titleJob) return;
+    const needNovel = Boolean(onUpdateNovelTitle && needsNovelTitleTranslation(novel));
+    const pendingChapters = novel.chapters.filter((ch) => hasNonVietnameseChapterTitle(ch.title));
+    const total = (needNovel ? 1 : 0) + pendingChapters.length;
+    if (total === 0) return;
+
+    titleCancelRef.current = false;
+    setTitleJob({ novelId: novel.id, done: 0, total });
+    setTitleFeedback((prev) => {
+      const next = { ...prev };
+      delete next[novel.id];
+      return next;
+    });
+
+    const novelGlossary = getEffectiveGlossaryForNovel(glossary, novel.id);
+    let done = 0;
+    let updatedCount = 0;
+    let failedCount = 0;
+    let novelTitleUpdated = false;
+    let lastError = '';
+
+    if (needNovel && onUpdateNovelTitle) {
+      const sourceZh =
+        (novel.chineseTitle && hasCjkChars(novel.chineseTitle) ? novel.chineseTitle : novel.title).trim();
+      try {
+        const { systemInstruction, prompt } = buildNovelTitleTranslationPrompt({
+          chineseTitle: sourceZh,
+          currentTitle: novel.title,
+          synopsis: novel.synopsis,
+          glossary: novelGlossary,
+        });
+        const res = await runAICompletion(prompt, systemInstruction, aiConfig, onKeyAttempts);
+        const translated = normalizeTranslatedNovelTitle(res.text);
+        if (translated && !hasCjkChars(translated)) {
+          onUpdateNovelTitle(novel.id, translated, hasCjkChars(sourceZh) ? sourceZh : undefined);
+          novelTitleUpdated = true;
+          updatedCount += 1;
+        } else {
+          failedCount += 1;
+        }
+      } catch (err) {
+        failedCount += 1;
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+      done += 1;
+      setTitleJob({ novelId: novel.id, done, total });
+    }
+
+    const buffer: Array<{ id: string; title: string }> = [];
+    const flushBuffer = () => {
+      if (buffer.length === 0) return;
+      const batch = buffer.splice(0, buffer.length);
+      onUpdateChapterTitles(novel.id, batch);
+    };
+
+    let nextIdx = 0;
+    const workerCount = Math.min(2, pendingChapters.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (!titleCancelRef.current) {
+        const currentIdx = nextIdx;
+        nextIdx += 1;
+        if (currentIdx >= pendingChapters.length) break;
+        const ch = pendingChapters[currentIdx];
+        try {
+          const { systemInstruction, prompt } = buildChapterTitleTranslationPrompt({
+            chapterNumber: ch.number,
+            rawTitle: ch.title,
+            glossary: novelGlossary,
+          });
+          const res = await runAICompletion(prompt, systemInstruction, aiConfig, onKeyAttempts);
+          const translated = normalizeTranslatedChapterTitle(res.text, ch.number);
+          if (translated && !hasCjkChars(translated)) {
+            buffer.push({ id: ch.id, title: translated });
+            updatedCount += 1;
+            if (buffer.length >= 5) {
+              flushBuffer();
+            }
+          } else {
+            failedCount += 1;
+          }
+        } catch (err) {
+          failedCount += 1;
+          lastError = err instanceof Error ? err.message : String(err);
+        } finally {
+          done += 1;
+          setTitleJob({ novelId: novel.id, done, total });
+        }
+      }
+    });
+
+    await Promise.all(workers);
+    flushBuffer();
+
+    const stopped = titleCancelRef.current;
+    setTitleJob(null);
+    titleCancelRef.current = false;
+
+    const parts: string[] = [];
+    if (novelTitleUpdated) parts.push('đã Việt hóa tên truyện');
+    const chapterOk = novelTitleUpdated ? updatedCount - 1 : updatedCount;
+    if (chapterOk > 0) parts.push(`${chapterOk} tên chương`);
+    let kind: 'ok' | 'warn' | 'err' = 'ok';
+    let text = '';
+    if (stopped) {
+      kind = 'warn';
+      text = `Đã dừng. Đã cập nhật ${parts.length > 0 ? parts.join(' & ') : '0 mục'}.`;
+    } else if (failedCount > 0 && updatedCount === 0) {
+      kind = 'err';
+      text = `Chưa dịch được tiêu đề${lastError ? `: ${lastError.slice(0, 120)}` : '.'}`;
+    } else if (failedCount > 0) {
+      kind = 'warn';
+      text = `Đã dịch ${parts.join(' & ')}, còn ${failedCount} mục lỗi hoặc sót Hán tự.`;
+    } else {
+      kind = 'ok';
+      text = `Đã dịch xong ${parts.join(' & ')}.`;
+    }
+    setTitleFeedback((prev) => ({ ...prev, [novel.id]: { kind, text } }));
+  };
+
+  const exitChapterSelectMode = () => {
+    setSelectModeNovelId(null);
+    setSelectedChapterIds(new Set());
+    setLastSelectedChapterIdx(null);
+    setRangeFrom('');
+    setRangeTo('');
+    setRangeOnlyDupes(false);
+    setRangeNotice(null);
+  };
+
+  useEffect(() => {
+    if (!selectModeNovelId || deleteModalTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        exitChapterSelectMode();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectModeNovelId, deleteModalTarget]);
+
+  const enterChapterSelectMode = (novelId: string) => {
+    setConfirmChapterKey(null);
+    setSelectModeNovelId(novelId);
+    setSelectedChapterIds(new Set());
+    setLastSelectedChapterIdx(null);
+    setRangeFrom('');
+    setRangeTo('');
+    setRangeOnlyDupes(false);
+    setRangeNotice(null);
+  };
+
+  const toggleChapterSelection = (novel: Novel, rowIdx: number, chapterId: string, shiftKey: boolean) => {
+    setRangeNotice(null);
+    setSelectedChapterIds((prev) => {
+      const next = new Set(prev);
+      const shouldSelect = !prev.has(chapterId);
+      if (shiftKey && lastSelectedChapterIdx !== null) {
+        const start = Math.min(lastSelectedChapterIdx, rowIdx);
+        const end = Math.max(lastSelectedChapterIdx, rowIdx);
+        for (let k = start; k <= end; k++) {
+          const item = novel.chapters[k];
+          if (!item) continue;
+          if (shouldSelect) next.add(item.id);
+          else next.delete(item.id);
+        }
+      } else {
+        if (shouldSelect) next.add(chapterId);
+        else next.delete(chapterId);
+      }
+      return next;
+    });
+    setLastSelectedChapterIdx(rowIdx);
+  };
+
+  const applyRangeSelection = (novel: Novel) => {
+    const rawFrom = rangeFrom.trim();
+    const rawTo = rangeTo.trim();
+    if (!rawFrom && !rawTo && !rangeOnlyDupes) {
+      setRangeNotice('Nhập số chương bắt đầu hoặc kết thúc.');
+      return;
+    }
+    const nums = novel.chapters.map((c) => c.number);
+    const minAll = nums.length > 0 ? Math.min(...nums) : 0;
+    const maxAll = nums.length > 0 ? Math.max(...nums) : 0;
+    let fromNum = rawFrom ? Number(rawFrom) : minAll;
+    let toNum = rawTo ? Number(rawTo) : maxAll;
+    if (!Number.isFinite(fromNum) || !Number.isFinite(toNum)) {
+      setRangeNotice('Số chương không hợp lệ.');
+      return;
+    }
+    if (fromNum > toNum) {
+      const tmp = fromNum;
+      fromNum = toNum;
+      toNum = tmp;
+    }
+
+    const seenNumbers = new Set<number>();
+    const matchedIds: string[] = [];
+    for (const ch of novel.chapters) {
+      const inRange = ch.number >= fromNum && ch.number <= toNum;
+      const isDupe = seenNumbers.has(ch.number);
+      seenNumbers.add(ch.number);
+      if (!inRange) continue;
+      if (rangeOnlyDupes && !isDupe) continue;
+      matchedIds.push(ch.id);
+    }
+
+    setSelectedChapterIds(new Set(matchedIds));
+    setLastSelectedChapterIdx(null);
+    if (matchedIds.length === 0) {
+      setRangeNotice(
+        rangeOnlyDupes
+          ? `Không có bản trùng nào trong Ch.${fromNum}–Ch.${toNum}.`
+          : `Không tìm thấy chương nào trong Ch.${fromNum}–Ch.${toNum}.`
+      );
+    } else {
+      setRangeNotice(
+        `Đã chọn ${matchedIds.length} chương${rangeOnlyDupes ? ' (chỉ bản trùng)' : ''} trong Ch.${fromNum}–Ch.${toNum}.`
+      );
+    }
+  };
+
+  const applyQuickSelection = (
+    novel: Novel,
+    kind: 'all' | 'untranslated' | 'translated' | 'none'
+  ) => {
+    setRangeNotice(null);
+    setLastSelectedChapterIdx(null);
+    if (kind === 'none') {
+      setSelectedChapterIds(new Set());
+      return;
+    }
+    const ids = novel.chapters
+      .filter((ch) => {
+        if (kind === 'all') return true;
+        const hasTrans = ch.translatedText.trim().length > 0;
+        return kind === 'translated' ? hasTrans : !hasTrans;
+      })
+      .map((ch) => ch.id);
+    setSelectedChapterIds(new Set(ids));
+    setRangeNotice(`Đã chọn ${ids.length} chương.`);
+  };
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [layoutMode, setLayoutMode] = useState<LibraryLayoutMode>(() => {
@@ -2487,144 +2785,470 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                           )}
                         </div>
                       ) : (
-                        <div className="max-h-60 overflow-y-auto divide-y divide-[var(--line)]">
-                          {novel.chapters
-                            .slice(0, visibleChapterLimits[novel.id] ?? INITIAL_VISIBLE_CHAPTERS)
-                            .map((ch) => {
-                            const hasTrans = ch.translatedText.trim().length > 0;
-                            const leftover = metrics?.chapterHanziMap.get(ch.id) ?? 0;
-                            const rowKey = `${novel.id}:${ch.id}`;
-                            const isConfirmingChapter = confirmChapterKey === rowKey;
+                        (() => {
+                          const isSelectingThisNovel = isAdmin && selectModeNovelId === novel.id;
+                          const seenNumForBadge = new Set<number>();
+                          let duplicateChapterCount = 0;
+                          for (const c of novel.chapters) {
+                            if (seenNumForBadge.has(c.number)) duplicateChapterCount++;
+                            else seenNumForBadge.add(c.number);
+                          }
+                          const selectedChaptersList = isSelectingThisNovel
+                            ? novel.chapters.filter((c) => selectedChapterIds.has(c.id))
+                            : [];
+                          const visibleSlice = novel.chapters.slice(
+                            0,
+                            visibleChapterLimits[novel.id] ?? INITIAL_VISIBLE_CHAPTERS
+                          );
+                          const needNovelTitle = Boolean(
+                            onUpdateNovelTitle && needsNovelTitleTranslation(novel)
+                          );
+                          const pendingTitleCount =
+                            (needNovelTitle ? 1 : 0) +
+                            novel.chapters.filter((c) => hasNonVietnameseChapterTitle(c.title)).length;
+                          const isTranslatingThisNovelTitles = titleJob?.novelId === novel.id;
+                          const activeTitleNotice = titleFeedback[novel.id];
 
-                            return (
-                              <div
-                                key={ch.id}
-                                className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-[var(--card)] transition-colors"
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => onSelectChapter(novel.id, ch.id, 'reader')}
-                                  className="text-left min-w-0 flex-1 flex items-center gap-2.5 cursor-pointer"
-                                >
-                                  <span className="text-[13.5px] font-medium text-[var(--ink)] truncate">
-                                    {ch.title}
-                                  </span>
-                                  {!hasTrans ? (
-                                    <span className="text-xs text-[var(--muted)] shrink-0">
-                                      {isAdmin ? 'Chưa dịch' : 'Bản gốc'}
+                          return (
+                            <>
+                              {/* Compact Drawer Header / Select Mode Controls */}
+                              <div className="px-3.5 py-2 border-b border-[var(--line)] bg-[var(--card)]/75 space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                  <div className="flex items-center gap-2 text-[var(--muted)] tabular-nums">
+                                    <span className="font-medium text-[var(--ink)]">
+                                      {novel.chapters.length} chương
                                     </span>
-                                  ) : isAdmin && leftover > 0 ? (
-                                    <span className="text-xs font-medium text-[var(--bad)] tabular-nums shrink-0">
-                                      {leftover} sót
-                                    </span>
-                                  ) : (
-                                    <span className="text-xs font-medium text-[var(--good)] shrink-0 inline-flex items-center gap-1">
-                                      <CheckCircle2 className="w-3 h-3" />
-                                      <span>{isAdmin ? 'Thuần Việt' : 'Đã dịch'}</span>
-                                    </span>
+                                    {isAdmin && duplicateChapterCount > 0 && (
+                                      <span className="text-[var(--warn)] font-medium">
+                                        · {duplicateChapterCount} trùng số
+                                      </span>
+                                    )}
+                                  </div>
+                                  {isAdmin && (
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {aiConfig && onUpdateChapterTitles && (isTranslatingThisNovelTitles || pendingTitleCount > 0) && (
+                                        isTranslatingThisNovelTitles ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              titleCancelRef.current = true;
+                                            }}
+                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-text)] hover:opacity-85 cursor-pointer tabular-nums"
+                                            title="Dừng dịch tiêu đề"
+                                          >
+                                            <Loader2 className="w-3 h-3 animate-spin" />
+                                            <span>
+                                              {titleJob.done}/{titleJob.total} · Dừng
+                                            </span>
+                                          </button>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            disabled={Boolean(titleJob)}
+                                            onClick={() => void handleBatchTranslateTitles(novel)}
+                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border border-[var(--accent)]/35 text-[var(--accent-text)] hover:bg-[var(--accent-soft)] disabled:opacity-50 cursor-pointer tabular-nums"
+                                            title="Dịch hàng loạt tên truyện và các tên chương còn chữ Hán"
+                                          >
+                                            <Languages className="w-3 h-3" />
+                                            <span>Dịch tiêu đề ({pendingTitleCount})</span>
+                                          </button>
+                                        )
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          isSelectingThisNovel
+                                            ? exitChapterSelectMode()
+                                            : enterChapterSelectMode(novel.id)
+                                        }
+                                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors cursor-pointer ${
+                                          isSelectingThisNovel
+                                            ? 'bg-[var(--card-2)] border border-[var(--line-2)] text-[var(--ink)]'
+                                            : 'border border-[var(--line-2)] text-[var(--muted)] hover:text-[var(--bad)] hover:border-[var(--bad)]/40'
+                                        }`}
+                                      >
+                                        {isSelectingThisNovel ? (
+                                          <>
+                                            <X className="w-3 h-3" />
+                                            <span>Xong</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <ListChecks className="w-3 h-3" />
+                                            <span>Chọn xóa</span>
+                                          </>
+                                        )}
+                                      </button>
+                                    </div>
                                   )}
-                                </button>
+                                </div>
 
-                                {isAdmin && isConfirmingChapter ? (
-                                  <div className="flex items-center gap-1.5 shrink-0 text-[11px]">
+                                {activeTitleNotice && (
+                                  <div
+                                    className={`flex items-center justify-between gap-2 px-2.5 py-1 rounded-md text-[11px] ${
+                                      activeTitleNotice.kind === 'err'
+                                        ? 'bg-[var(--bad)]/10 text-[var(--bad)]'
+                                        : activeTitleNotice.kind === 'warn'
+                                        ? 'bg-[var(--warn)]/10 text-[var(--warn)]'
+                                        : 'bg-[var(--good)]/10 text-[var(--good)]'
+                                    }`}
+                                  >
+                                    <span className="truncate">{activeTitleNotice.text}</span>
                                     <button
                                       type="button"
-                                      onClick={() => {
-                                        onDeleteChapter(novel.id, ch.id);
-                                        setConfirmChapterKey(null);
-                                      }}
-                                      className="px-2.5 py-0.5 rounded-full bg-[var(--bad)] text-white font-semibold cursor-pointer"
+                                      onClick={() =>
+                                        setTitleFeedback((prev) => {
+                                          const next = { ...prev };
+                                          delete next[novel.id];
+                                          return next;
+                                        })
+                                      }
+                                      className="shrink-0 opacity-75 hover:opacity-100 cursor-pointer"
+                                      aria-label="Đóng thông báo"
                                     >
-                                      Xóa
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmChapterKey(null)}
-                                      className="px-2.5 py-0.5 rounded-full border border-[var(--line-2)] text-[var(--muted)] cursor-pointer"
-                                    >
-                                      Hủy
+                                      <X className="w-3 h-3" />
                                     </button>
                                   </div>
-                                ) : (
-                                  <div className="flex items-center gap-3 shrink-0">
-                                    {isAdmin && (
+                                )}
+
+                                {isSelectingThisNovel && (
+                                  <div className="space-y-2 pt-0.5">
+                                    {/* Row 1: Quick select filters */}
+                                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                                       <button
                                         type="button"
-                                        onClick={() => onSelectChapter(novel.id, ch.id, 'auditor')}
-                                        className="text-xs font-semibold text-[var(--muted)] hover:text-[var(--bad)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                                        onClick={() => applyQuickSelection(novel, 'all')}
+                                        className="px-2 py-0.5 rounded-md border border-[var(--line-2)] bg-[var(--card)] hover:bg-[var(--card-2)] text-[var(--ink)] font-medium cursor-pointer"
                                       >
-                                        Rà soát
+                                        Tất cả
                                       </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() => onSelectChapter(novel.id, ch.id, 'reader')}
-                                      className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-text)] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-                                    >
-                                      <span>Đọc</span>
-                                      <ArrowRight className="w-3 h-3" />
-                                    </button>
-                                    {isAdmin && (
                                       <button
                                         type="button"
-                                        onClick={() => setConfirmChapterKey(rowKey)}
-                                        title="Xóa chương này"
-                                        aria-label={`Xóa ${ch.title}`}
-                                        className="p-1 rounded-full text-[var(--muted)] hover:text-[var(--bad)] transition-colors cursor-pointer"
+                                        onClick={() => applyQuickSelection(novel, 'untranslated')}
+                                        className="px-2 py-0.5 rounded-md border border-[var(--line-2)] bg-[var(--card)] hover:bg-[var(--card-2)] text-[var(--muted)] hover:text-[var(--ink)] font-medium cursor-pointer"
                                       >
-                                        <Trash2 className="w-3.5 h-3.5" />
+                                        Chưa dịch
                                       </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => applyQuickSelection(novel, 'translated')}
+                                        className="px-2 py-0.5 rounded-md border border-[var(--line-2)] bg-[var(--card)] hover:bg-[var(--card-2)] text-[var(--good)] font-medium cursor-pointer"
+                                      >
+                                        Đã dịch
+                                      </button>
+                                      {selectedChapterIds.size > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => applyQuickSelection(novel, 'none')}
+                                          className="px-2 py-0.5 rounded-md text-[var(--muted)] hover:text-[var(--ink)] font-medium cursor-pointer"
+                                        >
+                                          Bỏ chọn
+                                        </button>
+                                      )}
+                                      <span className="ml-auto text-[10px] text-[var(--muted)] hidden sm:inline">
+                                        Giữ Shift + nhấp để chọn nối tiếp
+                                      </span>
+                                    </div>
+
+                                    {/* Row 2: Range selector (scans all chapters, including collapsed ones) */}
+                                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                      <span className="text-[var(--muted)] font-medium">Từ</span>
+                                      <input
+                                        type="number"
+                                        inputMode="numeric"
+                                        min={0}
+                                        value={rangeFrom}
+                                        onChange={(e) => setRangeFrom(e.target.value)}
+                                        placeholder="Đầu"
+                                        className="w-16 h-7 px-2 rounded-lg border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] text-xs tabular-nums focus:outline-none focus:border-[var(--accent)]"
+                                      />
+                                      <span className="text-[var(--muted)]">→</span>
+                                      <input
+                                        type="number"
+                                        inputMode="numeric"
+                                        min={0}
+                                        value={rangeTo}
+                                        onChange={(e) => setRangeTo(e.target.value)}
+                                        placeholder="Cuối"
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') applyRangeSelection(novel);
+                                        }}
+                                        className="w-16 h-7 px-2 rounded-lg border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] text-xs tabular-nums focus:outline-none focus:border-[var(--accent)]"
+                                      />
+                                      {duplicateChapterCount > 0 && (
+                                        <label className="inline-flex items-center gap-1 px-1.5 text-[11px] text-[var(--warn)] cursor-pointer select-none">
+                                          <input
+                                            type="checkbox"
+                                            checked={rangeOnlyDupes}
+                                            onChange={(e) => setRangeOnlyDupes(e.target.checked)}
+                                            className="accent-[var(--warn)]"
+                                          />
+                                          <span>Chỉ bản trùng</span>
+                                        </label>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => applyRangeSelection(novel)}
+                                        className="h-7 px-2.5 rounded-lg bg-[var(--accent)] text-white font-semibold hover:opacity-90 cursor-pointer whitespace-nowrap"
+                                      >
+                                        Chọn khoảng
+                                      </button>
+                                    </div>
+
+                                    {rangeNotice && (
+                                      <div className="text-[11px] text-[var(--accent-text)] font-medium">
+                                        {rangeNotice}
+                                      </div>
                                     )}
                                   </div>
                                 )}
                               </div>
-                            );
-                          })}
-                          {novel.chapters.length >
-                            (visibleChapterLimits[novel.id] ?? INITIAL_VISIBLE_CHAPTERS) && (
-                            <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-[var(--card)]/70 text-xs">
-                              <span className="text-[var(--muted)] tabular-nums">
-                                Đang hiện{' '}
-                                {visibleChapterLimits[novel.id] ?? INITIAL_VISIBLE_CHAPTERS}/
-                                {novel.chapters.length} chương
-                              </span>
-                              <div className="flex items-center gap-3">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setVisibleChapterLimits((prev) => ({
-                                      ...prev,
-                                      [novel.id]:
-                                        (prev[novel.id] ?? INITIAL_VISIBLE_CHAPTERS) +
-                                        CHAPTER_EXPAND_STEP,
-                                    }))
-                                  }
-                                  className="font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
-                                >
-                                  Hiện thêm{' '}
-                                  {Math.min(
-                                    CHAPTER_EXPAND_STEP,
-                                    novel.chapters.length -
-                                      (visibleChapterLimits[novel.id] ?? INITIAL_VISIBLE_CHAPTERS)
-                                  )}{' '}
-                                  chương
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setVisibleChapterLimits((prev) => ({
-                                      ...prev,
-                                      [novel.id]: novel.chapters.length,
-                                    }))
-                                  }
-                                  className="text-[var(--muted)] hover:text-[var(--ink)] hover:underline cursor-pointer"
-                                >
-                                  Hiện tất cả
-                                </button>
+
+                              <div
+                                className={`${
+                                  isSelectingThisNovel ? 'max-h-72' : 'max-h-60'
+                                } overflow-y-auto divide-y divide-[var(--line)]`}
+                              >
+                                {visibleSlice.map((ch, rowIdx) => {
+                                  const hasTrans = ch.translatedText.trim().length > 0;
+                                  const hasRaw = ch.rawText.trim().length > 0;
+                                  const leftover = metrics?.chapterHanziMap.get(ch.id) ?? 0;
+                                  const rowKey = `${novel.id}:${ch.id}`;
+                                  const isConfirmingChapter = confirmChapterKey === rowKey;
+                                  const isSelected =
+                                    isSelectingThisNovel && selectedChapterIds.has(ch.id);
+
+                                  return (
+                                    <div
+                                      key={ch.id}
+                                      onClick={
+                                        isSelectingThisNovel
+                                          ? (e) =>
+                                              toggleChapterSelection(
+                                                novel,
+                                                rowIdx,
+                                                ch.id,
+                                                e.shiftKey
+                                              )
+                                          : undefined
+                                      }
+                                      className={`flex items-center justify-between gap-3 px-4 py-2.5 transition-colors ${
+                                        isSelectingThisNovel
+                                          ? isSelected
+                                            ? 'bg-[var(--bad)]/8 hover:bg-[var(--bad)]/12 cursor-pointer select-none'
+                                            : 'hover:bg-[var(--card)] cursor-pointer select-none'
+                                          : 'hover:bg-[var(--card)]'
+                                      }`}
+                                    >
+                                      {isSelectingThisNovel ? (
+                                        <div className="min-w-0 flex-1 flex items-center gap-2.5">
+                                          {isSelected ? (
+                                            <CheckSquare className="w-4 h-4 text-[var(--bad)] shrink-0" />
+                                          ) : (
+                                            <Square className="w-4 h-4 text-[var(--muted)] shrink-0" />
+                                          )}
+                                          <span className="text-[13.5px] font-medium text-[var(--ink)] truncate">
+                                            {ch.title}
+                                          </span>
+                                          {!hasTrans ? (
+                                            <span className="text-xs text-[var(--muted)] shrink-0">
+                                              Chưa dịch
+                                            </span>
+                                          ) : (
+                                            <span className="text-xs font-medium text-[var(--good)] shrink-0 inline-flex items-center gap-1">
+                                              <CheckCircle2 className="w-3 h-3" />
+                                              <span>Đã dịch</span>
+                                            </span>
+                                          )}
+                                          {hasRaw && hasTrans && (
+                                            <span className="text-[10px] text-[var(--muted)] shrink-0 hidden sm:inline">
+                                              +Raw
+                                            </span>
+                                          )}
+                                        </div>
+                                      ) : (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() => onSelectChapter(novel.id, ch.id, 'reader')}
+                                            className="text-left min-w-0 flex-1 flex items-center gap-2.5 cursor-pointer"
+                                          >
+                                            <span className="text-[13.5px] font-medium text-[var(--ink)] truncate">
+                                              {ch.title}
+                                            </span>
+                                            {!hasTrans ? (
+                                              <span className="text-xs text-[var(--muted)] shrink-0">
+                                                {isAdmin ? 'Chưa dịch' : 'Bản gốc'}
+                                              </span>
+                                            ) : isAdmin && leftover > 0 ? (
+                                              <span className="text-xs font-medium text-[var(--bad)] tabular-nums shrink-0">
+                                                {leftover} sót
+                                              </span>
+                                            ) : (
+                                              <span className="text-xs font-medium text-[var(--good)] shrink-0 inline-flex items-center gap-1">
+                                                <CheckCircle2 className="w-3 h-3" />
+                                                <span>{isAdmin ? 'Thuần Việt' : 'Đã dịch'}</span>
+                                              </span>
+                                            )}
+                                          </button>
+
+                                          {isAdmin && isConfirmingChapter ? (
+                                            <div className="flex items-center gap-1.5 shrink-0 text-[11px]">
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  onDeleteChapter(novel.id, ch.id, 'chapter');
+                                                  setConfirmChapterKey(null);
+                                                }}
+                                                className="px-2.5 py-0.5 rounded-full bg-[var(--bad)] text-white font-semibold cursor-pointer"
+                                              >
+                                                Xóa
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => setConfirmChapterKey(null)}
+                                                className="px-2.5 py-0.5 rounded-full border border-[var(--line-2)] text-[var(--muted)] cursor-pointer"
+                                              >
+                                                Hủy
+                                              </button>
+                                            </div>
+                                          ) : (
+                                            <div className="flex items-center gap-3 shrink-0">
+                                              {isAdmin && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    onSelectChapter(novel.id, ch.id, 'auditor')
+                                                  }
+                                                  className="text-xs font-semibold text-[var(--muted)] hover:text-[var(--bad)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                                                >
+                                                  Rà soát
+                                                </button>
+                                              )}
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  onSelectChapter(novel.id, ch.id, 'reader')
+                                                }
+                                                className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-text)] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                                              >
+                                                <span>Đọc</span>
+                                                <ArrowRight className="w-3 h-3" />
+                                              </button>
+                                              {isAdmin && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    if (hasRaw && hasTrans) {
+                                                      setDeleteModalTarget({
+                                                        novelId: novel.id,
+                                                        novelTitle: novel.title,
+                                                        chapters: [ch],
+                                                        initialMode: 'chapter',
+                                                        clearSelectAfter: false,
+                                                      });
+                                                    } else {
+                                                      setConfirmChapterKey(rowKey);
+                                                    }
+                                                  }}
+                                                  title="Xóa chương này"
+                                                  aria-label={`Xóa ${ch.title}`}
+                                                  className="p-1 rounded-full text-[var(--muted)] hover:text-[var(--bad)] transition-colors cursor-pointer"
+                                                >
+                                                  <Trash2 className="w-3.5 h-3.5" />
+                                                </button>
+                                              )}
+                                            </div>
+                                          )}
+                                        </>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                                {novel.chapters.length >
+                                  (visibleChapterLimits[novel.id] ?? INITIAL_VISIBLE_CHAPTERS) && (
+                                  <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-[var(--card)]/70 text-xs">
+                                    <span className="text-[var(--muted)] tabular-nums">
+                                      Đang hiện{' '}
+                                      {visibleChapterLimits[novel.id] ?? INITIAL_VISIBLE_CHAPTERS}/
+                                      {novel.chapters.length} chương
+                                    </span>
+                                    <div className="flex items-center gap-3">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setVisibleChapterLimits((prev) => ({
+                                            ...prev,
+                                            [novel.id]:
+                                              (prev[novel.id] ?? INITIAL_VISIBLE_CHAPTERS) +
+                                              CHAPTER_EXPAND_STEP,
+                                          }))
+                                        }
+                                        className="font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
+                                      >
+                                        Hiện thêm{' '}
+                                        {Math.min(
+                                          CHAPTER_EXPAND_STEP,
+                                          novel.chapters.length -
+                                            (visibleChapterLimits[novel.id] ??
+                                              INITIAL_VISIBLE_CHAPTERS)
+                                        )}{' '}
+                                        chương
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setVisibleChapterLimits((prev) => ({
+                                            ...prev,
+                                            [novel.id]: novel.chapters.length,
+                                          }))
+                                        }
+                                        className="text-[var(--muted)] hover:text-[var(--ink)] hover:underline cursor-pointer"
+                                      >
+                                        Hiện tất cả
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
                               </div>
-                            </div>
-                          )}
-                        </div>
+
+                              {/* Contextual Bottom Delete Action Bar */}
+                              {isSelectingThisNovel && selectedChaptersList.length > 0 && (
+                                <div className="px-3.5 py-2.5 border-t border-[var(--bad)]/25 bg-[var(--bad)]/8 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                  <span className="font-medium text-[var(--ink)] tabular-nums">
+                                    Đã chọn <strong>{selectedChaptersList.length}</strong> chương (
+                                    {formatChapterRangeLabel(selectedChaptersList)})
+                                  </span>
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => applyQuickSelection(novel, 'none')}
+                                      className="px-2.5 py-1 rounded-lg border border-[var(--line-2)] bg-[var(--card)] text-[var(--muted)] hover:text-[var(--ink)] font-medium cursor-pointer"
+                                    >
+                                      Bỏ chọn
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setDeleteModalTarget({
+                                          novelId: novel.id,
+                                          novelTitle: novel.title,
+                                          chapters: selectedChaptersList,
+                                          initialMode: 'chapter',
+                                          clearSelectAfter: true,
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[var(--bad)] text-white font-semibold hover:opacity-90 cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <span>Xóa {selectedChaptersList.length} chương</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()
                       )}
                     </div>
                   </article>
@@ -2863,6 +3487,29 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
           )}
         </aside>
       </section>
+
+      <ChapterDeleteModal
+        isOpen={Boolean(deleteModalTarget)}
+        novelTitle={deleteModalTarget?.novelTitle || ''}
+        chapters={deleteModalTarget?.chapters || []}
+        initialMode={deleteModalTarget?.initialMode || 'chapter'}
+        onCancel={() => setDeleteModalTarget(null)}
+        onConfirm={(mode) => {
+          if (!deleteModalTarget) return;
+          const ids = deleteModalTarget.chapters.map((c) => c.id);
+          if (ids.length === 1) {
+            onDeleteChapter(deleteModalTarget.novelId, ids[0], mode);
+          } else if (onDeleteChapters) {
+            onDeleteChapters(deleteModalTarget.novelId, ids, mode);
+          } else {
+            ids.forEach((id) => onDeleteChapter(deleteModalTarget.novelId, id, mode));
+          }
+          if (deleteModalTarget.clearSelectAfter) {
+            exitChapterSelectMode();
+          }
+          setDeleteModalTarget(null);
+        }}
+      />
     </div>
   );
 };

@@ -39,6 +39,7 @@ import type {
   AIConfig,
   BookmarkCategory,
   Chapter,
+  ChapterDeleteMode,
   CustomFontMeta,
   GlossaryEntry,
   Novel,
@@ -59,8 +60,11 @@ import {
   buildNovelTitleTranslationPrompt,
   buildXianxiaTranslationPrompt,
   type InlinePolishTone,
+  isTimeoutError,
   type KeyAttemptLog,
   runAICompletion,
+  splitRawIntoChunks,
+  splitTextForAdaptiveRetry,
   TRANSLATION_STYLE_META,
 } from '../services/aiClient';
 import {
@@ -72,6 +76,7 @@ import {
   normalizeTranslatedNovelTitle,
 } from '../utils/titleTranslator';
 import { saveBulkEditSnapshot } from '../utils/snapshotStore';
+import { ChapterDeleteModal } from './ChapterDeleteModal';
 import {
   getNovelProfile,
   loadAllNovelProfiles,
@@ -134,6 +139,7 @@ interface ReaderViewProps {
   onKeyAttempts: (attempts: KeyAttemptLog[]) => void;
   onSyncProgress?: (novelId: string, progress: NovelReadingProgress) => void;
   externalProgressRevision?: number;
+  onDeleteChapter?: (novelId: string, chapterId: string, mode?: ChapterDeleteMode) => void;
 }
 
 function loadSettings(): ReaderSettings {
@@ -493,11 +499,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onKeyAttempts,
   onSyncProgress,
   externalProgressRevision = 0,
+  onDeleteChapter,
 }) => {
   const novel = novels.find((n) => n.id === activeNovelId) || novels[0];
   const chapterIndex = novel ? novel.chapters.findIndex((c) => c.id === activeChapterId) : -1;
   const chapter = chapterIndex >= 0 ? novel.chapters[chapterIndex] : novel?.chapters[0];
 
+  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'translated' | 'bilingual' | 'raw'>('translated');
   const [settings, setSettings] = useState<ReaderSettings>(loadSettings);
   const [customFonts, setCustomFonts] = useState<CustomFontMeta[]>([]);
@@ -1774,55 +1782,144 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           })()
         : Promise.resolve<string | null>(null);
 
-      const { systemInstruction, prompt } = buildXianxiaTranslationPrompt(
-        chapter.rawText,
-        scopedGlossary,
-        style,
-        {
-          chapterTitle: chapter.title,
-          chapterNumber: chapter.number,
-          translateChapterTitle: shouldTranslateTitle,
-          pronounMode: currentProfile.pronounMode,
-          hanVietLevel: currentProfile.hanVietLevel,
-          pacingMode: currentProfile.pacingMode,
-          characterVoices: currentProfile.characterVoices,
-          customRules: currentProfile.customRules,
-          referenceNovelTitle: refSample?.novelTitle,
-          referenceTranslatedSample: refSample?.translatedSample,
-          referenceRawSample: refSample?.rawSample,
+      const activeProvider = aiConfig.primarySlot?.provider || aiConfig.activeProvider;
+      const isIndexTranslate = activeProvider === 'index_translate';
+      const chunks = isIndexTranslate
+        ? splitRawIntoChunks(chapter.rawText, aiConfig.indexTranslate?.chunkChars || 1000)
+        : [chapter.rawText.trim()];
+
+      const translateReaderChunk = async (
+        chunkText: string,
+        contextTail: string,
+        isFirstChunk: boolean,
+        depth = 0
+      ): Promise<{ body: string; title?: string; provider: string; model: string }> => {
+        const useCompact = isIndexTranslate || depth > 0;
+        const { systemInstruction, prompt } = buildXianxiaTranslationPrompt(
+          chunkText,
+          scopedGlossary,
+          style,
+          {
+            chapterTitle: isFirstChunk ? chapter.title : undefined,
+            chapterNumber: isFirstChunk ? chapter.number : undefined,
+            translateChapterTitle: isFirstChunk && shouldTranslateTitle,
+            previousContext: contextTail || undefined,
+            pronounMode: currentProfile.pronounMode,
+            hanVietLevel: currentProfile.hanVietLevel,
+            pacingMode: currentProfile.pacingMode,
+            characterVoices: currentProfile.characterVoices,
+            customRules: currentProfile.customRules,
+            referenceNovelTitle: refSample?.novelTitle,
+            referenceTranslatedSample: refSample?.translatedSample,
+            referenceRawSample: refSample?.rawSample,
+            compactMode: useCompact,
+          }
+        );
+
+        try {
+          const chunkRes = await runAICompletion(prompt, systemInstruction, aiConfig, onKeyAttempts);
+          let out = chunkRes.text.trim();
+          let title: string | undefined;
+          if (isFirstChunk && shouldTranslateTitle) {
+            const extracted = extractTranslatedChapterTitle(out, chapter.number);
+            out = extracted.body;
+            if (extracted.title) {
+              title = extracted.title;
+            }
+          }
+          return {
+            body: out,
+            title,
+            provider: chunkRes.provider,
+            model: chunkRes.model,
+          };
+        } catch (err) {
+          if (depth < 2 && isTimeoutError(err)) {
+            const halves = splitTextForAdaptiveRetry(chunkText);
+            if (halves) {
+              setStatusMsg(
+                depth === 0
+                  ? 'Máy chủ chậm (504) — đang tự chia đôi đoạn để dịch tiếp...'
+                  : 'Đang chia nhỏ hơn nữa để tránh hết thời gian chờ...'
+              );
+              const subBodies: string[] = [];
+              let subTail = contextTail;
+              let firstTitle: string | undefined;
+              let lastProvider: string = activeProvider;
+              let lastModel = aiConfig.primarySlot?.model || '';
+              for (let sIdx = 0; sIdx < halves.length; sIdx++) {
+                const sub = await translateReaderChunk(
+                  halves[sIdx],
+                  subTail,
+                  isFirstChunk && sIdx === 0,
+                  depth + 1
+                );
+                if (sub.title && !firstTitle) firstTitle = sub.title;
+                if (sub.body.trim()) {
+                  subBodies.push(sub.body.trim());
+                  subTail = sub.body.trim().slice(-320);
+                }
+                lastProvider = sub.provider;
+                lastModel = sub.model;
+              }
+              return {
+                body: subBodies.join('\n\n'),
+                title: firstTitle,
+                provider: lastProvider,
+                model: lastModel,
+              };
+            }
+          }
+          throw err;
         }
-      );
-      const res = await runAICompletion(prompt, systemInstruction, aiConfig, onKeyAttempts);
-      let nextText = res.text.trim();
+      };
+
+      const translatedParts: string[] = [];
+      let translatedChapterTitle: string | undefined;
+      let usedProvider: string = activeProvider;
+      let usedModel = aiConfig.primarySlot?.model || '';
+      let contextTail = '';
+
+      for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
+        if (chunks.length > 1) {
+          setStatusMsg(`Đang dịch đoạn ${cIdx + 1}/${chunks.length}...`);
+        }
+        const chunkOut = await translateReaderChunk(chunks[cIdx], contextTail, cIdx === 0);
+        if (cIdx === 0 && chunkOut.title) {
+          translatedChapterTitle = chunkOut.title;
+        }
+        if (chunkOut.body.trim()) {
+          translatedParts.push(chunkOut.body.trim());
+          contextTail = chunkOut.body.trim().slice(-320);
+        }
+        usedProvider = chunkOut.provider;
+        usedModel = chunkOut.model;
+      }
+
+      const nextText = translatedParts.join('\n\n').trim();
       if (!nextText) {
         throw new Error('Model AI trả về nội dung rỗng.');
       }
-      let translatedChapterTitle: string | undefined;
-      if (shouldTranslateTitle) {
-        const extracted = extractTranslatedChapterTitle(nextText, chapter.number);
-        nextText = extracted.body;
-        if (extracted.title) {
-          translatedChapterTitle = extracted.title;
-        } else {
-          try {
-            const ctPrompt = buildChapterTitleTranslationPrompt({
-              chapterNumber: chapter.number,
-              rawTitle: chapter.title,
-              glossary: scopedGlossary,
-            });
-            const ctRes = await runAICompletion(
-              ctPrompt.prompt,
-              ctPrompt.systemInstruction,
-              aiConfig,
-              onKeyAttempts
-            );
-            const fallbackTitle = normalizeTranslatedChapterTitle(ctRes.text, chapter.number);
-            if (fallbackTitle && !hasCjkChars(fallbackTitle)) {
-              translatedChapterTitle = fallbackTitle;
-            }
-          } catch {
-            // Non-fatal fallback
+
+      if (shouldTranslateTitle && !translatedChapterTitle) {
+        try {
+          const ctPrompt = buildChapterTitleTranslationPrompt({
+            chapterNumber: chapter.number,
+            rawTitle: chapter.title,
+            glossary: scopedGlossary,
+          });
+          const ctRes = await runAICompletion(
+            ctPrompt.prompt,
+            ctPrompt.systemInstruction,
+            aiConfig,
+            onKeyAttempts
+          );
+          const fallbackTitle = normalizeTranslatedChapterTitle(ctRes.text, chapter.number);
+          if (fallbackTitle && !hasCjkChars(fallbackTitle)) {
+            translatedChapterTitle = fallbackTitle;
           }
+        } catch {
+          // Non-fatal fallback
         }
       }
       const nextNovelTitle = await novelTitleTask;
@@ -1837,7 +1934,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           oldText: chapter.translatedText,
           newText: nextText,
           nextTitle: translatedChapterTitle,
-          metaLabel: `${displayTitle} · ${res.provider.toUpperCase()} (${res.model})`,
+          metaLabel: `${displayTitle} · ${usedProvider.toUpperCase()} (${usedModel})`,
         });
       } else {
         onUpdateChapterTranslation(novel.id, chapter.id, nextText, translatedChapterTitle);
@@ -1846,7 +1943,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         if (nextNovelTitle) notes.push(`tên truyện: "${nextNovelTitle}"`);
         if (translatedChapterTitle) notes.push(`tiêu đề: "${translatedChapterTitle}"`);
         setStatusMsg(
-          `Đã dịch xong bằng ${res.provider.toUpperCase()} (${res.model})${
+          `Đã dịch xong bằng ${usedProvider.toUpperCase()} (${usedModel})${
             notes.length > 0 ? ` · Đã dịch ${notes.join(', ')}.` : '.'
           }`
         );
@@ -2234,19 +2331,34 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             >
               {chapter.title}
             </h1>
-            <button
-              type="button"
-              onClick={handleCopyChapterLink}
-              style={{
-                borderColor: theme.border,
-                color: linkCopied ? theme.accent : theme.muted,
-              }}
-              className="shrink-0 inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-[11px] font-medium hover:opacity-80 transition-opacity cursor-pointer font-sans-ui"
-              title="Sao chép đường dẫn chia sẻ chương này"
-            >
-              {linkCopied ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
-              <span className="hidden sm:inline">{linkCopied ? 'Đã chép link' : 'Chép link'}</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleCopyChapterLink}
+                style={{
+                  borderColor: theme.border,
+                  color: linkCopied ? theme.accent : theme.muted,
+                }}
+                className="shrink-0 inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-[11px] font-medium hover:opacity-80 transition-opacity cursor-pointer font-sans-ui"
+                title="Sao chép đường dẫn chia sẻ chương này"
+              >
+                {linkCopied ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
+                <span className="hidden sm:inline">{linkCopied ? 'Đã chép link' : 'Chép link'}</span>
+              </button>
+              {isAdmin && onDeleteChapter && (
+                <button
+                  type="button"
+                  onClick={() => setIsDeleteModalOpen(true)}
+                  style={{ borderColor: theme.border }}
+                  className="shrink-0 inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-[11px] font-medium text-[#9A3412] dark:text-[#E07A5F] hover:bg-[#9A3412]/10 dark:hover:bg-[#E07A5F]/15 transition-colors cursor-pointer font-sans-ui"
+                  title="Xóa chương, bản dịch hoặc bản Raw"
+                  aria-label="Xóa chương hiện tại"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Xóa chương</span>
+                </button>
+              )}
+            </div>
           </div>
           <div
             style={{ color: theme.muted }}
@@ -3906,6 +4018,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>Dịch AI</span>
                   </button>
+
+                  {onDeleteChapter && (
+                    <button
+                      type="button"
+                      onClick={() => setIsDeleteModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#9A3412]/35 dark:border-[#E07A5F]/40 text-[#9A3412] dark:text-[#E07A5F] hover:bg-[#9A3412]/10 dark:hover:bg-[#E07A5F]/15 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      title="Xóa chương, bản dịch hoặc bản Raw"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Xóa chương</span>
+                    </button>
+                  )}
                 </>
               )}
             </div>
@@ -4377,6 +4501,27 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 >
                   <Sparkles className="w-3 h-3" />
                   <span>Chỉnh mượt</span>
+                </button>
+              )}
+              {isAdmin && onAddGlossaryEntry && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickAddOpen((v) => !v);
+                    setQuickNoteOpen(false);
+                    setInlinePolishOpen(false);
+                    setReplaceOpen(false);
+                    setReplaceConfirmNovel(false);
+                  }}
+                  style={{
+                    borderColor: quickAddOpen ? theme.accent : theme.border,
+                    color: quickAddOpen ? theme.accent : theme.heading,
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border hover:opacity-80 cursor-pointer text-[11px]"
+                  title="Thêm hoặc sửa nhanh thuật ngữ này trong từ điển"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Từ điển</span>
                 </button>
               )}
               <button
@@ -5203,6 +5348,27 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         onClose={() => setCoverLightboxIdx(null)}
         onSelectIndex={(idx) => setCoverLightboxIdx(idx)}
       />
+
+      {isAdmin && onDeleteChapter && (
+        <ChapterDeleteModal
+          isOpen={isDeleteModalOpen}
+          novelTitle={novel.title}
+          chapters={[chapter]}
+          initialMode="chapter"
+          onCancel={() => setIsDeleteModalOpen(false)}
+          onConfirm={(mode) => {
+            onDeleteChapter(novel.id, chapter.id, mode);
+            setIsDeleteModalOpen(false);
+            if (mode === 'translated' && viewMode === 'translated' && chapter.rawText.trim()) {
+              setViewMode('raw');
+              setStatusMsg('Đã xóa bản dịch chương này — có thể Hoàn tác trong 20 giây.');
+            } else if (mode === 'raw' && viewMode === 'raw' && chapter.translatedText.trim()) {
+              setViewMode('translated');
+              setStatusMsg('Đã xóa bản Raw chương này — có thể Hoàn tác trong 20 giây.');
+            }
+          }}
+        />
+      )}
     </>
   );
 };

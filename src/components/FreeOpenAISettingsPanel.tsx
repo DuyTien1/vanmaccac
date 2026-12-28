@@ -1,6 +1,10 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
+  BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   KeyRound,
   Loader2,
@@ -42,6 +46,42 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
   const freeCfg = aiConfig.freeOpenAI;
   const activePreset = getFreeOpenAIPreset(freeCfg?.presetId);
   const currentKeys = freeCfg?.apiKeys || [];
+  const [guideOpenMap, setGuideOpenMap] = useState<Partial<Record<FreeOpenAIPresetId, boolean>>>({});
+  const isGuideOpen =
+    guideOpenMap[activePreset.id] !== undefined
+      ? Boolean(guideOpenMap[activePreset.id])
+      : currentKeys.length === 0;
+
+  const toggleGuide = () => {
+    setGuideOpenMap((prev) => ({
+      ...prev,
+      [activePreset.id]: !isGuideOpen,
+    }));
+  };
+
+  const handleApplyAltEndpoint = (url: string, label: string) => {
+    onChangeConfig((prev) => ({
+      ...prev,
+      freeOpenAI: {
+        ...prev.freeOpenAI,
+        baseUrl: url,
+      },
+    }));
+    onError(null);
+    onStatus(`Đã đổi Base URL sang ${label}: ${url}`);
+  };
+
+  const handleApplyModelTip = (modelId: string) => {
+    onChangeConfig((prev) => ({
+      ...prev,
+      freeOpenAI: {
+        ...prev.freeOpenAI,
+        model: modelId,
+      },
+    }));
+    onError(null);
+    onStatus(`Đã chọn model ${modelId} cho ${activePreset.shortName}.`);
+  };
 
   const handleSelectPreset = (nextId: FreeOpenAIPresetId) => {
     onChangeConfig((prev) => ({
@@ -165,6 +205,45 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
           </button>
         </div>
 
+        {/* Auto-failover toggle across configured free presets */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg border border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-xs">
+          <label className="inline-flex items-center gap-2 cursor-pointer select-none text-[#1C1917] dark:text-[#EAE6DF]">
+            <input
+              type="checkbox"
+              checked={freeCfg.autoRotatePresets !== false}
+              onChange={(e) =>
+                onChangeConfig((prev) => ({
+                  ...prev,
+                  freeOpenAI: {
+                    ...prev.freeOpenAI,
+                    autoRotatePresets: e.target.checked,
+                  },
+                }))
+              }
+              className="accent-[#2C5E4F] w-3.5 h-3.5"
+            />
+            <span className="font-medium">
+              Tự động xoay sang API miễn phí khác khi gặp lỗi / 429 / 504
+            </span>
+          </label>
+          <span className="text-[11px] text-[#6B655E] dark:text-[#9D978E] tabular-nums">
+            {(() => {
+              const readyProviders = FREE_OPENAI_PRESETS.filter((p) => {
+                const keys =
+                  p.id === freeCfg.presetId
+                    ? currentKeys
+                    : freeCfg.profiles?.[p.id]?.apiKeys || [];
+                return keys.some((k) => k && k.key?.trim() && k.status !== 'invalid');
+              }).length;
+              return readyProviders > 1
+                ? `${readyProviders} nền tảng có key — sẵn sàng xoay dự phòng`
+                : readyProviders === 1
+                ? '1 nền tảng có key — thêm key ở preset khác để xoay dự phòng'
+                : 'Chưa có key ở nền tảng nào';
+            })()}
+          </span>
+        </div>
+
         {/* Preset cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           {FREE_OPENAI_PRESETS.map((preset) => {
@@ -201,22 +280,212 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
           })}
         </div>
 
-        {/* Active preset guidance */}
-        <div className="p-3.5 rounded-lg border border-[#2C5E4F]/25 bg-[#2C5E4F]/5 text-xs leading-relaxed text-[#57524C] dark:text-[#A8A29B] flex flex-wrap items-center justify-between gap-3">
-          <div className="max-w-2xl">
-            <strong className="text-[#1C1917] dark:text-[#EAE6DF]">{activePreset.name}:</strong>{' '}
-            {activePreset.note}
+        {/* Active preset guidance + collapsible detailed guide */}
+        <div className="rounded-lg border border-[#2C5E4F]/25 bg-[#2C5E4F]/5 overflow-hidden">
+          <div className="p-3.5 text-xs leading-relaxed text-[#57524C] dark:text-[#A8A29B] flex flex-wrap items-center justify-between gap-3">
+            <div className="max-w-2xl space-y-0.5">
+              <div>
+                <strong className="text-[#1C1917] dark:text-[#EAE6DF]">{activePreset.name}:</strong>{' '}
+                {activePreset.note}
+              </div>
+              <div className="text-[11px] text-[#6B655E] dark:text-[#9D978E]">
+                Hạn mức: {activePreset.guide.quotaHint}
+                {activePreset.guide.keyPrefix && (
+                  <>
+                    {' · '}Định dạng key:{' '}
+                    <code className="font-mono-code text-[#1C1917] dark:text-[#EAE6DF]">
+                      {activePreset.guide.keyPrefix}
+                    </code>
+                  </>
+                )}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {activePreset.signupUrl && (
+                <a
+                  href={activePreset.signupUrl}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#2C5E4F]/35 bg-[#FBF9F5] dark:bg-[#0D0F0E] text-xs font-medium text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/10"
+                >
+                  <span>Mở trang lấy key</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={toggleGuide}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#6EE7B7]" />
+                <span>{isGuideOpen ? 'Ẩn hướng dẫn' : 'Hướng dẫn lấy API'}</span>
+                {isGuideOpen ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
           </div>
-          {activePreset.signupUrl && (
-            <a
-              href={activePreset.signupUrl}
-              target="_blank"
-              rel="noreferrer noopener"
-              className="inline-flex items-center gap-1 text-xs font-medium text-[#2C5E4F] dark:text-[#6EE7B7] hover:underline shrink-0"
-            >
-              <span>Lấy API key miễn phí</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
+
+          {isGuideOpen && (
+            <div className="px-4 py-3.5 border-t border-[#2C5E4F]/20 bg-[#FBF9F5]/90 dark:bg-[#0D0F0E]/80 space-y-4 text-xs text-[#57524C] dark:text-[#A8A29B]">
+              {/* Region / Endpoint quick switch (SiliconFlow .cn vs .com, Z.ai vs BigModel) */}
+              {activePreset.guide.altEndpoints && activePreset.guide.altEndpoints.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                    Chọn đúng cổng API (1 chạm đổi Base URL):
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {activePreset.guide.altEndpoints.map((ep) => {
+                      const isCurrent =
+                        (freeCfg.baseUrl || '').replace(/\/+$/, '') === ep.url.replace(/\/+$/, '');
+                      return (
+                        <button
+                          key={ep.url}
+                          type="button"
+                          onClick={() => handleApplyAltEndpoint(ep.url, ep.label)}
+                          className={`text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                            isCurrent
+                              ? 'border-[#2C5E4F] bg-[#2C5E4F]/10 dark:border-[#4D8B76] dark:bg-[#2C5E4F]/20'
+                              : 'border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0]/70 dark:hover:bg-[#171B19]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                              {ep.label}
+                            </span>
+                            {isCurrent && (
+                              <span className="text-[10px] font-semibold text-[#2C5E4F] dark:text-[#6EE7B7]">
+                                Đang chọn
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-mono-code text-[10.5px] text-[#2C5E4F] dark:text-[#6EE7B7] truncate mt-0.5">
+                            {ep.url}
+                          </div>
+                          <div className="text-[10.5px] text-[#6B655E] dark:text-[#9D978E] mt-0.5">
+                            {ep.hint}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Quick direct links */}
+              {activePreset.guide.quickLinks && activePreset.guide.quickLinks.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {activePreset.guide.quickLinks.map((lnk) => (
+                    <a
+                      key={lnk.url}
+                      href={lnk.url}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#F7F4EE] dark:bg-[#141715] hover:border-[#2C5E4F] text-[11px] text-[#1C1917] dark:text-[#EAE6DF]"
+                    >
+                      <span className="font-medium">{lnk.label}</span>
+                      {lnk.note && (
+                        <span className="text-[#6B655E] dark:text-[#9D978E]">({lnk.note})</span>
+                      )}
+                      <ExternalLink className="w-3 h-3 text-[#2C5E4F] dark:text-[#6EE7B7] shrink-0" />
+                    </a>
+                  ))}
+                </div>
+              )}
+
+              {/* Step-by-step instructions */}
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                  Các bước lấy & cài đặt API key:
+                </div>
+                <ol className="space-y-1.5 pl-4 list-decimal marker:font-semibold marker:text-[#2C5E4F] dark:marker:text-[#6EE7B7]">
+                  {activePreset.guide.steps.map((step, idx) => (
+                    <li key={idx} className="leading-relaxed">
+                      {step}
+                    </li>
+                  ))}
+                </ol>
+              </div>
+
+              {/* Model tips with 1-click apply */}
+              {activePreset.guide.modelTips && activePreset.guide.modelTips.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                    Gợi ý chọn model miễn phí tốt nhất (nhấp để dùng ngay):
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {activePreset.guide.modelTips.map((tip) => {
+                      const activeModel = (freeCfg.model || '').trim() === tip.id;
+                      return (
+                        <button
+                          key={tip.id}
+                          type="button"
+                          onClick={() => handleApplyModelTip(tip.id)}
+                          className={`text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                            activeModel
+                              ? 'border-[#2C5E4F] bg-[#2C5E4F]/10 dark:border-[#4D8B76] dark:bg-[#2C5E4F]/20'
+                              : 'border-[#E5DFD3] dark:border-[#242826] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <code className="font-mono-code text-[11px] font-semibold text-[#1C1917] dark:text-[#EAE6DF] truncate">
+                              {tip.id}
+                            </code>
+                            <span className="text-[10px] font-semibold text-[#2C5E4F] dark:text-[#6EE7B7] shrink-0">
+                              {activeModel ? 'Đang dùng' : 'Chọn'}
+                            </span>
+                          </div>
+                          <p className="text-[10.5px] text-[#6B655E] dark:text-[#9D978E] mt-0.5 leading-snug">
+                            {tip.desc}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Warnings */}
+              {activePreset.guide.warnings && activePreset.guide.warnings.length > 0 && (
+                <div className="p-3 rounded-lg border border-amber-500/35 bg-amber-500/8 text-[11px] text-amber-900 dark:text-amber-200 space-y-1">
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Lưu ý quan trọng:</span>
+                  </div>
+                  <ul className="list-disc pl-4 space-y-0.5 leading-relaxed">
+                    {activePreset.guide.warnings.map((w, idx) => (
+                      <li key={idx}>{w}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {/* Troubleshooting */}
+              {activePreset.guide.troubleshooting && activePreset.guide.troubleshooting.length > 0 && (
+                <div className="space-y-1 text-[11px]">
+                  <div className="font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                    Xử lý lỗi thường gặp:
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                    {activePreset.guide.troubleshooting.map((item) => (
+                      <div
+                        key={item.code}
+                        className="p-2 rounded-lg border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/70 dark:bg-[#141715]"
+                      >
+                        <div className="font-mono-code font-semibold text-[#9A3412] dark:text-[#FCA5A5]">
+                          HTTP {item.code}
+                        </div>
+                        <div className="text-[10.5px] text-[#57524C] dark:text-[#A8A29B] mt-0.5 leading-snug">
+                          {item.fix}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           )}
         </div>
 
