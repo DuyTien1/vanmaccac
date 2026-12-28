@@ -3,11 +3,109 @@ import { normalizeCjkPunctuation } from './hanziScanner';
 const CJK_CHAR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
 const ZH_CHAPTER_PREFIX_RE = /^第\s*[0-9零一二三四五六七八九十百千万两]+\s*[章回节卷部篇]\s*[:：\-–—.\s]*/;
 const VI_CHAPTER_PREFIX_RE = /^(?:chương|hồi|tiết|quyển)\s*\d+\s*[:：\-–—.\s]*/i;
+const EN_CHAPTER_PREFIX_RE = /^chapter\s*\d+\s*[:：\-–—.\s]*/i;
 const VI_DIACRITIC_RE = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
 const TITLE_MARKER_RE = /^(?:\*\*|#+\s*)?\[?\s*(?:TIÊU\s*ĐỀ|Tiêu\s*đề|TITLE|TÊN\s*CHƯƠNG|Tên\s*chương)\s*\]?\s*[:：]\s*(.+?)\s*(?:\*\*)?$/i;
 
 export function hasCjkChars(text: string): boolean {
   return CJK_CHAR_RE.test(text || '');
+}
+
+/**
+ * True when a string looks like a chapter heading rather than a novel name
+ * (e.g. "第1章 靈雨姬", "Chương 1 Linh Vũ Cơ", "Chapter 1: ...").
+ */
+export function isChapterTitleLike(text?: string): boolean {
+  const trimmed = (text || '').trim();
+  if (!trimmed) return false;
+  return (
+    ZH_CHAPTER_PREFIX_RE.test(trimmed) ||
+    VI_CHAPTER_PREFIX_RE.test(trimmed) ||
+    EN_CHAPTER_PREFIX_RE.test(trimmed)
+  );
+}
+
+/**
+ * Formats a `novel_slug` (e.g. `huang-gu-wu-shen-b1dae`) into a readable title.
+ */
+export function formatSlugToTitle(slug?: string): string {
+  const cleaned = (slug || '').trim().replace(/-[0-9a-f]{4,8}$/i, '');
+  const parts = cleaned.split(/[-_]+/).filter(Boolean);
+  if (parts.length === 0) return '';
+  return parts.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+}
+
+function normalizeComparableTitle(text?: string): string {
+  return (text || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+/**
+ * Detects whether a novel's `title` or `chineseTitle` was mistakenly populated
+ * from Chapter 1's heading (common with earlier `chapter_raw` imports).
+ */
+export function detectCorruptedChapterAsNovelTitle(novel: {
+  title: string;
+  chineseTitle?: string;
+  novelSlug?: string;
+  chapters?: Array<{ number: number; title: string }>;
+}): {
+  isCorrupted: boolean;
+  badTitle: boolean;
+  badChineseTitle: boolean;
+  repairedTitle: string;
+  repairedChineseTitle: string;
+} {
+  const title = (novel.title || '').trim();
+  const chineseTitle = (novel.chineseTitle || '').trim();
+  const slugTitle = formatSlugToTitle(novel.novelSlug);
+
+  const firstChapter =
+    novel.chapters && novel.chapters.length > 0
+      ? novel.chapters.reduce((min, cur) => (cur.number < min.number ? cur : min), novel.chapters[0])
+      : undefined;
+  const firstChapterRawTitle = firstChapter ? stripChapterPrefix(firstChapter.title) : '';
+  const firstChapterFullNoVi = firstChapter
+    ? firstChapter.title.replace(VI_CHAPTER_PREFIX_RE, '').trim()
+    : '';
+
+  const normZh = normalizeComparableTitle(chineseTitle);
+  const zhMatchesFirstChapter = Boolean(
+    normZh &&
+      ((firstChapterFullNoVi && normZh === normalizeComparableTitle(firstChapterFullNoVi)) ||
+        (firstChapterRawTitle &&
+          normalizeComparableTitle(stripChapterPrefix(chineseTitle)) ===
+            normalizeComparableTitle(firstChapterRawTitle) &&
+          isChapterTitleLike(chineseTitle)))
+  );
+
+  const badChineseTitle = Boolean(
+    chineseTitle && (isChapterTitleLike(chineseTitle) || zhMatchesFirstChapter)
+  );
+
+  // Only flag `novel.title` as corrupted when it clearly looks like a chapter heading
+  // AND the novel came from `chapter_raw` (has `novelSlug`) or its `chineseTitle` is corrupted.
+  const badTitle = Boolean(
+    title &&
+      isChapterTitleLike(title) &&
+      (Boolean(novel.novelSlug) || badChineseTitle)
+  );
+
+  const isCorrupted = badTitle || badChineseTitle;
+  const repairedChineseTitle = badChineseTitle ? '' : chineseTitle;
+  const repairedTitle = badTitle
+    ? slugTitle || stripChapterPrefix(title) || title
+    : title;
+
+  return {
+    isCorrupted,
+    badTitle,
+    badChineseTitle,
+    repairedTitle,
+    repairedChineseTitle,
+  };
 }
 
 /**
@@ -23,25 +121,29 @@ export function hasNonVietnameseChapterTitle(title: string): boolean {
 }
 
 /**
- * True when a novel title is clearly Chinese or Pinyin from a raw warehouse
- * (e.g. "荒古武神" or "Huang Gu Wu Shen" paired with chineseTitle "荒古武神").
+ * True when a novel title is clearly Chinese or unaccented Pinyin from a raw warehouse
+ * (e.g. "荒古武神" or "Huang Gu Wu Shen" from `novel_slug`).
+ * Never uses a chapter-1 heading stored in `chineseTitle` as evidence of a Chinese novel name.
  */
 export function needsNovelTitleTranslation(novel: {
   title: string;
   chineseTitle?: string;
+  novelSlug?: string;
+  chapters?: Array<{ number: number; title: string }>;
 }): boolean {
   const title = (novel.title || '').trim();
   const chineseTitle = (novel.chineseTitle || '').trim();
-  if (!title && !chineseTitle) return false;
-  // Direct Chinese title
-  if (CJK_CHAR_RE.test(title)) return true;
-  // Pinyin / unaccented title paired with a real Chinese title
-  if (
-    chineseTitle &&
-    CJK_CHAR_RE.test(chineseTitle) &&
+  const validZh = chineseTitle && !isChapterTitleLike(chineseTitle) ? chineseTitle : '';
+  const hasSlug = Boolean(novel.novelSlug?.trim());
+  if (!title && !validZh) return false;
+  // Direct Chinese novel title (skip if it's actually just "第1章 ...")
+  if (CJK_CHAR_RE.test(title) && !isChapterTitleLike(title)) return true;
+  // Pinyin / unaccented slug title (either paired with a real Chinese title or a raw-source slug)
+  const looksUnaccentedLatin =
     !VI_DIACRITIC_RE.test(title) &&
-    /^[A-Za-z0-9\s:'\-.,!?()]+$/.test(title)
-  ) {
+    /^[A-Za-z0-9\s:'\-.,!?()]+$/.test(title) &&
+    !isChapterTitleLike(title);
+  if (looksUnaccentedLatin && ((validZh && CJK_CHAR_RE.test(validZh)) || hasSlug)) {
     return true;
   }
   return false;

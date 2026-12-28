@@ -71,6 +71,7 @@ import {
   extractTranslatedChapterTitle,
   hasCjkChars,
   hasNonVietnameseChapterTitle,
+  isChapterTitleLike,
   needsNovelTitleTranslation,
   normalizeTranslatedChapterTitle,
   normalizeTranslatedNovelTitle,
@@ -1750,12 +1751,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       const novelTitleTask = shouldTranslateNovelTitle
         ? (async () => {
             try {
-              const sourceZh = hasCjkChars(novel.chineseTitle)
-                ? novel.chineseTitle
-                : novel.title;
+              const validZh =
+                novel.chineseTitle &&
+                hasCjkChars(novel.chineseTitle) &&
+                !isChapterTitleLike(novel.chineseTitle)
+                  ? novel.chineseTitle.trim()
+                  : '';
+              const sourceZh =
+                validZh ||
+                (hasCjkChars(novel.title) && !isChapterTitleLike(novel.title) ? novel.title : '');
               const ntPrompt = buildNovelTitleTranslationPrompt({
                 chineseTitle: sourceZh,
                 currentTitle: novel.title,
+                novelSlug: novel.novelSlug,
                 synopsis: novel.synopsis,
                 glossary: scopedGlossary,
               });
@@ -1766,12 +1774,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 onKeyAttempts
               );
               const cleanedNovelTitle = normalizeTranslatedNovelTitle(ntRes.text);
-              if (cleanedNovelTitle && !hasCjkChars(cleanedNovelTitle)) {
-                const preservedZh = hasCjkChars(novel.chineseTitle)
-                  ? novel.chineseTitle
-                  : hasCjkChars(novel.title)
+              if (
+                cleanedNovelTitle &&
+                !hasCjkChars(cleanedNovelTitle) &&
+                !isChapterTitleLike(cleanedNovelTitle)
+              ) {
+                const preservedZh = validZh
+                  ? validZh
+                  : hasCjkChars(novel.title) && !isChapterTitleLike(novel.title)
                   ? novel.title
-                  : novel.chineseTitle;
+                  : '';
                 onUpdateNovelTitle?.(novel.id, cleanedNovelTitle, preservedZh);
                 return cleanedNovelTitle;
               }

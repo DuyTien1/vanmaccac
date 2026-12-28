@@ -19,6 +19,7 @@ import {
   ListChecks,
   Loader2,
   Lock,
+  Pencil,
   Plus,
   RefreshCw,
   Scissors,
@@ -51,8 +52,10 @@ import {
 } from '../services/aiClient';
 import { getEffectiveGlossaryForNovel } from '../utils/novelFrequency';
 import {
+  detectCorruptedChapterAsNovelTitle,
   hasCjkChars,
   hasNonVietnameseChapterTitle,
+  isChapterTitleLike,
   needsNovelTitleTranslation,
   normalizeTranslatedChapterTitle,
   normalizeTranslatedNovelTitle,
@@ -173,7 +176,7 @@ interface LibraryViewProps {
   onUpdateChapterTitles?: (novelId: string, updates: Array<{ id: string; title: string }>) => void;
 }
 
-type CategoryFilter = 'all' | 'has_hanzi' | 'untranslated' | string;
+type TranslationFilter = 'all' | 'translated' | 'untranslated' | 'has_hanzi';
 type LibraryLayoutMode = 'list' | 'feed';
 
 const LibraryViewInner: React.FC<LibraryViewProps> = ({
@@ -242,6 +245,9 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
   } | null>(null);
   const [titleFeedback, setTitleFeedback] = useState<Record<string, { kind: 'ok' | 'warn' | 'err'; text: string }>>({});
   const titleCancelRef = useRef(false);
+  const [editingTitleNovelId, setEditingTitleNovelId] = useState<string | null>(null);
+  const [editTitleValue, setEditTitleNovelValue] = useState('');
+  const [editChineseTitleValue, setEditChineseTitleValue] = useState('');
 
   const handleBatchTranslateTitles = async (novel: Novel) => {
     if (!isAdmin || !aiConfig || !onUpdateChapterTitles || titleJob) return;
@@ -266,19 +272,24 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
     let lastError = '';
 
     if (needNovel && onUpdateNovelTitle) {
+      const validZh =
+        novel.chineseTitle && hasCjkChars(novel.chineseTitle) && !isChapterTitleLike(novel.chineseTitle)
+          ? novel.chineseTitle.trim()
+          : '';
       const sourceZh =
-        (novel.chineseTitle && hasCjkChars(novel.chineseTitle) ? novel.chineseTitle : novel.title).trim();
+        validZh || (hasCjkChars(novel.title) && !isChapterTitleLike(novel.title) ? novel.title.trim() : '');
       try {
         const { systemInstruction, prompt } = buildNovelTitleTranslationPrompt({
           chineseTitle: sourceZh,
           currentTitle: novel.title,
+          novelSlug: novel.novelSlug,
           synopsis: novel.synopsis,
           glossary: novelGlossary,
         });
         const res = await runAICompletion(prompt, systemInstruction, aiConfig, onKeyAttempts);
         const translated = normalizeTranslatedNovelTitle(res.text);
-        if (translated && !hasCjkChars(translated)) {
-          onUpdateNovelTitle(novel.id, translated, hasCjkChars(sourceZh) ? sourceZh : undefined);
+        if (translated && !hasCjkChars(translated) && !isChapterTitleLike(translated)) {
+          onUpdateNovelTitle(novel.id, translated, validZh);
           novelTitleUpdated = true;
           updatedCount += 1;
         } else {
@@ -486,7 +497,8 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
     setSelectedChapterIds(new Set(ids));
     setRangeNotice(`Đã chọn ${ids.length} chương.`);
   };
-  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
+  const [translationFilter, setTranslationFilter] = useState<TranslationFilter>('all');
+  const [realmFilter, setRealmFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [layoutMode, setLayoutMode] = useState<LibraryLayoutMode>(() => {
     try {
@@ -820,34 +832,78 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
       : 0;
 
   const realmCategories = useMemo(() => {
-    const tags = new Set<string>();
+    const seen = new Map<string, string>();
     novels.forEach((n) => {
-      const primaryTag = n.realmTag.split('·')[0]?.trim();
-      if (primaryTag) tags.add(primaryTag);
+      n.realmTag
+        .split(/[·,/;]+/)
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .forEach((tag) => {
+          const key = tag.toLowerCase();
+          if (!seen.has(key)) seen.set(key, tag);
+        });
     });
-    return Array.from(tags).slice(0, 4);
+    return Array.from(seen.values());
   }, [novels]);
+
+  const filterCounts = useMemo(() => {
+    let translated = 0;
+    let untranslated = 0;
+    let hasHanzi = 0;
+    const realmCounts = new Map<string, number>();
+
+    novels.forEach((n) => {
+      const metrics = novelMetrics.map.get(n.id);
+      if (metrics && metrics.translatedCount > 0) translated += 1;
+      if (metrics && metrics.untranslatedCount > 0) untranslated += 1;
+      if (metrics && metrics.hanziCount > 0) hasHanzi += 1;
+
+      const novelKeys = new Set(
+        n.realmTag
+          .split(/[·,/;]+/)
+          .map((part) => part.trim().toLowerCase())
+          .filter(Boolean)
+      );
+      novelKeys.forEach((key) => {
+        realmCounts.set(key, (realmCounts.get(key) || 0) + 1);
+      });
+    });
+
+    return { translated, untranslated, hasHanzi, realmCounts };
+  }, [novels, novelMetrics]);
+
+  const hasActiveFilters =
+    translationFilter !== 'all' ||
+    realmFilter !== 'all' ||
+    statusFilter !== 'all' ||
+    searchQuery.trim().length > 0;
+
+  const resetAllFilters = () => {
+    setTranslationFilter('all');
+    setRealmFilter('all');
+    setStatusFilter('all');
+    setSearchQuery('');
+  };
 
   const filteredNovels = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const realmKey = realmFilter.toLowerCase();
     return novels.filter((n) => {
       const metrics = novelMetrics.map.get(n.id);
-      if (isAdmin && categoryFilter === 'has_hanzi' && (!metrics || metrics.hanziCount === 0)) {
+      if (translationFilter === 'translated' && (!metrics || metrics.translatedCount === 0)) {
         return false;
       }
-      if (
-        isAdmin &&
-        categoryFilter === 'untranslated' &&
-        (!metrics || metrics.untranslatedCount === 0)
-      ) {
+      if (translationFilter === 'untranslated' && (!metrics || metrics.untranslatedCount === 0)) {
         return false;
       }
-      if (
-        categoryFilter !== 'all' &&
-        categoryFilter !== 'has_hanzi' &&
-        categoryFilter !== 'untranslated'
-      ) {
-        if (!n.realmTag.toLowerCase().includes(categoryFilter.toLowerCase())) {
+      if (isAdmin && translationFilter === 'has_hanzi' && (!metrics || metrics.hanziCount === 0)) {
+        return false;
+      }
+      if (realmFilter !== 'all') {
+        const tagMatches = n.realmTag
+          .split(/[·,/;]+/)
+          .some((part) => part.trim().toLowerCase() === realmKey);
+        if (!tagMatches && !n.realmTag.toLowerCase().includes(realmKey)) {
           return false;
         }
       }
@@ -865,13 +921,23 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
       if (
         n.title.toLowerCase().includes(q) ||
         n.chineseTitle.toLowerCase().includes(q) ||
-        n.author.toLowerCase().includes(q)
+        n.author.toLowerCase().includes(q) ||
+        n.realmTag.toLowerCase().includes(q)
       ) {
         return true;
       }
       return n.chapters.some((c) => c.title.toLowerCase().includes(q));
     });
-  }, [isAdmin, novels, categoryFilter, statusFilter, libraryStatusMap, searchQuery, novelMetrics]);
+  }, [
+    isAdmin,
+    novels,
+    translationFilter,
+    realmFilter,
+    statusFilter,
+    libraryStatusMap,
+    searchQuery,
+    novelMetrics,
+  ]);
 
   const sidebarQueue = useMemo(() => {
     const priority: Array<{
@@ -1459,8 +1525,8 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Tìm truyện, chương..."
-                    className="w-44 sm:w-56 h-9 pl-8 pr-7 text-xs font-medium rounded-full border border-[var(--line)] bg-[var(--card-2)] text-[var(--ink)] placeholder:text-[var(--muted)] focus:outline-none focus:border-[var(--accent)]"
+                    placeholder="Tìm truyện, tác giả, cảnh giới, chương..."
+                    className="w-48 sm:w-64 h-9 pl-8 pr-7 text-xs font-medium rounded-full border border-[var(--line)] bg-[var(--card-2)] text-[var(--ink)] placeholder:text-[var(--muted)] focus:outline-none focus:border-[var(--accent)]"
                   />
                   {searchQuery && (
                     <button
@@ -1640,75 +1706,128 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
               </div>
             )}
 
-            {/* Filter Tabs Row */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            {/* Translation Status Filter Row */}
+            <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
+              <span className="text-[11px] font-semibold text-[var(--muted)] mr-1 shrink-0">
+                Bản dịch:
+              </span>
               <button
                 type="button"
-                onClick={() => setCategoryFilter('all')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  categoryFilter === 'all'
+                onClick={() => setTranslationFilter('all')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                  translationFilter === 'all'
                     ? 'bg-[var(--ink)] text-[var(--page)]'
                     : 'bg-[var(--card-2)] text-[var(--muted)] hover:text-[var(--ink)]'
                 }`}
               >
-                Tất cả
+                Tất cả ({novels.length})
               </button>
-              {realmCategories.map((tag) => (
+              <button
+                type="button"
+                onClick={() =>
+                  setTranslationFilter((prev) => (prev === 'translated' ? 'all' : 'translated'))
+                }
+                className={`px-3 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                  translationFilter === 'translated'
+                    ? 'bg-[var(--good)] text-white dark:text-[#0f1712]'
+                    : 'bg-[var(--card-2)] text-[var(--muted)] hover:text-[var(--good)]'
+                }`}
+              >
+                Đã dịch ({filterCounts.translated})
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setTranslationFilter((prev) => (prev === 'untranslated' ? 'all' : 'untranslated'))
+                }
+                className={`px-3 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                  translationFilter === 'untranslated'
+                    ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                    : 'bg-[var(--card-2)] text-[var(--muted)] hover:text-[var(--accent-text)]'
+                }`}
+              >
+                Chưa dịch ({filterCounts.untranslated})
+              </button>
+              {isAdmin && (
                 <button
-                  key={tag}
                   type="button"
-                  onClick={() => setCategoryFilter(tag)}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    categoryFilter === tag
-                      ? 'bg-[var(--ink)] text-[var(--page)]'
-                      : 'bg-[var(--card-2)] text-[var(--muted)] hover:text-[var(--ink)]'
+                  onClick={() =>
+                    setTranslationFilter((prev) => (prev === 'has_hanzi' ? 'all' : 'has_hanzi'))
+                  }
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                    translationFilter === 'has_hanzi'
+                      ? 'bg-[var(--bad)] text-white dark:text-[#141210]'
+                      : 'bg-[var(--card-2)] text-[var(--muted)] hover:text-[var(--bad)]'
                   }`}
                 >
-                  {tag}
+                  Sót Hán tự ({filterCounts.hasHanzi})
                 </button>
-              ))}
-              {isAdmin && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setCategoryFilter('has_hanzi')}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      categoryFilter === 'has_hanzi'
-                        ? 'bg-[var(--bad)] text-white dark:text-[#141210]'
-                        : 'bg-[var(--card-2)] text-[var(--muted)] hover:text-[var(--bad)]'
-                    }`}
-                  >
-                    Sót Hán tự
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCategoryFilter('untranslated')}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      categoryFilter === 'untranslated'
-                        ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
-                        : 'bg-[var(--card-2)] text-[var(--muted)] hover:text-[var(--accent-text)]'
-                    }`}
-                  >
-                    Chờ dịch
-                  </button>
-                  {onCheckRawUpdates && novels.some((n) => Boolean(n.novelSlug?.trim())) && (
-                    <button
-                      type="button"
-                      disabled={checkingRawUpdates}
-                      onClick={onCheckRawUpdates}
-                      className="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-full border border-[var(--line-2)] bg-[var(--card-2)] text-[var(--accent-text)] hover:bg-[var(--accent-soft)] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      {checkingRawUpdates ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <RefreshCw className="w-3.5 h-3.5" />
-                      )}
-                      <span>Kiểm tra chương mới</span>
-                    </button>
+              )}
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={resetAllFilters}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11.5px] font-semibold rounded-full border border-[var(--line-2)] text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--card-2)] whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Đặt lại toàn bộ bộ lọc tìm kiếm"
+                >
+                  <X className="w-3 h-3" />
+                  <span>Xóa lọc</span>
+                </button>
+              )}
+              {isAdmin && onCheckRawUpdates && novels.some((n) => Boolean(n.novelSlug?.trim())) && (
+                <button
+                  type="button"
+                  disabled={checkingRawUpdates}
+                  onClick={onCheckRawUpdates}
+                  className="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-full border border-[var(--line-2)] bg-[var(--card-2)] text-[var(--accent-text)] hover:bg-[var(--accent-soft)] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {checkingRawUpdates ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
                   )}
-                </>
+                  <span>Kiểm tra chương mới</span>
+                </button>
               )}
             </div>
+
+            {/* Realm Tag Filter Row */}
+            {realmCategories.length > 0 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                <span className="text-[11px] font-semibold text-[var(--muted)] mr-1 shrink-0">
+                  Cảnh giới:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRealmFilter('all')}
+                  className={`px-2.5 py-1 text-[11.5px] font-medium rounded-full border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    realmFilter === 'all'
+                      ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--page)]'
+                      : 'border-[var(--line)] bg-transparent text-[var(--muted)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  Mọi cảnh giới
+                </button>
+                {realmCategories.map((tag) => {
+                  const count = filterCounts.realmCounts.get(tag.toLowerCase()) || 0;
+                  const active = realmFilter.toLowerCase() === tag.toLowerCase();
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setRealmFilter((prev) => (prev.toLowerCase() === tag.toLowerCase() ? 'all' : tag))}
+                      className={`px-2.5 py-1 text-[11.5px] font-medium rounded-full border transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                        active
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
+                          : 'border-[var(--line)] bg-transparent text-[var(--muted)] hover:text-[var(--ink)] hover:border-[var(--line-2)]'
+                      }`}
+                    >
+                      {tag} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
               {(
@@ -1889,10 +2008,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
               </p>
               <button
                 type="button"
-                onClick={() => {
-                  setCategoryFilter('all');
-                  setSearchQuery('');
-                }}
+                onClick={resetAllFilters}
                 className="px-4 py-2 text-xs font-semibold rounded-full border border-[var(--line-2)] hover:bg-[var(--card-2)] cursor-pointer"
               >
                 Hiển thị tất cả thư tịch
@@ -2007,7 +2123,10 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                           {novel.realmTag}
                         </span>
                         <h3 className="font-display text-2xl font-semibold text-[var(--ink)] leading-snug text-balance">
-                          {novel.chineseTitle || novel.title}
+                          {(() => {
+                            const check = detectCorruptedChapterAsNovelTitle(novel);
+                            return check.repairedChineseTitle || check.repairedTitle;
+                          })()}
                         </h3>
                         {isAdmin && onManageMedia && (
                           <button
@@ -2350,7 +2469,10 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                               Kinh Quyển
                             </span>
                             <span className="font-display text-lg font-semibold text-[var(--ink)] block leading-snug">
-                              {novel.chineseTitle || novel.title}
+                              {(() => {
+                                const check = detectCorruptedChapterAsNovelTitle(novel);
+                                return check.repairedChineseTitle || check.repairedTitle;
+                              })()}
                             </span>
                           </button>
                         )}
@@ -2425,32 +2547,105 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
 
                         {/* Title + Admin Actions */}
                         <div className="space-y-2.5 min-w-0">
-                          <h3 className="font-display text-2xl sm:text-[1.75rem] font-semibold text-[var(--ink)] leading-snug text-balance min-w-0 break-words">
-                            {novel.chapters.length > 0 ? (
-                              <button
-                                type="button"
-                                onClick={() => handleOpenNovelToRead(novel)}
-                                title={`Đọc truyện "${novel.title}"`}
-                                className="text-left hover:text-[var(--accent-text)] transition-colors cursor-pointer"
-                              >
-                                {novel.title}
-                                {novel.chineseTitle ? (
-                                  <span className="ml-2 text-base font-normal text-[var(--muted)]">
-                                    {novel.chineseTitle}
-                                  </span>
-                                ) : null}
-                              </button>
-                            ) : (
-                              <>
-                                {novel.title}
-                                {novel.chineseTitle ? (
-                                  <span className="ml-2 text-base font-normal text-[var(--muted)]">
-                                    {novel.chineseTitle}
-                                  </span>
-                                ) : null}
-                              </>
-                            )}
-                          </h3>
+                          {(() => {
+                            const titleCheck = detectCorruptedChapterAsNovelTitle(novel);
+                            const safeTitle = titleCheck.repairedTitle;
+                            const safeZh = titleCheck.repairedChineseTitle;
+                            const isEditingThisTitle = isAdmin && editingTitleNovelId === novel.id;
+
+                            if (isEditingThisTitle && onUpdateNovelTitle) {
+                              return (
+                                <form
+                                  onSubmit={(e) => {
+                                    e.preventDefault();
+                                    const nextT = editTitleValue.trim();
+                                    if (!nextT) return;
+                                    const nextZh = isChapterTitleLike(editChineseTitleValue)
+                                      ? ''
+                                      : editChineseTitleValue.trim();
+                                    onUpdateNovelTitle(novel.id, nextT, nextZh);
+                                    setEditingTitleNovelId(null);
+                                  }}
+                                  className="flex flex-wrap items-center gap-2"
+                                >
+                                  <input
+                                    type="text"
+                                    value={editTitleValue}
+                                    onChange={(e) => setEditTitleNovelValue(e.target.value)}
+                                    placeholder="Tên truyện tiếng Việt..."
+                                    autoFocus
+                                    className="flex-1 min-w-[180px] h-9 px-3 rounded-lg border border-[var(--line-2)] bg-[var(--card-2)] text-sm font-semibold text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={editChineseTitleValue}
+                                    onChange={(e) => setEditChineseTitleValue(e.target.value)}
+                                    placeholder="Tên gốc Hán tự (tùy chọn)"
+                                    className="w-44 h-9 px-3 rounded-lg border border-[var(--line-2)] bg-[var(--card-2)] text-xs text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                                  />
+                                  <button
+                                    type="submit"
+                                    className="h-9 px-3 rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] text-xs font-semibold hover:bg-[var(--accent-hi)] cursor-pointer"
+                                  >
+                                    Lưu
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingTitleNovelId(null)}
+                                    className="h-9 px-2.5 rounded-lg border border-[var(--line-2)] text-xs text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+                                  >
+                                    Hủy
+                                  </button>
+                                </form>
+                              );
+                            }
+
+                            return (
+                              <div className="flex items-start gap-2 min-w-0">
+                                <h3 className="font-display text-2xl sm:text-[1.75rem] font-semibold text-[var(--ink)] leading-snug text-balance min-w-0 break-words">
+                                  {novel.chapters.length > 0 ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenNovelToRead(novel)}
+                                      title={`Đọc truyện "${safeTitle}"`}
+                                      className="text-left hover:text-[var(--accent-text)] transition-colors cursor-pointer"
+                                    >
+                                      {safeTitle}
+                                      {safeZh ? (
+                                        <span className="ml-2 text-base font-normal text-[var(--muted)]">
+                                          {safeZh}
+                                        </span>
+                                      ) : null}
+                                    </button>
+                                  ) : (
+                                    <>
+                                      {safeTitle}
+                                      {safeZh ? (
+                                        <span className="ml-2 text-base font-normal text-[var(--muted)]">
+                                          {safeZh}
+                                        </span>
+                                      ) : null}
+                                    </>
+                                  )}
+                                </h3>
+                                {isAdmin && onUpdateNovelTitle && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingTitleNovelId(novel.id);
+                                      setEditTitleNovelValue(safeTitle);
+                                      setEditChineseTitleValue(safeZh);
+                                    }}
+                                    title="Sửa tên truyện"
+                                    aria-label="Sửa tên truyện"
+                                    className="mt-1.5 shrink-0 p-1 rounded-md text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--card-2)] cursor-pointer transition-colors"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })()}
 
                           <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full w-full">
                             {novel.chapters.length > 0 && (

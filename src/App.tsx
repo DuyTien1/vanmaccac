@@ -99,6 +99,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { deduplicateWorkspaceNovels, mergeWorkspaceNovels } from './utils/workspaceBackup';
 import { loadAllOfflineNovels } from './utils/offlineNovelCache';
 import { splitTextIntoChapters } from './utils/chapterImporter';
+import { detectCorruptedChapterAsNovelTitle } from './utils/titleTranslator';
 import { maskKeyString, parseBulkApiKeys } from './utils/hanziScanner';
 import {
   flushLatestNovelsNow,
@@ -1465,7 +1466,7 @@ export default function App() {
       const now = Date.now();
       const sourceNovel = novelsRef.current.find((n) => n.id === novelId);
       const nextChinese =
-        typeof preservedChineseTitle === 'string' && preservedChineseTitle.trim()
+        typeof preservedChineseTitle === 'string'
           ? preservedChineseTitle.trim()
           : sourceNovel?.chineseTitle;
 
@@ -1493,6 +1494,23 @@ export default function App() {
     },
     [isAdmin, supabaseUser?.id]
   );
+
+  // Auto-heal novels imported before the chapter_raw fix where Chapter 1's title
+  // leaked into `novel.chineseTitle` (and/or got translated into `novel.title`).
+  const healedNovelTitleKeysRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!isAdmin || novels.length === 0) return;
+    for (const n of novels) {
+      const check = detectCorruptedChapterAsNovelTitle(n);
+      if (!check.isCorrupted) continue;
+      const key = `${n.id}|${n.title}|${n.chineseTitle}`;
+      if (healedNovelTitleKeysRef.current.has(key)) continue;
+      healedNovelTitleKeysRef.current.add(key);
+      if (check.repairedTitle !== n.title || check.repairedChineseTitle !== (n.chineseTitle || '')) {
+        handleUpdateNovelTitle(n.id, check.repairedTitle, check.repairedChineseTitle);
+      }
+    }
+  }, [isAdmin, novels, handleUpdateNovelTitle]);
 
   const handleUpdateChapterTitles = useCallback(
     (novelId: string, updates: Array<{ id: string; title: string }>) => {

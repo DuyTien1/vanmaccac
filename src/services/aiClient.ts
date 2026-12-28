@@ -831,10 +831,26 @@ Quy tắc bắt buộc:
 export function buildNovelTitleTranslationPrompt(params: {
   chineseTitle: string;
   currentTitle?: string;
+  novelSlug?: string;
   synopsis?: string;
   glossary?: GlossaryEntry[];
 }): { systemInstruction: string; prompt: string } {
-  const source = params.chineseTitle.trim() || (params.currentTitle || '').trim();
+  const isChapterHeading = (s?: string) =>
+    /^(?:第\s*[0-9零一二三四五六七八九十百千万两]+\s*[章回节卷部篇]|(?:chương|hồi|tiết|quyển|chapter)\s*\d+)/i.test(
+      (s || '').trim()
+    );
+  const cleanZh = params.chineseTitle.trim();
+  const validZh = cleanZh && !isChapterHeading(cleanZh) ? cleanZh : '';
+  const cleanCurrent = (params.currentTitle || '').trim();
+  const validCurrent = cleanCurrent && !isChapterHeading(cleanCurrent) ? cleanCurrent : '';
+  const slugLabel = (params.novelSlug || '')
+    .trim()
+    .replace(/-[0-9a-f]{4,8}$/i, '')
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+  const source = validZh || slugLabel || validCurrent;
   const glossaryLines = (params.glossary || [])
     .filter((g) => g.hanzi.trim() && g.vietnamese.trim() && source.includes(g.hanzi.trim()))
     .slice(0, 15)
@@ -843,19 +859,20 @@ export function buildNovelTitleTranslationPrompt(params: {
     glossaryLines.length > 0 ? `\nTừ điển tham chiếu:\n${glossaryLines.join('\n')}` : '';
 
   const systemInstruction = `Bạn là dịch giả tiểu thuyết Tiên Hiệp/Huyền Huyễn chuyên nghiệp.
-Nhiệm vụ: Chuyển tên truyện tiếng Trung sang tên truyện tiếng Việt chuẩn Hán-Việt quen thuộc, hoa mỹ và dễ nhớ (ví dụ: "荒古武神" => "Hoang Cổ Võ Thần", "凡人修仙传" => "Phàm Nhân Tu Tiên Truyện").
+Nhiệm vụ: Chuyển tên truyện tiếng Trung hoặc Pinyin không dấu sang tên truyện tiếng Việt chuẩn Hán-Việt quen thuộc, hoa mỹ và dễ nhớ (ví dụ: "荒古武神" => "Hoang Cổ Võ Thần", "Huang Gu Wu Shen" => "Hoang Cổ Võ Thần", "凡人修仙传" => "Phàm Nhân Tu Tiên Truyện").
 Quy tắc bắt buộc:
 - Viết hoa chữ cái đầu mỗi tiếng của tên truyện.
 - Tuyệt đối không để sót chữ Hán.
+- Tuyệt đối không trả về tên chương (không bắt đầu bằng "Chương ...", "Hồi ...", "Chapter ...").
 - CHỈ xuất duy nhất tên truyện tiếng Việt, không kèm lời dẫn hay dấu ngoặc kép.${glossaryHint}`;
 
-  const synopsisHint = params.synopsis?.trim()
-    ? `\nNgữ cảnh/tóm tắt: ${params.synopsis.trim().slice(0, 350)}`
-    : '';
+  const synopsisClean = (params.synopsis || '').trim();
+  const synopsisHint =
+    synopsisClean && !synopsisClean.startsWith('Nhập từ bảng chapter_raw')
+      ? `\nNgữ cảnh/tóm tắt: ${synopsisClean.slice(0, 350)}`
+      : '';
   const prompt = `Tên gốc cần dịch: ${source}${
-    params.currentTitle?.trim() && params.currentTitle.trim() !== source
-      ? `\nTên hiện tại (tham khảo): ${params.currentTitle.trim()}`
-      : ''
+    validCurrent && validCurrent !== source ? `\nTên hiện tại (tham khảo): ${validCurrent}` : ''
   }${synopsisHint}`;
   return { systemInstruction, prompt };
 }

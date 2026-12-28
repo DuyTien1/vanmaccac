@@ -61,6 +61,7 @@ import {
   extractTranslatedChapterTitle,
   hasCjkChars,
   hasNonVietnameseChapterTitle,
+  isChapterTitleLike,
   needsNovelTitleTranslation,
   normalizeTranslatedChapterTitle,
   normalizeTranslatedNovelTitle,
@@ -1318,10 +1319,16 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
     // Phase 0: Auto-translate novel title if still Chinese / Pinyin from raw warehouse
     if (needsNovelTitleTranslation(novel) && !cancelRef.current) {
       try {
-        const sourceZh = hasCjkChars(novel.chineseTitle) ? novel.chineseTitle : novel.title;
+        const validZh =
+          novel.chineseTitle && hasCjkChars(novel.chineseTitle) && !isChapterTitleLike(novel.chineseTitle)
+            ? novel.chineseTitle.trim()
+            : '';
+        const sourceZh =
+          validZh || (hasCjkChars(novel.title) && !isChapterTitleLike(novel.title) ? novel.title : '');
         const ntPrompt = buildNovelTitleTranslationPrompt({
           chineseTitle: sourceZh,
           currentTitle: novel.title,
+          novelSlug: novel.novelSlug,
           synopsis: novel.synopsis,
           glossary: scopedGlossary,
         });
@@ -1333,12 +1340,12 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
           useHybridNow ? { preferredSlot: geminiSlot } : undefined
         );
         const cleanedNovelTitle = normalizeTranslatedNovelTitle(ntRes.text);
-        if (cleanedNovelTitle && !hasCjkChars(cleanedNovelTitle)) {
-          const preservedZh = hasCjkChars(novel.chineseTitle)
-            ? novel.chineseTitle
-            : hasCjkChars(novel.title)
+        if (cleanedNovelTitle && !hasCjkChars(cleanedNovelTitle) && !isChapterTitleLike(cleanedNovelTitle)) {
+          const preservedZh = validZh
+            ? validZh
+            : hasCjkChars(novel.title) && !isChapterTitleLike(novel.title)
             ? novel.title
-            : novel.chineseTitle;
+            : '';
           workingNovelTitle = cleanedNovelTitle;
           workingNovelChineseTitle = preservedZh;
           onUpdateNovelTitle?.(novel.id, cleanedNovelTitle, preservedZh);

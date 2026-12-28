@@ -18,6 +18,7 @@ import {
   fetchChapterRawNovels,
   getRawSourceSupabaseHost,
 } from '../services/chapterRawSource';
+import { isChapterTitleLike } from '../utils/titleTranslator';
 
 export type RawDuplicateStrategy =
   | 'skip_duplicates'
@@ -123,7 +124,11 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
       setMode('add_chapter');
       setExistingNovelId(linkedExisting.id);
       setNovelTitle(linkedExisting.title || selectedRawNovel.suggestedTitle);
-      setChineseTitle(linkedExisting.chineseTitle || selectedRawNovel.firstTitleZh || '');
+      setChineseTitle(
+        linkedExisting.chineseTitle && !isChapterTitleLike(linkedExisting.chineseTitle)
+          ? linkedExisting.chineseTitle
+          : ''
+      );
       setAuthor(linkedExisting.author || '');
       setSynopsis(
         linkedExisting.synopsis ||
@@ -139,7 +144,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
     } else {
       setMode('new_novel');
       setNovelTitle(selectedRawNovel.suggestedTitle);
-      setChineseTitle(selectedRawNovel.firstTitleZh || '');
+      setChineseTitle('');
       setAuthor('');
       setSynopsis(
         selectedRawNovel.sampleSourceUrl
@@ -224,7 +229,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
         mode,
         existingNovelId,
         novelTitle: novelTitle.trim() || selectedRawNovel.suggestedTitle,
-        chineseTitle: chineseTitle.trim(),
+        chineseTitle: isChapterTitleLike(chineseTitle) ? '' : chineseTitle.trim(),
         author: author.trim(),
         realmTag: realmTag.trim() || 'Tiên Hiệp',
         synopsis: synopsis.trim(),
@@ -381,7 +386,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
 
                       {item.firstTitleZh && (
                         <p className="text-xs text-[#57524C] dark:text-[#A8A29B] truncate">
-                          {item.firstTitleZh}
+                          Chương đầu: {item.firstTitleZh}
                         </p>
                       )}
 
@@ -488,13 +493,13 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                     </div>
                     <div className="space-y-1">
                       <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B]">
-                        Tên gốc / Chương mở đầu (Hán tự)
+                        Tên gốc truyện (Hán tự — tùy chọn)
                       </label>
                       <input
                         type="text"
                         value={chineseTitle}
                         onChange={(e) => setChineseTitle(e.target.value)}
-                        placeholder="Tên tiếng Trung..."
+                        placeholder="Để trống nếu chưa rõ (không dùng tên chương 1)"
                         className="w-full px-3 py-2 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FFFFFF] dark:bg-[#0D0F0E] focus:outline-none focus:border-[#2C5E4F]"
                       />
                     </div>
