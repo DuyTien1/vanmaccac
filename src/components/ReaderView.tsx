@@ -141,6 +141,13 @@ interface ReaderViewProps {
   onSyncProgress?: (novelId: string, progress: NovelReadingProgress) => void;
   externalProgressRevision?: number;
   onDeleteChapter?: (novelId: string, chapterId: string, mode?: ChapterDeleteMode) => void;
+  loadingChapterKey?: string | null;
+  onEnsureChapterContent?: (
+    novelId: string,
+    chapterId: string,
+    options?: { includeRaw?: boolean; silent?: boolean }
+  ) => Promise<Chapter | null>;
+  onEnsureFullNovelLoaded?: (novelId: string) => Promise<Chapter[]>;
 }
 
 function loadSettings(): ReaderSettings {
@@ -501,6 +508,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onSyncProgress,
   externalProgressRevision = 0,
   onDeleteChapter,
+  loadingChapterKey = null,
+  onEnsureChapterContent,
+  onEnsureFullNovelLoaded,
 }) => {
   const novel = novels.find((n) => n.id === activeNovelId) || novels[0];
   const chapterIndex = novel ? novel.chapters.findIndex((c) => c.id === activeChapterId) : -1;
@@ -508,6 +518,48 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'translated' | 'bilingual' | 'raw'>('translated');
+
+  // Tier 3 lazy loading: fetch ONLY active chapter (+ prefetch neighbors ch+1, ch-1 silently)
+  useEffect(() => {
+    if (!novel?.id || !chapter?.id || !onEnsureChapterContent) return;
+    const includeRaw = Boolean(isAdmin || viewMode !== 'translated');
+    let cancelled = false;
+
+    void onEnsureChapterContent(novel.id, chapter.id, { includeRaw }).then(() => {
+      if (cancelled) return;
+      const idx = novel.chapters.findIndex((c) => c.id === chapter.id);
+      if (idx === -1) return;
+      const nextCh = novel.chapters[idx + 1];
+      const prevCh = novel.chapters[idx - 1];
+      if (nextCh) {
+        void onEnsureChapterContent(novel.id, nextCh.id, {
+          includeRaw: false,
+          silent: true,
+        });
+      }
+      if (prevCh) {
+        void onEnsureChapterContent(novel.id, prevCh.id, {
+          includeRaw: false,
+          silent: true,
+        });
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [novel?.id, chapter?.id, isAdmin, viewMode, onEnsureChapterContent]);
+
+  // Trigger on-demand full novel hydration when opening cross-novel Search & Replace
+  const isChapterBodyLoading = Boolean(
+    novel &&
+      chapter &&
+      (loadingChapterKey === `${novel.id}::${chapter.id}` ||
+        (!chapter.translatedLoaded &&
+          !chapter.translatedText.trim() &&
+          chapter.hasTranslated !== false &&
+          novel.syncStatus !== 'local_only'))
+  );
   const [settings, setSettings] = useState<ReaderSettings>(loadSettings);
   const [customFonts, setCustomFonts] = useState<CustomFontMeta[]>([]);
   const [progressMap, setProgressMap] = useState<Record<string, NovelReadingProgress>>(
@@ -526,9 +578,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [isChaptersOpen, setIsChaptersOpen] = useState(false);
   const [isBookmarksOpen, setIsBookmarksOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  useEffect(() => {
+    if (!isSearchOpen || !novel?.id || !onEnsureFullNovelLoaded) return;
+    void onEnsureFullNovelLoaded(novel.id);
+  }, [isSearchOpen, novel?.id, onEnsureFullNovelLoaded]);
   const [showTranslateBar, setShowTranslateBar] = useState(false);
   const [mobileChromeHidden, setMobileChromeHidden] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
+  const [activeParaIdx, setActiveParaIdx] = useState<number | null>(null);
   const touchStartRef = useRef<{ x: number; y: number; time: number; ignored: boolean } | null>(null);
 
   const handleCopyChapterLink = () => {
@@ -596,12 +653,38 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   };
 
-  const handleReadingBodyClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (window.innerWidth >= 768) return;
+  const handleParagraphClick = (idx: number, e: React.MouseEvent<HTMLElement>) => {
     const target = e.target as HTMLElement | null;
-    if (target?.closest('button, a, input, select, textarea, label, img, [role="region"]')) return;
+    if (
+      target?.closest('button, a, input, select, textarea, label, img, [data-para-actions="true"]')
+    ) {
+      return;
+    }
     const selection = window.getSelection?.();
     if (selection && selection.toString().trim().length > 0) return;
+    if (editingParaIdx === idx || noteComposerParaIdx === idx) return;
+    setActiveParaIdx((prev) => (prev === idx ? null : idx));
+  };
+
+  const handleReadingBodyClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest(
+        'button, a, input, select, textarea, label, img, [role="region"], [data-para-actions="true"]'
+      )
+    ) {
+      return;
+    }
+    const selection = window.getSelection?.();
+    if (selection && selection.toString().trim().length > 0) return;
+
+    const clickedInsideParagraph = Boolean(target?.closest('[data-para-index]'));
+    if (!clickedInsideParagraph && activeParaIdx !== null) {
+      setActiveParaIdx(null);
+    }
+
+    if (window.innerWidth >= 768) return;
+    if (clickedInsideParagraph) return;
     setMobileChromeHidden((prev) => !prev);
   };
 
@@ -765,6 +848,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const [scrollPercent, setScrollPercent] = useState(0);
   const [resumePromptPct, setResumePromptPct] = useState<number | null>(null);
+  const [resumePromptParaIdx, setResumePromptParaIdx] = useState<number | null>(null);
   const [editingParaIdx, setEditingParaIdx] = useState<number | null>(null);
   const [editingDraft, setEditingDraft] = useState('');
   const [repairingParaIdx, setRepairingParaIdx] = useState<number | null>(null);
@@ -819,6 +903,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const zenScrollRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
+  const chapterSheetRef = useRef<HTMLDivElement>(null);
   const ttsSessionRef = useRef(0);
   const ttsAutoContinueRef = useRef(false);
   const pendingJumpRef = useRef<{ chapterId: string; paraIdx: number } | null>(null);
@@ -1184,12 +1269,24 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     if (!novel || !chapter) return;
     setEditingParaIdx(null);
     setNoteComposerParaIdx(null);
+    setActiveParaIdx(null);
     setInspectedHanzi(null);
     setStatusMsg(null);
     setErrorMsg(null);
 
     const savedPct = progressMap[novel.id]?.scrollByChapter?.[chapter.id] || 0;
-    setResumePromptPct(savedPct >= 5 && savedPct <= 92 ? Math.round(savedPct) : null);
+    const savedPara = progressMap[novel.id]?.paraByChapter?.[chapter.id];
+    const hasValidPara = typeof savedPara === 'number' && savedPara > 0;
+    if (savedPct >= 5 && savedPct <= 92) {
+      setResumePromptPct(Math.round(savedPct));
+      setResumePromptParaIdx(hasValidPara ? savedPara : null);
+    } else if (hasValidPara && savedPct < 93) {
+      setResumePromptPct(Math.round(savedPct));
+      setResumePromptParaIdx(savedPara);
+    } else {
+      setResumePromptPct(null);
+      setResumePromptParaIdx(null);
+    }
 
     setProgressMap((prev) => {
       const existing = prev[novel.id] || {
@@ -1215,11 +1312,29 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       };
     });
 
-    if (settings.zenMode && zenScrollRef.current) {
-      zenScrollRef.current.scrollTo({ top: 0 });
-    } else {
-      window.scrollTo({ top: 0 });
-    }
+    const scrollToSheet = () => {
+      if (settings.zenMode && zenScrollRef.current) {
+        zenScrollRef.current.scrollTo({ top: 0, behavior: 'auto' });
+        return;
+      }
+      const sheet = chapterSheetRef.current;
+      if (!sheet) {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+        return;
+      }
+      const stickyHeader = document.querySelector('header.sticky');
+      const headerHeight = stickyHeader
+        ? Math.round(stickyHeader.getBoundingClientRect().height)
+        : 64;
+      const targetTop = Math.max(
+        0,
+        Math.round(sheet.getBoundingClientRect().top + window.scrollY - headerHeight - 8)
+      );
+      window.scrollTo({ top: targetTop, behavior: 'auto' });
+    };
+
+    scrollToSheet();
+    const rafId = window.requestAnimationFrame(scrollToSheet);
     setScrollPercent(0);
 
     if (autoScrollContinueNextRef.current) {
@@ -1228,6 +1343,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     } else {
       setAutoScrollActive(false);
     }
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [novel?.id, chapter?.id]);
 
@@ -1312,9 +1431,46 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     onSelectChapter,
   ]);
 
-  // Track real scroll progress within article
+  // Track real scroll progress & exact top-visible paragraph index within article
   useEffect(() => {
     if (!novel || !chapter) return;
+
+    let rafId = 0;
+
+    const findTopVisibleParaIdx = (): number | null => {
+      const container = articleRef.current;
+      if (!container) return null;
+      const nodes = container.querySelectorAll<HTMLElement>('[data-para-index]');
+      if (nodes.length === 0) return null;
+
+      let thresholdTop = 80;
+      if (settings.zenMode && zenScrollRef.current) {
+        thresholdTop = zenScrollRef.current.getBoundingClientRect().top + 24;
+      } else {
+        const stickyHeader = document.querySelector('header.sticky');
+        if (stickyHeader) {
+          thresholdTop = stickyHeader.getBoundingClientRect().bottom + 12;
+        }
+      }
+
+      // Binary search for the first paragraph whose bottom is past thresholdTop
+      let low = 0;
+      let high = nodes.length - 1;
+      let best = 0;
+      while (low <= high) {
+        const mid = (low + high) >> 1;
+        const rect = nodes[mid].getBoundingClientRect();
+        if (rect.bottom >= thresholdTop) {
+          best = mid;
+          high = mid - 1;
+        } else {
+          low = mid + 1;
+        }
+      }
+      const attr = nodes[best]?.getAttribute('data-para-index');
+      const parsed = attr !== null ? Number(attr) : NaN;
+      return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : null;
+    };
 
     const computeScroll = () => {
       let pct = 0;
@@ -1329,36 +1485,54 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       }
       setScrollPercent(pct);
 
+      const topParaIdx = findTopVisibleParaIdx();
+
       setProgressMap((prev) => {
         const cur = prev[novel.id] || {
           novelId: novel.id,
           lastChapterId: chapter.id,
           scrollByChapter: {},
+          paraByChapter: {},
           readChapterIds: [chapter.id],
           bookmarks: [],
           updatedAt: Date.now(),
         };
-        const prevSaved = cur.scrollByChapter[chapter.id] || 0;
-        if (Math.abs(prevSaved - pct) < 2) return prev;
+        const prevSavedPct = cur.scrollByChapter[chapter.id] || 0;
+        const prevSavedPara = cur.paraByChapter?.[chapter.id];
+        const pctChanged = Math.abs(prevSavedPct - pct) >= 2;
+        const paraChanged = topParaIdx !== null && topParaIdx !== prevSavedPara;
+        if (!pctChanged && !paraChanged) return prev;
         return {
           ...prev,
           [novel.id]: {
             ...cur,
-            scrollByChapter: {
-              ...cur.scrollByChapter,
-              [chapter.id]: Math.round(pct),
-            },
+            scrollByChapter: pctChanged
+              ? { ...cur.scrollByChapter, [chapter.id]: Math.round(pct) }
+              : cur.scrollByChapter,
+            paraByChapter:
+              topParaIdx !== null
+                ? { ...(cur.paraByChapter || {}), [chapter.id]: topParaIdx }
+                : cur.paraByChapter,
             updatedAt: Date.now(),
           },
         };
       });
     };
 
+    const onScroll = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        computeScroll();
+      });
+    };
+
     const target: Window | HTMLDivElement =
       settings.zenMode && zenScrollRef.current ? zenScrollRef.current : window;
-    target.addEventListener('scroll', computeScroll, { passive: true });
+    target.addEventListener('scroll', onScroll, { passive: true });
     return () => {
-      target.removeEventListener('scroll', computeScroll);
+      target.removeEventListener('scroll', onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
     };
   }, [novel, chapter, settings.zenMode]);
 
@@ -1410,7 +1584,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         else if (isSettingsOpen) setIsSettingsOpen(false);
         else if (isChaptersOpen) setIsChaptersOpen(false);
         else if (isBookmarksOpen) setIsBookmarksOpen(false);
-        else if (settings.zenMode) toggleZenMode();
+        else if (activeParaIdx !== null && editingParaIdx === null && noteComposerParaIdx === null) {
+          setActiveParaIdx(null);
+        } else if (settings.zenMode) toggleZenMode();
         else if (showAutoScrollBar || autoScrollActive) {
           setAutoScrollActive(false);
           setShowAutoScrollBar(false);
@@ -1445,6 +1621,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         setIsBookmarksOpen((v) => !v);
       } else if (e.key === 'm' || e.key === 'M') {
         e.preventDefault();
+        setActiveParaIdx(null);
         setViewMode((cur) =>
           cur === 'translated' ? 'bilingual' : cur === 'bilingual' ? 'raw' : 'translated'
         );
@@ -1458,6 +1635,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     isBookmarksOpen,
     isSearchOpen,
     pendingDiff,
+    activeParaIdx,
+    editingParaIdx,
+    noteComposerParaIdx,
     settings.zenMode,
     showAutoScrollBar,
     autoScrollActive,
@@ -1470,11 +1650,26 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   ]);
 
   if (!novel || !chapter) {
+    const waitingForToc = Boolean(novel && (novel.chapterCount ?? 0) > 0);
     return (
       <div className="mx-auto max-w-2xl px-6 py-20 text-center space-y-4">
-        <p className="font-display text-2xl text-[#1C1917] dark:text-[#EAE6DF]">
-          Chưa có chương truyện nào được chọn.
-        </p>
+        {waitingForToc ? (
+          <div className="space-y-4 max-w-lg mx-auto">
+            <div className="inline-flex items-center gap-2 text-sm text-[#78716C]">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Đang tải mục lục &ldquo;{novel?.title}&rdquo;...</span>
+            </div>
+            <div className="space-y-3 animate-pulse pt-4">
+              <div className="h-5 rounded bg-black/10 dark:bg-white/10 w-3/4 mx-auto" />
+              <div className="h-3.5 rounded bg-black/8 dark:bg-white/8 w-full" />
+              <div className="h-3.5 rounded bg-black/8 dark:bg-white/8 w-5/6 mx-auto" />
+            </div>
+          </div>
+        ) : (
+          <p className="font-display text-2xl text-[#1C1917] dark:text-[#EAE6DF]">
+            Chưa có chương truyện nào được chọn.
+          </p>
+        )}
       </div>
     );
   }
@@ -1486,9 +1681,22 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const scrollToTop = () => {
     if (settings.zenMode && zenScrollRef.current) {
       zenScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
-    } else {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
     }
+    const sheet = chapterSheetRef.current;
+    if (!sheet) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    const stickyHeader = document.querySelector('header.sticky');
+    const headerHeight = stickyHeader
+      ? Math.round(stickyHeader.getBoundingClientRect().height)
+      : 64;
+    const targetTop = Math.max(
+      0,
+      Math.round(sheet.getBoundingClientRect().top + window.scrollY - headerHeight - 8)
+    );
+    window.scrollTo({ top: targetTop, behavior: 'smooth' });
   };
 
   const scrollToPercent = (pct: number) => {
@@ -1501,6 +1709,38 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       window.scrollTo({ top: (max * pct) / 100, behavior: 'smooth' });
     }
     setResumePromptPct(null);
+    setResumePromptParaIdx(null);
+  };
+
+  const scrollToResumePosition = () => {
+    if (resumePromptParaIdx !== null) {
+      const paraEl = articleRef.current?.querySelector<HTMLElement>(
+        `[data-para-index="${resumePromptParaIdx}"]`
+      );
+      if (paraEl) {
+        if (settings.zenMode && zenScrollRef.current) {
+          const containerRect = zenScrollRef.current.getBoundingClientRect();
+          const paraRect = paraEl.getBoundingClientRect();
+          const target =
+            zenScrollRef.current.scrollTop + (paraRect.top - containerRect.top) - 24;
+          zenScrollRef.current.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
+        } else {
+          const stickyHeader = document.querySelector('header.sticky');
+          const headerHeight = stickyHeader
+            ? Math.round(stickyHeader.getBoundingClientRect().height)
+            : 64;
+          const target =
+            paraEl.getBoundingClientRect().top + window.scrollY - headerHeight - 16;
+          window.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
+        }
+        setResumePromptPct(null);
+        setResumePromptParaIdx(null);
+        return;
+      }
+    }
+    if (resumePromptPct !== null) {
+      scrollToPercent(resumePromptPct);
+    }
   };
 
   const scrollToParagraph = (idx: number) => {
@@ -2271,8 +2511,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     </div>
   ) : null;
 
-  const readingBody = (
+  const chapterSheet = (
     <div
+      ref={chapterSheetRef}
       onTouchStart={handleReadingTouchStart}
       onTouchEnd={handleReadingTouchEnd}
       onClick={handleReadingBodyClick}
@@ -2299,9 +2540,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               ? '100%'
               : `${settings.maxWidth}px`,
         }}
-        className={`mx-auto ${settings.zenMode ? 'px-4 sm:px-10 py-8 sm:py-14' : ''} space-y-6 sm:space-y-8`}
+        className={`mx-auto ${settings.zenMode ? 'px-4 sm:px-10 py-6 sm:py-10' : ''} space-y-6 sm:space-y-8`}
       >
-        {/* Chapter Header */}
+
+        {/* Chapter Header — Pure editorial header (actions live in the top toolbar) */}
         <header
           style={{ borderColor: theme.border }}
           className="space-y-3 pb-6 border-b"
@@ -2336,47 +2578,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             )}
           </div>
 
-          <div className="flex items-start justify-between gap-3">
-            <h1
-              style={{ color: theme.heading }}
-              className="font-display text-2xl sm:text-4xl font-semibold leading-tight text-balance flex-1"
-            >
-              {chapter.title}
-            </h1>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={handleCopyChapterLink}
-                style={{
-                  borderColor: theme.border,
-                  color: linkCopied ? theme.accent : theme.muted,
-                }}
-                className="shrink-0 inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-[11px] font-medium hover:opacity-80 transition-opacity cursor-pointer font-sans-ui"
-                title="Sao chép đường dẫn chia sẻ chương này"
-              >
-                {linkCopied ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
-                <span className="hidden sm:inline">{linkCopied ? 'Đã chép link' : 'Chép link'}</span>
-              </button>
-              {isAdmin && onDeleteChapter && (
-                <button
-                  type="button"
-                  onClick={() => setIsDeleteModalOpen(true)}
-                  style={{ borderColor: theme.border }}
-                  className="shrink-0 inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-[11px] font-medium text-[#9A3412] dark:text-[#E07A5F] hover:bg-[#9A3412]/10 dark:hover:bg-[#E07A5F]/15 transition-colors cursor-pointer font-sans-ui"
-                  title="Xóa chương, bản dịch hoặc bản Raw"
-                  aria-label="Xóa chương hiện tại"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Xóa chương</span>
-                </button>
-              )}
-            </div>
-          </div>
+          <h1
+            style={{ color: theme.heading }}
+            className="font-display text-2xl sm:text-4xl font-semibold leading-tight text-balance"
+          >
+            {chapter.title}
+          </h1>
           <div
             style={{ color: theme.muted }}
             className="md:hidden text-[11px] font-sans-ui opacity-75"
           >
-            Vuốt trái/phải đổi chương · Chạm vùng đọc để ẩn/hiện thanh dưới
+            Chạm đoạn để đánh dấu &amp; ghi chú · Vuốt trái/phải đổi chương
           </div>
 
           {/* Inline chapter bookmarks index (if any) */}
@@ -2531,7 +2743,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         })()}
 
         {/* Saved Scroll Position Resume Prompt */}
-        {resumePromptPct !== null && (
+        {(resumePromptPct !== null || resumePromptParaIdx !== null) && (
           <div
             style={{
               backgroundColor: theme.surfaceBg,
@@ -2540,21 +2752,39 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             className="flex items-center justify-between gap-4 px-4 py-2.5 rounded-xl border text-xs"
           >
             <span>
-              Bạn đã đọc dở tới <strong className="tabular-nums">{resumePromptPct}%</strong> chương
-              này.
+              {resumePromptParaIdx !== null ? (
+                <>
+                  Bạn đã đọc dở tới <strong className="tabular-nums">đoạn {resumePromptParaIdx + 1}</strong>
+                  {resumePromptPct !== null && resumePromptPct > 0 ? (
+                    <>
+                      {' '}
+                      (<span className="tabular-nums">{resumePromptPct}%</span>)
+                    </>
+                  ) : null}{' '}
+                  chương này.
+                </>
+              ) : (
+                <>
+                  Bạn đã đọc dở tới <strong className="tabular-nums">{resumePromptPct}%</strong>{' '}
+                  chương này.
+                </>
+              )}
             </span>
             <div className="flex items-center gap-3 shrink-0">
               <button
                 type="button"
-                onClick={() => scrollToPercent(resumePromptPct)}
+                onClick={scrollToResumePosition}
                 style={{ color: theme.accent }}
                 className="font-medium hover:underline cursor-pointer"
               >
-                Cuộn tới vị trí cũ
+                Đọc tiếp vị trí cũ
               </button>
               <button
                 type="button"
-                onClick={() => setResumePromptPct(null)}
+                onClick={() => {
+                  setResumePromptPct(null);
+                  setResumePromptParaIdx(null);
+                }}
                 aria-label="Ẩn thông báo"
                 className="opacity-60 hover:opacity-100 cursor-pointer"
               >
@@ -2567,7 +2797,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         {/* Translated Reading Mode */}
         {viewMode === 'translated' && (
           <>
-            {translatedParagraphs.length === 0 ? (
+            {isChapterBodyLoading ? (
+              <div className="py-10 space-y-4 animate-pulse" aria-label="Đang tải nội dung chương">
+                <div className="inline-flex items-center gap-2 text-xs text-[var(--muted)] mb-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Đang tải nội dung chương...</span>
+                </div>
+                <div className="h-4 rounded bg-black/8 dark:bg-white/10 w-full" />
+                <div className="h-4 rounded bg-black/8 dark:bg-white/10 w-11/12" />
+                <div className="h-4 rounded bg-black/8 dark:bg-white/10 w-10/12" />
+                <div className="h-4 rounded bg-black/8 dark:bg-white/10 w-full mt-6" />
+                <div className="h-4 rounded bg-black/8 dark:bg-white/10 w-4/5" />
+                <div className="h-4 rounded bg-black/8 dark:bg-white/10 w-11/12" />
+              </div>
+            ) : translatedParagraphs.length === 0 ? (
               <div
                 style={{ borderColor: theme.border }}
                 className="py-16 text-center space-y-4 border border-dashed rounded-xl px-6"
@@ -2620,6 +2863,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   const isSearchTarget =
                     highlightedMatch?.chapterId === chapter.id &&
                     highlightedMatch.paraIdx === idx;
+                  const isActivePara = activeParaIdx === idx;
+                  const showParaActions = isActivePara || isComposingNote || isRepairing;
                   const matchedGlossary =
                     inspectedHanzi?.paraIdx === idx
                       ? scopedGlossary.find((g) => g.hanzi === inspectedHanzi.text)
@@ -2629,14 +2874,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     <div
                       key={idx}
                       data-para-index={idx}
+                      onClick={(e) => handleParagraphClick(idx, e)}
                       style={{
                         marginBottom: `${settings.paragraphSpacing}px`,
-                        ...(isTtsActive || isSearchTarget
-                          ? { backgroundColor: theme.surfaceBg }
+                        ...(isActivePara || isTtsActive || isSearchTarget
+                          ? { backgroundColor: theme.surfaceBg, borderColor: theme.border }
                           : {}),
                       }}
-                      className={`group relative ${
-                        isTtsActive || isSearchTarget ? 'rounded-lg px-3 py-2 -mx-3' : ''
+                      className={`relative transition-colors duration-150 ${
+                        isActivePara
+                          ? 'rounded-lg px-3 py-2 -mx-3 border cursor-text'
+                          : isTtsActive || isSearchTarget
+                          ? 'rounded-lg px-3 py-2 -mx-3'
+                          : 'cursor-pointer'
                       }`}
                     >
                       {isAdmin && isEditing ? (
@@ -2723,81 +2973,98 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                             {renderTranslatedText(para, idx)}
                           </p>
 
-                          {/* Subtle hover/focus paragraph actions */}
-                          <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex flex-wrap items-center gap-2 mt-1 font-sans-ui text-[11px]">
-                            <button
-                              type="button"
-                              onClick={() => toggleParagraphBookmark(idx, para)}
-                              style={{ color: isBookmarked ? theme.accent : theme.muted }}
-                              className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                          {/* Click-to-reveal paragraph actions (hidden while reading) */}
+                          {showParaActions && (
+                            <div
+                              data-para-actions="true"
+                              style={{ borderColor: theme.border }}
+                              className="flex flex-wrap items-center gap-x-2.5 gap-y-1 mt-2 pt-2 border-t font-sans-ui text-[11px]"
                             >
-                              <Bookmark className="w-3 h-3" />
-                              <span>{isBookmarked ? 'Bỏ dấu trang' : 'Đánh dấu'}</span>
-                            </button>
-                            <span aria-hidden="true" style={{ color: theme.muted }}>
-                              ·
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => openNoteComposer(idx, para)}
-                              style={{ color: bookmark?.note ? theme.accent : theme.muted }}
-                              className="inline-flex items-center gap-1 hover:underline cursor-pointer"
-                            >
-                              <StickyNote className="w-3 h-3" />
-                              <span>{bookmark?.note ? 'Sửa ghi chú' : 'Ghi chú'}</span>
-                            </button>
-                            {isAdmin && (
-                              <>
-                                <span aria-hidden="true" style={{ color: theme.muted }}>
-                                  ·
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingParaIdx(idx);
-                                    setEditingDraft(para);
-                                  }}
-                                  style={{ color: theme.muted }}
-                                  className="inline-flex items-center gap-1 hover:underline cursor-pointer"
-                                >
-                                  <Edit3 className="w-3 h-3" />
-                                  <span>Sửa đoạn</span>
-                                </button>
-                                <span aria-hidden="true" style={{ color: theme.muted }}>
-                                  ·
-                                </span>
-                                <button
-                                  type="button"
-                                  disabled={isRepairing}
-                                  onClick={() => handleAIRepairParagraph(idx)}
-                                  style={{ color: theme.accent }}
-                                  className="inline-flex items-center gap-1 hover:underline cursor-pointer disabled:opacity-50"
-                                >
-                                  {isRepairing ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : (
-                                  <Sparkles className="w-3 h-3" />
-                                  )}
-                                  <span>{isRepairing ? 'Đang sửa...' : 'Hiệu đính AI'}</span>
-                                </button>
-                              </>
-                            )}
-                            <span aria-hidden="true" style={{ color: theme.muted }}>
-                              ·
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setShowTtsBar(true);
-                                speakParagraphAt(idx, translatedParagraphs);
-                              }}
-                              style={{ color: isTtsActive ? theme.accent : theme.muted }}
-                              className="inline-flex items-center gap-1 hover:underline cursor-pointer"
-                            >
-                              <Headphones className="w-3 h-3" />
-                              <span>Nghe từ đây</span>
-                            </button>
-                          </div>
+                              <button
+                                type="button"
+                                onClick={() => toggleParagraphBookmark(idx, para)}
+                                style={{ color: isBookmarked ? theme.accent : theme.muted }}
+                                className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                              >
+                                <Bookmark className="w-3 h-3" />
+                                <span>{isBookmarked ? 'Bỏ dấu trang' : 'Đánh dấu'}</span>
+                              </button>
+                              <span aria-hidden="true" style={{ color: theme.muted }}>
+                                ·
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => openNoteComposer(idx, para)}
+                                style={{ color: bookmark?.note ? theme.accent : theme.muted }}
+                                className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                              >
+                                <StickyNote className="w-3 h-3" />
+                                <span>{bookmark?.note ? 'Sửa ghi chú' : 'Ghi chú'}</span>
+                              </button>
+                              {isAdmin && (
+                                <>
+                                  <span aria-hidden="true" style={{ color: theme.muted }}>
+                                    ·
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingParaIdx(idx);
+                                      setEditingDraft(para);
+                                    }}
+                                    style={{ color: theme.muted }}
+                                    className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                                  >
+                                    <Edit3 className="w-3 h-3" />
+                                    <span>Sửa đoạn</span>
+                                  </button>
+                                  <span aria-hidden="true" style={{ color: theme.muted }}>
+                                    ·
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={isRepairing}
+                                    onClick={() => handleAIRepairParagraph(idx)}
+                                    style={{ color: theme.accent }}
+                                    className="inline-flex items-center gap-1 hover:underline cursor-pointer disabled:opacity-50"
+                                  >
+                                    {isRepairing ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Sparkles className="w-3 h-3" />
+                                    )}
+                                    <span>{isRepairing ? 'Đang sửa...' : 'Hiệu đính AI'}</span>
+                                  </button>
+                                </>
+                              )}
+                              <span aria-hidden="true" style={{ color: theme.muted }}>
+                                ·
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowTtsBar(true);
+                                  speakParagraphAt(idx, translatedParagraphs);
+                                }}
+                                style={{ color: isTtsActive ? theme.accent : theme.muted }}
+                                className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                              >
+                                <Headphones className="w-3 h-3" />
+                                <span>Nghe từ đây</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setActiveParaIdx(null)}
+                                aria-label="Ẩn thanh thao tác đoạn"
+                                title="Thu gọn"
+                                style={{ color: theme.muted }}
+                                className="ml-auto inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded hover:opacity-80 cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                                <span>Đóng</span>
+                              </button>
+                            </div>
+                          )}
 
                           {/* Saved Personal Note Display Card under paragraph */}
                           {bookmark && !isComposingNote && bookmark.note?.trim() && (
@@ -3081,12 +3348,24 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             ) : (
               rawParagraphs.map((para, idx) => {
                 const bookmark = chapterBookmarks.find((b) => b.paragraphIndex === idx);
+                const isActivePara = activeParaIdx === idx;
+                const showParaActions = isActivePara || noteComposerParaIdx === idx;
                 return (
                   <div
                     key={idx}
                     data-para-index={idx}
-                    style={{ marginBottom: `${settings.paragraphSpacing}px` }}
-                    className="group"
+                    onClick={(e) => handleParagraphClick(idx, e)}
+                    style={{
+                      marginBottom: `${settings.paragraphSpacing}px`,
+                      ...(isActivePara
+                        ? { backgroundColor: theme.surfaceBg, borderColor: theme.border }
+                        : {}),
+                    }}
+                    className={`transition-colors duration-150 ${
+                      isActivePara
+                        ? 'rounded-lg px-3 py-2 -mx-3 border cursor-text'
+                        : 'cursor-pointer'
+                    }`}
                   >
                     <p>
                       {bookmark && (
@@ -3097,29 +3376,46 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       )}
                       {para}
                     </p>
-                    <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-2 mt-1 font-sans-ui text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => toggleParagraphBookmark(idx, para)}
-                        style={{ color: bookmark ? theme.accent : theme.muted }}
-                        className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                    {showParaActions && (
+                      <div
+                        data-para-actions="true"
+                        style={{ borderColor: theme.border }}
+                        className="flex flex-wrap items-center gap-2 mt-2 pt-2 border-t font-sans-ui text-[11px]"
                       >
-                        <Bookmark className="w-3 h-3" />
-                        <span>{bookmark ? 'Bỏ dấu trang' : 'Đánh dấu'}</span>
-                      </button>
-                      <span aria-hidden="true" style={{ color: theme.muted }}>
-                        ·
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => openNoteComposer(idx, para)}
-                        style={{ color: bookmark?.note ? theme.accent : theme.muted }}
-                        className="inline-flex items-center gap-1 hover:underline cursor-pointer"
-                      >
-                        <StickyNote className="w-3 h-3" />
-                        <span>{bookmark?.note ? 'Sửa ghi chú' : 'Ghi chú'}</span>
-                      </button>
-                    </div>
+                        <button
+                          type="button"
+                          onClick={() => toggleParagraphBookmark(idx, para)}
+                          style={{ color: bookmark ? theme.accent : theme.muted }}
+                          className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                        >
+                          <Bookmark className="w-3 h-3" />
+                          <span>{bookmark ? 'Bỏ dấu trang' : 'Đánh dấu'}</span>
+                        </button>
+                        <span aria-hidden="true" style={{ color: theme.muted }}>
+                          ·
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => openNoteComposer(idx, para)}
+                          style={{ color: bookmark?.note ? theme.accent : theme.muted }}
+                          className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                        >
+                          <StickyNote className="w-3 h-3" />
+                          <span>{bookmark?.note ? 'Sửa ghi chú' : 'Ghi chú'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveParaIdx(null)}
+                          aria-label="Ẩn thanh thao tác đoạn"
+                          title="Thu gọn"
+                          style={{ color: theme.muted }}
+                          className="ml-auto inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded hover:opacity-80 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                          <span>Đóng</span>
+                        </button>
+                      </div>
+                    )}
 
                     {bookmark?.note?.trim() && noteComposerParaIdx !== idx && (
                       <div
@@ -3262,12 +3558,21 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               const bookmark = chapterBookmarks.find((b) => b.paragraphIndex === idx);
               const snippetSource = transText || rawText;
 
+              const isActivePara = activeParaIdx === idx;
+              const showParaActions = Boolean(snippetSource) && (isActivePara || noteComposerParaIdx === idx);
+
               return (
                 <div
                   key={idx}
                   data-para-index={idx}
-                  style={{ borderColor: theme.border }}
-                  className="group py-4 border-b space-y-2.5"
+                  onClick={(e) => handleParagraphClick(idx, e)}
+                  style={{
+                    borderColor: theme.border,
+                    ...(isActivePara ? { backgroundColor: theme.surfaceBg } : {}),
+                  }}
+                  className={`py-4 border-b space-y-2.5 transition-colors duration-150 ${
+                    isActivePara ? 'rounded-lg px-3 -mx-3 cursor-text' : 'cursor-pointer'
+                  }`}
                 >
                   {settings.bilingualLayout === 'side-by-side' ? (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -3339,8 +3644,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     </div>
                   )}
 
-                  {snippetSource && (
-                    <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-2 font-sans-ui text-[11px]">
+                  {showParaActions && snippetSource && (
+                    <div
+                      data-para-actions="true"
+                      style={{ borderColor: theme.border }}
+                      className="flex flex-wrap items-center gap-2 pt-2 border-t font-sans-ui text-[11px]"
+                    >
                       <button
                         type="button"
                         onClick={() => toggleParagraphBookmark(idx, snippetSource)}
@@ -3361,6 +3670,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       >
                         <StickyNote className="w-3 h-3" />
                         <span>{bookmark?.note ? 'Sửa ghi chú' : 'Ghi chú'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveParaIdx(null)}
+                        aria-label="Ẩn thanh thao tác đoạn"
+                        title="Thu gọn"
+                        style={{ color: theme.muted }}
+                        className="ml-auto inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded hover:opacity-80 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                        <span>Đóng</span>
                       </button>
                     </div>
                   )}
@@ -3475,9 +3795,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <ChevronRight className="w-4 h-4 shrink-0" />
           </button>
         </footer>
+
       </article>
     </div>
   );
+
+  const readingBody = chapterSheet;
 
   return (
     <>
@@ -3707,6 +4030,34 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
                 <button
                   type="button"
+                  onClick={handleCopyChapterLink}
+                  style={{
+                    borderColor: theme.border,
+                    color: linkCopied ? theme.accent : theme.text,
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer whitespace-nowrap"
+                  title="Sao chép đường dẫn chia sẻ chương này"
+                >
+                  {linkCopied ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
+                  <span className="hidden md:inline">{linkCopied ? 'Đã chép' : 'Chép link'}</span>
+                </button>
+
+                {isAdmin && onDeleteChapter && (
+                  <button
+                    type="button"
+                    onClick={() => setIsDeleteModalOpen(true)}
+                    style={{ borderColor: theme.border }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[#9A3412] dark:text-[#E07A5F] hover:bg-[#9A3412]/10 dark:hover:bg-[#E07A5F]/15 cursor-pointer whitespace-nowrap"
+                    title="Xóa chương, bản dịch hoặc bản Raw"
+                    aria-label="Xóa chương hiện tại"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span className="hidden md:inline">Xóa</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
                   onClick={() => setIsSettingsOpen(true)}
                   style={{ borderColor: theme.border }}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer"
@@ -3800,7 +4151,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   <button
                     key={tab.id}
                     type="button"
-                    onClick={() => setViewMode(tab.id)}
+                    onClick={() => {
+                      setViewMode(tab.id);
+                      setActiveParaIdx(null);
+                    }}
                     className={`px-3 py-1 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       viewMode === tab.id
                         ? 'bg-[var(--accent)] text-[var(--accent-ink)] shadow-xs'
@@ -4005,6 +4359,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     ? ` (${novelProgress?.bookmarks.length})`
                     : ''}
                 </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCopyChapterLink}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  linkCopied
+                    ? 'border-[#2C5E4F] dark:border-[#4D8B76] text-[#2C5E4F] dark:text-[#6EE7B7] bg-[#2C5E4F]/8 dark:bg-[#4D8B76]/12'
+                    : 'border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19]'
+                }`}
+                title="Sao chép đường dẫn chia sẻ chương này"
+              >
+                {linkCopied ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
+                <span>{linkCopied ? 'Đã chép link' : 'Chép link'}</span>
               </button>
 
               {isAdmin && (

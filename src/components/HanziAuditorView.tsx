@@ -16,7 +16,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import type { AIConfig, GlossaryEntry, Novel, RangeAuditIssue } from '../types/xianxia';
+import type { AIConfig, Chapter, GlossaryEntry, Novel, RangeAuditIssue } from '../types/xianxia';
 import {
   applyGlossaryToText,
   extractHanziBeforeRoundParen,
@@ -71,6 +71,9 @@ interface HanziAuditorViewProps {
   onKeyAttempts: (attempts: KeyAttemptLog[]) => void;
   onSyncNovel?: (novelId: string) => void;
   isActive?: boolean;
+  hydratingNovelId?: string | null;
+  hydratingNovelProgress?: { loaded: number; total: number } | null;
+  onEnsureFullNovelLoaded?: (novelId: string) => Promise<Chapter[]>;
 }
 
 interface DirectChapterEditorProps {
@@ -207,7 +210,14 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
   onKeyAttempts,
   onSyncNovel,
   isActive = true,
+  hydratingNovelId = null,
+  hydratingNovelProgress = null,
+  onEnsureFullNovelLoaded,
 }) => {
+  useEffect(() => {
+    if (!isActive || !activeNovelId || !onEnsureFullNovelLoaded) return;
+    void onEnsureFullNovelLoaded(activeNovelId);
+  }, [isActive, activeNovelId, onEnsureFullNovelLoaded]);
   const commitChapterUpdates = (
     novelId: string,
     target: 'translated' | 'raw',
@@ -1299,6 +1309,17 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
 
   return (
     <div className="mx-auto max-w-[1440px] px-4 sm:px-7 py-6 sm:py-8 space-y-6">
+      {hydratingNovelId === novel.id && (
+        <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-[12px] border border-[var(--accent)]/30 bg-[var(--accent)]/8 text-xs font-medium text-[var(--ink)] tabular-nums">
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-text)] shrink-0" />
+          <span>
+            Đang tải đầy đủ nội dung &ldquo;{novel.title}&rdquo; để rà soát Hán tự
+            {hydratingNovelProgress && hydratingNovelProgress.total > 0
+              ? ` (${hydratingNovelProgress.loaded}/${hydratingNovelProgress.total} chương)...`
+              : '...'}
+          </span>
+        </div>
+      )}
       {/* Tendly Page Header */}
       <div className="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-[var(--line)]">
         <div className="space-y-1.5">

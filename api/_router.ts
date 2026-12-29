@@ -17,6 +17,8 @@ import {
 import { handleAiKeysRequest } from './_aiKeyVault.ts';
 import { handleJobQueueRequest } from './_jobQueue.ts';
 import { handleNovelSyncRequest } from './_novelSync.ts';
+import { handlePublicCatalogRequest } from './_publicCatalog.ts';
+import { handleReaderProgressRequest } from './_readerProgress.ts';
 
 export interface UnifiedApiRequest extends ApiRequestLike {
   originalUrl?: string;
@@ -40,6 +42,8 @@ const API_ROUTES: Record<string, RouteHandler> = {
   'ai/keys': handleAiKeysRequest,
   'jobs/queue': handleJobQueueRequest,
   'novels/sync': handleNovelSyncRequest,
+  'public/catalog': handlePublicCatalogRequest,
+  'reader/progress': handleReaderProgressRequest,
 };
 
 function normalizeRouteKey(raw: string): string {

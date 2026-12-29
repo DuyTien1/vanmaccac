@@ -172,6 +172,8 @@ interface CachedNovelMeta {
   updatedAt: number;
   chapterCount: number;
   translatedCount: number;
+  rawCount?: number;
+  latestChapterNumber?: number;
 }
 
 export function saveNovelsCatalogCache(novels: Novel[]): void {
@@ -183,10 +185,27 @@ export function saveNovelsCatalogCache(novels: Novel[]): void {
           ? n.coverImage
           : undefined;
       const chapters = Array.isArray(n.chapters) ? n.chapters : [];
-      const translatedCount = chapters.reduce(
-        (acc, c) => acc + (c.translatedText && c.translatedText.trim().length > 0 ? 1 : 0),
-        0
-      );
+      const hasList = chapters.length > 0;
+      const translatedCount = hasList
+        ? chapters.reduce(
+            (acc, c) =>
+              acc +
+              (c.hasTranslated === true || (c.translatedText && c.translatedText.trim().length > 0)
+                ? 1
+                : 0),
+            0
+          )
+        : n.translatedCount ?? 0;
+      const rawCount = hasList
+        ? chapters.reduce(
+            (acc, c) =>
+              acc + (c.hasRaw === true || (c.rawText && c.rawText.trim().length > 0) ? 1 : 0),
+            0
+          )
+        : n.rawCount ?? 0;
+      const latestChapterNumber = hasList
+        ? chapters.reduce((m, c) => Math.max(m, Number(c.number) || 0), 0)
+        : n.latestChapterNumber ?? 0;
       return {
         id: n.id,
         title: n.title,
@@ -201,8 +220,10 @@ export function saveNovelsCatalogCache(novels: Novel[]): void {
         ...(n.sourceUrl ? { sourceUrl: n.sourceUrl } : {}),
         ...(typeof n.isPublished === 'boolean' ? { isPublished: n.isPublished } : {}),
         updatedAt: n.updatedAt || Date.now(),
-        chapterCount: chapters.length,
+        chapterCount: hasList ? chapters.length : n.chapterCount ?? 0,
         translatedCount,
+        rawCount,
+        latestChapterNumber,
       };
     });
     localStorage.setItem(STORAGE_NOVELS_META_CACHE_KEY, JSON.stringify(metas));
@@ -233,6 +254,12 @@ export function loadNovelsCatalogCache(): Novel[] {
         ...(m.sourceUrl ? { sourceUrl: m.sourceUrl } : {}),
         ...(typeof m.isPublished === 'boolean' ? { isPublished: m.isPublished } : {}),
         chapters: [],
+        chapterCount: Number(m.chapterCount) || 0,
+        translatedCount: Number(m.translatedCount) || 0,
+        rawCount: Number(m.rawCount) || 0,
+        latestChapterNumber: Number(m.latestChapterNumber) || 0,
+        tocLoaded: false,
+        chaptersHydrated: false,
         updatedAt: m.updatedAt || Date.now(),
         syncStatus: 'synced' as const,
         lastSyncedAt: m.updatedAt || Date.now(),

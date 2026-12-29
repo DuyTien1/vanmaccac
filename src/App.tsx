@@ -16,6 +16,7 @@ import {
   SearchCheck,
   ShieldCheck,
   SlidersHorizontal,
+  Smartphone,
   Sun,
   X,
 } from 'lucide-react';
@@ -23,6 +24,7 @@ import type {
   AIConfig,
   AIProviderType,
   AppView,
+  Chapter,
   ChapterDeleteMode,
   GeminiKeyItem,
   GlossaryEntry,
@@ -53,24 +55,48 @@ import {
   deleteChaptersUnified,
   deleteGlossaryEntryUnified,
   deleteNovelUnified,
-  fetchPublishedPublicNovels,
+  fetchChapterContentFast,
+  fetchFullNovelChaptersFast,
+  fetchNovelTocFast,
+  fetchPublicCatalogFast,
   fetchReadingProgressFromCloud,
   mergeReadingProgressMaps,
   syncChapterDeltasToCloud,
   syncGlossaryEntriesUnified,
+  syncNovelMediaUnified,
   updateChapterTitlesUnified,
   updateNovelTitleUnified,
   upsertReadingProgressToCloud,
 } from './services/supabaseSync';
+import { getCachedChapter, putCachedChapter, putCachedChapters } from './utils/chapterCache';
 import {
+  enqueueGlossaryBatchOp,
   enqueueOutboxChapters,
+  enqueueOutboxOp,
   flushOutbox,
   getOutboxSnapshot,
   hydrateOutbox,
+  loadPendingDeleteUndoMeta,
+  type OutboxOpExecutors,
+  type OutboxSnapshot,
   removeOutboxEntriesForNovel,
   removeOutboxEntry,
   resetOutboxRetryTimers,
+  savePendingDeleteUndoMeta,
+  setOutboxAutoFlushHandler,
+  subscribeOutbox,
 } from './utils/syncOutbox';
+import { AutoSaveIndicator } from './components/AutoSaveIndicator';
+import { ReaderSyncCodeModal } from './components/ReaderSyncCodeModal';
+import {
+  getOrCreateReaderId,
+  getSavedSyncCode,
+  normalizeSyncCode,
+  pullGuestSyncProgress,
+  pushGuestSyncProgressBatch,
+  pushSingleGuestSyncProgress,
+  saveSyncCode,
+} from './utils/readerIdentity';
 import { LibraryView } from './components/LibraryView';
 import { ReaderView } from './components/ReaderView';
 import { BatchTranslateView } from './components/BatchTranslateView';
@@ -354,9 +380,17 @@ export default function App() {
   const [isCloudLibraryLoading, setIsCloudLibraryLoading] = useState<boolean>(
     () => Boolean(isSupabaseConfigured && supabase)
   );
-  const [isChaptersHydrating, setIsChaptersHydrating] = useState<boolean>(
-    () => Boolean(isSupabaseConfigured && supabase)
-  );
+  const [isChaptersHydrating, setIsChaptersHydrating] = useState<boolean>(false);
+  const [loadingChapterKey, setLoadingChapterKey] = useState<string | null>(null);
+  const [loadingTocNovelId, setLoadingTocNovelId] = useState<string | null>(null);
+  const [hydratingNovelId, setHydratingNovelId] = useState<string | null>(null);
+  const [hydratingNovelProgress, setHydratingNovelProgress] = useState<{
+    loaded: number;
+    total: number;
+  } | null>(null);
+  const tocInFlightRef = useRef<Map<string, Promise<Chapter[]>>>(new Map());
+  const chapterInFlightRef = useRef<Map<string, Promise<Chapter | null>>>(new Map());
+  const fullNovelInFlightRef = useRef<Map<string, Promise<Chapter[]>>>(new Map());
 
   useEffect(() => {
     if (!novelsHydrated) return;
@@ -434,6 +468,7 @@ export default function App() {
       return true;
     }
   });
+  const [outboxSnap, setOutboxSnap] = useState<OutboxSnapshot>(() => getOutboxSnapshot());
   const [workspaceRevision, setWorkspaceRevision] = useState(0);
   const [modalDefaultNovelId, setModalDefaultNovelId] = useState<string | undefined>(undefined);
   const [modalDefaultTab, setModalDefaultTab] = useState<'bulk' | 'single' | undefined>(undefined);
@@ -765,46 +800,31 @@ export default function App() {
       setNovelsHydrated(true);
     });
 
-    if (isSupabaseConfigured && supabase) {
-      void fetchPublishedPublicNovels({
-        onHeadersReady: (headerNovels) => {
-          if (!active) return;
-          const cleanedHeaders = headerNovels.filter((n) => !LEGACY_SAMPLE_IDS.has(n.id));
-          if (cleanedHeaders.length > 0) {
-            setCatalogFallbackNovels(cleanedHeaders);
-            saveNovelsCatalogCache(cleanedHeaders);
-            setIsCloudLibraryLoading(false);
-          }
-        },
-      })
-        .then((publishedNovels) => {
-          if (!active) return;
-          const cleanedPublished = deduplicateWorkspaceNovels(
-            publishedNovels.filter((n) => !LEGACY_SAMPLE_IDS.has(n.id))
+    // Tier 1: Fetch ultra-lightweight catalog metadata + SQL counts ONLY (0 bytes of chapter text!)
+    void fetchPublicCatalogFast()
+      .then((catalogNovels) => {
+        if (!active) return;
+        const cleanedCatalog = deduplicateWorkspaceNovels(
+          catalogNovels.filter((n) => !LEGACY_SAMPLE_IDS.has(n.id))
+        );
+        if (cleanedCatalog.length > 0) {
+          setCatalogFallbackNovels(cleanedCatalog);
+          saveNovelsCatalogCache(cleanedCatalog);
+          setNovels((prev) => mergeWorkspaceNovels(prev, cleanedCatalog));
+          setActiveNovelId((curr) =>
+            curr && cleanedCatalog.some((n) => n.id === curr)
+              ? curr
+              : curr || cleanedCatalog[0]?.id || ''
           );
-          if (cleanedPublished.length > 0) {
-            setNovels((prev) => mergeWorkspaceNovels(prev, cleanedPublished));
-            setActiveNovelId((curr) =>
-              curr && cleanedPublished.some((n) => n.id === curr)
-                ? curr
-                : curr || cleanedPublished[0]?.id || ''
-            );
-            setActiveChapterId((curr) =>
-              curr || cleanedPublished[0]?.chapters[0]?.id || ''
-            );
-            saveNovelsCatalogCache(cleanedPublished);
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (!active) return;
           setIsCloudLibraryLoading(false);
-          setIsChaptersHydrating(false);
-        });
-    } else {
-      setIsCloudLibraryLoading(false);
-      setIsChaptersHydrating(false);
-    }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!active) return;
+        setIsCloudLibraryLoading(false);
+        setIsChaptersHydrating(false);
+      });
 
     const handleBeforeUnload = () => {
       flushLatestNovelsNow();
@@ -828,20 +848,96 @@ export default function App() {
   }, []);
 
   const [progressSyncRevision, setProgressSyncRevision] = useState(0);
+  const [readerSyncCode, setReaderSyncCode] = useState<string | null>(() => getSavedSyncCode());
+  const [isSyncCodeModalOpen, setIsSyncCodeModalOpen] = useState(false);
   const progressPushTimersRef = useRef<Map<string, number>>(new Map());
+
+  const readLocalProgressMap = (): Record<string, NovelReadingProgress> => {
+    try {
+      const raw = localStorage.getItem('vanmaccac_reading_progress_v1');
+      if (raw) {
+        return JSON.parse(raw) as Record<string, NovelReadingProgress>;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {};
+  };
+
+  const writeLocalProgressMap = (map: Record<string, NovelReadingProgress>) => {
+    try {
+      localStorage.setItem('vanmaccac_reading_progress_v1', JSON.stringify(map));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const mergeAndSyncGuestCode = useCallback(
+    async (code: string, isNew: boolean): Promise<{ mergedCount: number }> => {
+      const normalized = normalizeSyncCode(code);
+      if (!normalized) {
+        throw new Error('Mã đồng bộ không hợp lệ (định dạng: VMC-XXXX-XXXX).');
+      }
+      const localMap = readLocalProgressMap();
+      const remoteMap = isNew ? {} : await pullGuestSyncProgress(normalized);
+      const { merged, changed } = mergeReadingProgressMaps(localMap, remoteMap);
+      if (changed) {
+        writeLocalProgressMap(merged);
+        setProgressSyncRevision((r) => r + 1);
+      }
+      if (Object.keys(merged).length > 0) {
+        await pushGuestSyncProgressBatch(normalized, merged);
+      }
+      saveSyncCode(normalized);
+      setReaderSyncCode(normalized);
+      return { mergedCount: Object.keys(merged).length };
+    },
+    []
+  );
+
+  // Ensure unique per-browser reader ID & handle optional ?sync=VMC-XXXX-XXXX share links
+  useEffect(() => {
+    getOrCreateReaderId();
+    try {
+      const url = new URL(window.location.href);
+      const syncParam = url.searchParams.get('sync');
+      if (!syncParam) return;
+      const normalized = normalizeSyncCode(syncParam);
+      url.searchParams.delete('sync');
+      window.history.replaceState({}, '', url.toString());
+      if (normalized) {
+        void mergeAndSyncGuestCode(normalized, false).catch(() => {
+          saveSyncCode(normalized);
+          setReaderSyncCode(normalized);
+        });
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }, [mergeAndSyncGuestCode]);
 
   const handleSyncReadingProgress = useCallback(
     (novelId: string, progress: NovelReadingProgress) => {
-      if (!isSupabaseConfigured || !novelId) return;
+      if (!novelId) return;
+      // Only push to cloud if user is signed in OR explicitly linked a personal Sync Code.
+      // Default anonymous guests stay 100% isolated in localStorage (never DEFAULT_WORKSPACE_USER_ID).
+      const signedInUserId = supabaseUser?.id;
+      const guestCode = !signedInUserId ? readerSyncCode : null;
+      if ((!signedInUserId || !isSupabaseConfigured) && !guestCode) return;
+
       const prevTimer = progressPushTimersRef.current.get(novelId);
       if (prevTimer) window.clearTimeout(prevTimer);
       const timer = window.setTimeout(() => {
         progressPushTimersRef.current.delete(novelId);
-        void upsertReadingProgressToCloud(supabaseUser?.id, novelId, progress).catch(() => {});
+        if (signedInUserId && isSupabaseConfigured) {
+          void upsertReadingProgressToCloud(signedInUserId, novelId, progress).catch(() => {});
+        } else if (guestCode) {
+          void pushSingleGuestSyncProgress(guestCode, novelId, progress).catch(() => {});
+        }
       }, 2200);
       progressPushTimersRef.current.set(novelId, timer);
     },
-    [supabaseUser?.id]
+    [supabaseUser?.id, readerSyncCode]
   );
 
   useEffect(() => {
@@ -853,34 +949,30 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!isSupabaseConfigured || !supabase) return;
+    const signedInUserId = supabaseUser?.id;
+    const guestCode = !signedInUserId ? readerSyncCode : null;
+    if ((!signedInUserId || !isSupabaseConfigured || !supabase) && !guestCode) return;
+
     let active = true;
-    void fetchReadingProgressFromCloud(supabaseUser?.id)
+    const loader =
+      signedInUserId && isSupabaseConfigured && supabase
+        ? fetchReadingProgressFromCloud(signedInUserId)
+        : pullGuestSyncProgress(guestCode!);
+
+    void loader
       .then((remoteMap) => {
         if (!active || Object.keys(remoteMap).length === 0) return;
-        let localMap: Record<string, NovelReadingProgress> = {};
-        try {
-          const raw = localStorage.getItem('vanmaccac_reading_progress_v1');
-          if (raw) {
-            localMap = JSON.parse(raw) as Record<string, NovelReadingProgress>;
-          }
-        } catch {
-          localMap = {};
-        }
+        const localMap = readLocalProgressMap();
         const { merged, changed } = mergeReadingProgressMaps(localMap, remoteMap);
         if (!changed) return;
-        try {
-          localStorage.setItem('vanmaccac_reading_progress_v1', JSON.stringify(merged));
-        } catch {
-          // ignore
-        }
+        writeLocalProgressMap(merged);
         setProgressSyncRevision((r) => r + 1);
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [supabaseUser?.id]);
+  }, [supabaseUser?.id, readerSyncCode]);
 
   useEffect(() => {
     try {
@@ -912,8 +1004,8 @@ export default function App() {
     >
   >(new Map());
 
-  const flushPendingOutboxRef = useRef<() => void>(() => {});
-  flushPendingOutboxRef.current = () => {
+  const flushPendingOutboxRef = useRef<(kickFlush?: boolean) => void>(() => {});
+  flushPendingOutboxRef.current = (kickFlush = false) => {
     const entries: Parameters<typeof enqueueOutboxChapters>[0] = [];
     pendingOutboxMapRef.current.forEach((entry) => {
       window.clearTimeout(entry.timerId);
@@ -921,18 +1013,26 @@ export default function App() {
     });
     pendingOutboxMapRef.current.clear();
     if (entries.length > 0 && isSupabaseConfigured) {
-      void enqueueOutboxChapters(entries);
+      void enqueueOutboxChapters(entries, { autoFlush: !kickFlush }).then(() => {
+        if (kickFlush && isAdmin && autoCloudSync) {
+          void runOutboxFlushRef.current();
+        }
+      });
+      return;
+    }
+    if (kickFlush && isAdmin && autoCloudSync && getOutboxSnapshot().pendingCount > 0) {
+      void runOutboxFlushRef.current();
     }
   };
 
   useEffect(() => {
     const onUnloadFlush = () => {
-      flushPendingOutboxRef.current();
+      flushPendingOutboxRef.current(true);
       flushLatestNovelsNow();
     };
     const onVisFlush = () => {
       if (document.visibilityState === 'hidden') {
-        flushPendingOutboxRef.current();
+        flushPendingOutboxRef.current(true);
       }
     };
     window.addEventListener('beforeunload', onUnloadFlush);
@@ -1000,6 +1100,9 @@ export default function App() {
         : targetNovel.chapters[0];
       if (targetChapter) {
         setActiveChapterId(targetChapter.id);
+      } else if (req.chapterId) {
+        // Keep requested chapterId so TOC hydration resolves it automatically
+        setActiveChapterId(req.chapterId);
       }
       if (req.view === 'reader' || (!req.view && req.chapterId)) {
         setView('reader');
@@ -1321,6 +1424,420 @@ export default function App() {
     novelsRef.current = novels;
   }, [novels]);
 
+  const mergeFetchedChapterIntoNovel = useCallback(
+    (novelId: string, incoming: Chapter) => {
+      setNovels((prev) =>
+        prev.map((n) => {
+          if (n.id !== novelId) return n;
+          const idx = n.chapters.findIndex((c) => c.id === incoming.id);
+          if (idx === -1) {
+            const nextChapters = [...n.chapters, incoming].sort(
+              (a, b) => a.number - b.number || a.id.localeCompare(b.id)
+            );
+            return { ...n, chapters: nextChapters };
+          }
+          const existing = n.chapters[idx];
+          const nextRawText = incoming.rawLoaded
+            ? incoming.rawText || existing.rawText
+            : existing.rawText;
+          const nextTransText = incoming.translatedLoaded
+            ? incoming.translatedText || existing.translatedText
+            : existing.translatedText;
+          const merged: Chapter = {
+            ...existing,
+            title: incoming.title || existing.title,
+            rawText: nextRawText,
+            translatedText: nextTransText,
+            rawLoaded: Boolean(
+              existing.rawLoaded ||
+                incoming.rawLoaded ||
+                (nextRawText && nextRawText.trim().length > 0)
+            ),
+            translatedLoaded: Boolean(
+              existing.translatedLoaded ||
+                incoming.translatedLoaded ||
+                (nextTransText && nextTransText.trim().length > 0)
+            ),
+            hasRaw: Boolean(
+              existing.hasRaw ||
+                incoming.hasRaw ||
+                (nextRawText && nextRawText.trim().length > 0)
+            ),
+            hasTranslated: Boolean(
+              existing.hasTranslated ||
+                incoming.hasTranslated ||
+                (nextTransText && nextTransText.trim().length > 0)
+            ),
+            updatedAt: Math.max(existing.updatedAt || 0, incoming.updatedAt || 0),
+          };
+          const nextChapters = n.chapters.slice();
+          nextChapters[idx] = merged;
+          return { ...n, chapters: nextChapters };
+        })
+      );
+    },
+    []
+  );
+
+  const ensureNovelTocLoaded = useCallback(async (novelId: string): Promise<Chapter[]> => {
+    if (!novelId) return [];
+    const current = novelsRef.current.find((n) => n.id === novelId);
+    if (
+      current &&
+      (current.tocLoaded ||
+        current.chaptersHydrated ||
+        (current.chapters.length > 0 && current.chapters.length >= (current.chapterCount ?? 0)))
+    ) {
+      return current.chapters;
+    }
+    // Skip remote TOC fetch for purely local unsynced novels
+    if (current?.syncStatus === 'local_only') {
+      return current.chapters;
+    }
+
+    const existingPromise = tocInFlightRef.current.get(novelId);
+    if (existingPromise) return existingPromise;
+
+    setLoadingTocNovelId(novelId);
+    const task = fetchNovelTocFast(novelId)
+      .then((tocChapters) => {
+        if (tocChapters.length === 0) return current?.chapters || [];
+        setNovels((prev) =>
+          prev.map((n) => {
+            if (n.id !== novelId) return n;
+            const existingById = new Map(n.chapters.map((c) => [c.id, c]));
+            const mergedMap = new Map<string, Chapter>();
+            for (const t of tocChapters) {
+              const ex = existingById.get(t.id);
+              if (ex) {
+                const exHasRaw = Boolean(ex.rawText && ex.rawText.trim().length > 0);
+                const exHasTrans = Boolean(
+                  ex.translatedText && ex.translatedText.trim().length > 0
+                );
+                mergedMap.set(t.id, {
+                  ...t,
+                  ...ex,
+                  title: ex.title || t.title,
+                  hasRaw: Boolean(t.hasRaw || ex.hasRaw || exHasRaw),
+                  hasTranslated: Boolean(t.hasTranslated || ex.hasTranslated || exHasTrans),
+                  rawLoaded: Boolean(ex.rawLoaded || exHasRaw),
+                  translatedLoaded: Boolean(ex.translatedLoaded || exHasTrans),
+                });
+              } else {
+                mergedMap.set(t.id, t);
+              }
+            }
+            for (const ex of n.chapters) {
+              if (!mergedMap.has(ex.id)) mergedMap.set(ex.id, ex);
+            }
+            const nextChapters = Array.from(mergedMap.values()).sort(
+              (a, b) => a.number - b.number || a.id.localeCompare(b.id)
+            );
+            const translatedCount = nextChapters.reduce(
+              (acc, c) =>
+                acc +
+                (c.hasTranslated || (c.translatedText && c.translatedText.trim().length > 0)
+                  ? 1
+                  : 0),
+              0
+            );
+            const rawCount = nextChapters.reduce(
+              (acc, c) =>
+                acc + (c.hasRaw || (c.rawText && c.rawText.trim().length > 0) ? 1 : 0),
+              0
+            );
+            return {
+              ...n,
+              chapters: nextChapters,
+              chapterCount: nextChapters.length,
+              translatedCount,
+              rawCount,
+              latestChapterNumber: nextChapters[nextChapters.length - 1]?.number ?? 0,
+              tocLoaded: true,
+            };
+          })
+        );
+        return tocChapters;
+      })
+      .finally(() => {
+        tocInFlightRef.current.delete(novelId);
+        setLoadingTocNovelId((curr) => (curr === novelId ? null : curr));
+      });
+
+    tocInFlightRef.current.set(novelId, task);
+    return task;
+  }, []);
+
+  const ensureChapterContentLoaded = useCallback(
+    async (
+      novelId: string,
+      chapterId: string,
+      options?: { includeRaw?: boolean; silent?: boolean }
+    ): Promise<Chapter | null> => {
+      if (!novelId || !chapterId) return null;
+      const includeRaw = Boolean(options?.includeRaw);
+      const silent = Boolean(options?.silent);
+      const novel = novelsRef.current.find((n) => n.id === novelId);
+      const ch = novel?.chapters.find((c) => c.id === chapterId);
+
+      // Purely local draft never needs remote fetch
+      if (novel?.syncStatus === 'local_only') return ch ?? null;
+
+      const hasTransContent = Boolean(
+        ch?.translatedLoaded || (ch?.translatedText && ch.translatedText.trim().length > 0)
+      );
+      const hasRawContent = Boolean(
+        ch?.rawLoaded || (ch?.rawText && ch.rawText.trim().length > 0)
+      );
+      const needsTrans = !hasTransContent && ch?.hasTranslated !== false;
+      const needsRaw = includeRaw && !hasRawContent && ch?.hasRaw !== false;
+
+      if (ch && !needsTrans && !needsRaw) {
+        return ch;
+      }
+
+      const flightKey = `${novelId}::${chapterId}::${includeRaw ? 'raw' : 'trans'}`;
+      const existingFlight = chapterInFlightRef.current.get(flightKey);
+      if (existingFlight) return existingFlight;
+
+      const task = (async () => {
+        // 1. Check 0ms per-chapter IndexedDB cache first
+        const cached = await getCachedChapter(novelId, chapterId);
+        if (cached) {
+          const cachedSatisfiesTrans =
+            cached.translatedLoaded || Boolean(cached.translatedText.trim());
+          const cachedSatisfiesRaw =
+            !includeRaw || cached.rawLoaded || Boolean(cached.rawText.trim());
+          if (cachedSatisfiesTrans && cachedSatisfiesRaw) {
+            const hydrated: Chapter = {
+              id: cached.chapterId,
+              number: cached.number,
+              title: cached.title,
+              rawText: cached.rawText,
+              translatedText: cached.translatedText,
+              rawLoaded: cached.rawLoaded,
+              translatedLoaded: cached.translatedLoaded,
+              hasRaw: cached.hasRaw,
+              hasTranslated: cached.hasTranslated,
+              ...(typeof cached.rawChapterId === 'number'
+                ? { rawChapterId: cached.rawChapterId }
+                : {}),
+              ...(cached.sourceUrl ? { sourceUrl: cached.sourceUrl } : {}),
+              updatedAt: cached.updatedAt,
+            };
+            mergeFetchedChapterIntoNovel(novelId, hydrated);
+            return hydrated;
+          }
+        }
+
+        // 2. Fetch single chapter from fast server endpoint (or direct Supabase fallback)
+        if (!silent) {
+          setLoadingChapterKey(`${novelId}::${chapterId}`);
+        }
+        try {
+          const fetched = await fetchChapterContentFast(novelId, chapterId, { includeRaw });
+          if (fetched) {
+            mergeFetchedChapterIntoNovel(novelId, fetched);
+            void putCachedChapter(novelId, fetched);
+            return fetched;
+          }
+          return null;
+        } finally {
+          if (!silent) {
+            setLoadingChapterKey((curr) =>
+              curr === `${novelId}::${chapterId}` ? null : curr
+            );
+          }
+        }
+      })().finally(() => {
+        chapterInFlightRef.current.delete(flightKey);
+      });
+
+      chapterInFlightRef.current.set(flightKey, task);
+      return task;
+    },
+    [mergeFetchedChapterIntoNovel]
+  );
+
+  const ensureFullNovelLoaded = useCallback(
+    async (novelId: string): Promise<Chapter[]> => {
+      if (!novelId) return [];
+      const current = novelsRef.current.find((n) => n.id === novelId);
+      if (current?.syncStatus === 'local_only') {
+        return current.chapters;
+      }
+      if (
+        current?.chaptersHydrated &&
+        current.chapters.length > 0 &&
+        current.chapters.every(
+          (c) =>
+            (c.translatedLoaded || (c.translatedText && c.translatedText.trim().length > 0)) &&
+            (c.rawLoaded || (c.rawText && c.rawText.trim().length > 0))
+        )
+      ) {
+        return current.chapters;
+      }
+
+      const existing = fullNovelInFlightRef.current.get(novelId);
+      if (existing) return existing;
+
+      setHydratingNovelId(novelId);
+      setHydratingNovelProgress({
+        loaded: 0,
+        total: current?.chapterCount ?? current?.chapters.length ?? 0,
+      });
+
+      const task = fetchFullNovelChaptersFast(novelId, {
+        onProgress: (loaded, total) => {
+          setHydratingNovelProgress({ loaded, total });
+        },
+      })
+        .then((fetchedChapters) => {
+          if (fetchedChapters.length === 0) return current?.chapters || [];
+          setNovels((prev) =>
+            prev.map((n) => {
+              if (n.id !== novelId) return n;
+              const existingById = new Map(n.chapters.map((c) => [c.id, c]));
+              const mergedMap = new Map<string, Chapter>();
+              for (const inc of fetchedChapters) {
+                const ex = existingById.get(inc.id);
+                if (ex && (ex.updatedAt || 0) > (inc.updatedAt || 0)) {
+                  const keepRaw = ex.rawLoaded || (ex.rawText && ex.rawText.trim().length > 0);
+                  const keepTrans =
+                    ex.translatedLoaded ||
+                    (ex.translatedText && ex.translatedText.trim().length > 0);
+                  mergedMap.set(inc.id, {
+                    ...inc,
+                    title: ex.title || inc.title,
+                    rawText: keepRaw ? ex.rawText : inc.rawText,
+                    translatedText: keepTrans ? ex.translatedText : inc.translatedText,
+                    rawLoaded: true,
+                    translatedLoaded: true,
+                    hasRaw: Boolean(keepRaw ? ex.rawText.trim() : inc.rawText.trim()),
+                    hasTranslated: Boolean(
+                      keepTrans ? ex.translatedText.trim() : inc.translatedText.trim()
+                    ),
+                    updatedAt: ex.updatedAt,
+                  });
+                } else {
+                  mergedMap.set(inc.id, inc);
+                }
+              }
+              for (const ex of n.chapters) {
+                if (!mergedMap.has(ex.id)) mergedMap.set(ex.id, ex);
+              }
+              const nextChapters = Array.from(mergedMap.values()).sort(
+                (a, b) => a.number - b.number || a.id.localeCompare(b.id)
+              );
+              const translatedCount = nextChapters.reduce(
+                (acc, c) =>
+                  acc + (c.translatedText && c.translatedText.trim().length > 0 ? 1 : 0),
+                0
+              );
+              const rawCount = nextChapters.reduce(
+                (acc, c) => acc + (c.rawText && c.rawText.trim().length > 0 ? 1 : 0),
+                0
+              );
+              return {
+                ...n,
+                chapters: nextChapters,
+                chapterCount: nextChapters.length,
+                translatedCount,
+                rawCount,
+                latestChapterNumber: nextChapters[nextChapters.length - 1]?.number ?? 0,
+                tocLoaded: true,
+                chaptersHydrated: true,
+              };
+            })
+          );
+          void putCachedChapters(novelId, fetchedChapters);
+          return fetchedChapters;
+        })
+        .finally(() => {
+          fullNovelInFlightRef.current.delete(novelId);
+          setHydratingNovelId((curr) => (curr === novelId ? null : curr));
+          setHydratingNovelProgress(null);
+        });
+
+      fullNovelInFlightRef.current.set(novelId, task);
+      return task;
+    },
+    []
+  );
+
+  // When entering Reader view, make sure the active novel's TOC is loaded so deep-links & prev/next work immediately
+  useEffect(() => {
+    if (view !== 'reader' || !activeNovelId) return;
+    void ensureNovelTocLoaded(activeNovelId).then((toc) => {
+      if (toc.length > 0) {
+        setActiveChapterId((curr) => {
+          if (curr && toc.some((c) => c.id === curr)) return curr;
+          const byNum = curr ? toc.find((c) => String(c.number) === curr) : undefined;
+          return byNum?.id || toc[0].id;
+        });
+      }
+    });
+  }, [view, activeNovelId, ensureNovelTocLoaded]);
+
+  // Auto-hydrate the active novel on demand when Admin opens heavy bulk tools
+  useEffect(() => {
+    if (!isAdmin || !activeNovelId) return;
+    if (view === 'batch' || view === 'auditor') {
+      void ensureFullNovelLoaded(activeNovelId);
+    }
+  }, [isAdmin, view, activeNovelId, ensureFullNovelLoaded]);
+
+  const opExecutorsRef = useRef<OutboxOpExecutors>({
+    updateNovelTitle: async () => {},
+    updateChapterTitles: async () => {},
+    syncGlossaryBatch: async () => {},
+    deleteGlossaryEntry: async () => {},
+    syncNovelMedia: async () => {},
+    deleteChapters: async () => {},
+    deleteNovel: async () => {},
+  });
+  opExecutorsRef.current = {
+    updateNovelTitle: async (payload) => {
+      const ok = await updateNovelTitleUnified(
+        supabaseUser?.id,
+        payload.novelId,
+        payload.title,
+        payload.chineseTitle
+      );
+      if (!ok) throw new Error('Không thể cập nhật tên truyện lên database.');
+    },
+    updateChapterTitles: async (payload) => {
+      const list = Object.entries(payload.titles).map(([id, title]) => ({ id, title }));
+      const ok = await updateChapterTitlesUnified(supabaseUser?.id, payload.novelId, list);
+      if (!ok) throw new Error('Không thể cập nhật tiêu đề chương lên database.');
+    },
+    syncGlossaryBatch: async (entries) => {
+      await syncGlossaryEntriesUnified(supabaseUser?.id, entries);
+    },
+    deleteGlossaryEntry: async (entryId) => {
+      await deleteGlossaryEntryUnified(supabaseUser?.id, entryId);
+    },
+    syncNovelMedia: async (payload) => {
+      const ok = await syncNovelMediaUnified(supabaseUser?.id, payload);
+      if (!ok) throw new Error('Không thể đồng bộ ảnh bìa/minh họa lên database.');
+    },
+    deleteChapters: async (payload) => {
+      const ok =
+        payload.mode === 'chapter'
+          ? await deleteChaptersUnified(supabaseUser?.id, payload.novelId, payload.chapterIds)
+          : await clearChaptersFieldUnified(
+              supabaseUser?.id,
+              payload.novelId,
+              payload.chapterIds,
+              payload.mode
+            );
+      if (!ok) throw new Error('Không thể đồng bộ thao tác xóa chương lên database.');
+    },
+    deleteNovel: async (novelId) => {
+      await deleteNovelUnified(supabaseUser?.id, novelId);
+    },
+  };
+
   const runOutboxFlush = useCallback(
     async (options?: { novelId?: string; forceAll?: boolean }) => {
       if (!isSupabaseConfigured) {
@@ -1343,13 +1860,20 @@ export default function App() {
           };
           return syncChapterDeltasToCloud(userId, meta, batch);
         },
-        options
+        {
+          ...options,
+          opExecutors: opExecutorsRef.current,
+        }
       );
 
       if (result.syncedCount > 0) {
         const syncedAt = Date.now();
-        const remainingEntries = getOutboxSnapshot().entries;
-        const stillDirtyNovelIds = new Set(remainingEntries.map((e) => e.novelId));
+        const snap = getOutboxSnapshot();
+        const stillDirtyNovelIds = new Set<string>();
+        for (const e of snap.entries) stillDirtyNovelIds.add(e.novelId);
+        for (const op of snap.ops) {
+          if (op.novelId) stillDirtyNovelIds.add(op.novelId);
+        }
         setNovels((prev) =>
           prev.map((n) => {
             if (options?.novelId && n.id !== options.novelId) return n;
@@ -1367,9 +1891,42 @@ export default function App() {
     [supabaseUser?.id]
   );
 
-  // Hydrate durable IndexedDB outbox on mount & auto-flush due items every 20s or when back online
+  const runOutboxFlushRef = useRef(runOutboxFlush);
+  runOutboxFlushRef.current = runOutboxFlush;
+
+  // Keep UI indicator in sync with unified outbox snapshot
+  useEffect(() => subscribeOutbox(setOutboxSnap), []);
+
+  // Hydrate durable IndexedDB outbox, recover any interrupted pending deletes,
+  // wire instant debounced auto-flush, and keep a 20s retry heartbeat when online
   useEffect(() => {
-    if (!isAdmin || !isSupabaseConfigured) return;
+    if (!isAdmin || !isSupabaseConfigured) {
+      setOutboxAutoFlushHandler(null);
+      return;
+    }
+
+    setOutboxAutoFlushHandler(() => {
+      if (autoCloudSync) {
+        void runOutboxFlushRef.current();
+      }
+    });
+
+    const staleDelete = loadPendingDeleteUndoMeta();
+    if (staleDelete) {
+      savePendingDeleteUndoMeta(null);
+      if (staleDelete.syncToCloud && staleDelete.chapterIds.length > 0) {
+        void enqueueOutboxOp(
+          'delete_chapters',
+          {
+            novelId: staleDelete.novelId,
+            mode: staleDelete.mode,
+            chapterIds: staleDelete.chapterIds,
+          },
+          { autoFlush: autoCloudSync, delayMs: 250 }
+        );
+      }
+    }
+
     void hydrateOutbox().then((snap) => {
       if (snap.pendingCount > 0 && autoCloudSync) {
         void runOutboxFlush();
@@ -1392,6 +1949,7 @@ export default function App() {
 
     window.addEventListener('online', handleOnline);
     return () => {
+      setOutboxAutoFlushHandler(null);
       window.clearInterval(timer);
       window.removeEventListener('online', handleOnline);
     };
@@ -1452,8 +2010,8 @@ export default function App() {
       };
       const timerId = window.setTimeout(() => {
         pendingOutboxMapRef.current.delete(outboxKey);
-        void enqueueOutboxChapters([payload]);
-      }, 1500);
+        void enqueueOutboxChapters([payload], { autoFlush: autoCloudSync, delayMs: 400 });
+      }, 650);
       pendingOutboxMapRef.current.set(outboxKey, { timerId, payload });
     }
   };
@@ -1484,15 +2042,18 @@ export default function App() {
       );
 
       if (isSupabaseConfigured && sourceNovel?.syncStatus !== 'local_only') {
-        void updateNovelTitleUnified(
-          supabaseUser?.id,
-          novelId,
-          cleanTitle,
-          nextChinese
-        ).catch(() => {});
+        void enqueueOutboxOp(
+          'update_novel_title',
+          {
+            novelId,
+            title: cleanTitle,
+            ...(nextChinese !== undefined ? { chineseTitle: nextChinese } : {}),
+          },
+          { autoFlush: autoCloudSync }
+        );
       }
     },
-    [isAdmin, supabaseUser?.id]
+    [isAdmin, autoCloudSync]
   );
 
   // Auto-heal novels imported before the chapter_raw fix where Chapter 1's title
@@ -1544,10 +2105,18 @@ export default function App() {
       );
 
       if (isSupabaseConfigured && sourceNovel?.syncStatus !== 'local_only') {
-        void updateChapterTitlesUnified(supabaseUser?.id, novelId, cleaned).catch(() => {});
+        const titlesMap: Record<string, string> = {};
+        cleaned.forEach((item) => {
+          titlesMap[item.id] = item.title;
+        });
+        void enqueueOutboxOp(
+          'update_chapter_titles',
+          { novelId, titles: titlesMap },
+          { autoFlush: autoCloudSync }
+        );
       }
     },
-    [isAdmin, supabaseUser?.id]
+    [isAdmin, autoCloudSync]
   );
 
   const handleBatchUpdateChapters = useCallback(
@@ -1582,7 +2151,7 @@ export default function App() {
         })
       );
 
-      if (isSupabaseConfigured && sourceNovel) {
+      if (isSupabaseConfigured && sourceNovel && sourceNovel.syncStatus !== 'local_only') {
         const items = sourceNovel.chapters
           .filter((c) => Object.prototype.hasOwnProperty.call(updates, c.id))
           .filter((c) => updates[c.id] !== (target === 'translated' ? c.translatedText : c.rawText))
@@ -1601,11 +2170,14 @@ export default function App() {
             baseUpdatedAt: c.updatedAt,
           }));
         if (items.length > 0) {
-          void enqueueOutboxChapters(items);
+          void enqueueOutboxChapters(items, {
+            autoFlush: autoCloudSync,
+            delayMs: items.length >= 10 ? 900 : 500,
+          });
         }
       }
     },
-    [isAdmin]
+    [isAdmin, autoCloudSync]
   );
 
   const handleAutoSyncNovel = useCallback(
@@ -1724,8 +2296,8 @@ export default function App() {
       return [syncedEntry, ...prev];
     });
 
-    if (autoCloudSync && syncedEntry) {
-      void syncGlossaryEntriesUnified(supabaseUser?.id, [syncedEntry]).catch(() => {});
+    if (isSupabaseConfigured && syncedEntry) {
+      void enqueueOutboxOp('sync_glossary', { entry: syncedEntry }, { autoFlush: autoCloudSync });
     }
   };
 
@@ -1821,6 +2393,69 @@ export default function App() {
         };
       })
     );
+
+    if (isSupabaseConfigured && payload.existingNovelId) {
+      const targetNovel = novelsRef.current.find((n) => n.id === payload.existingNovelId);
+      if (targetNovel && targetNovel.syncStatus !== 'local_only') {
+        const outboxItems: Parameters<typeof enqueueOutboxChapters>[0] = [];
+        if (payload.duplicateStrategy === 'skip_duplicates') {
+          const existingNums = new Set(targetNovel.chapters.map((c) => c.number));
+          for (const ch of mappedChapters) {
+            if (existingNums.has(ch.number)) continue;
+            outboxItems.push({
+              novelId: targetNovel.id,
+              novelTitle: targetNovel.title,
+              novelSlug: targetNovel.novelSlug,
+              chapterId: ch.id,
+              number: ch.number,
+              title: ch.title,
+              field: ch.translatedText.trim() && ch.rawText.trim() ? 'both' : ch.translatedText.trim() ? 'translated' : 'raw',
+              translatedText: ch.translatedText,
+              rawText: ch.rawText,
+              updatedAt: now,
+            });
+          }
+        } else if (payload.duplicateStrategy === 'overwrite_duplicates') {
+          const existingByNum = new Map(targetNovel.chapters.map((c) => [c.number, c]));
+          for (const ch of mappedChapters) {
+            const match = existingByNum.get(ch.number);
+            const targetId = match ? match.id : ch.id;
+            const nextRaw = ch.rawText || match?.rawText || '';
+            const nextTrans = ch.translatedText || match?.translatedText || '';
+            outboxItems.push({
+              novelId: targetNovel.id,
+              novelTitle: targetNovel.title,
+              novelSlug: targetNovel.novelSlug,
+              chapterId: targetId,
+              number: ch.number,
+              title: ch.title,
+              field: nextTrans.trim() ? 'both' : 'raw',
+              translatedText: nextTrans,
+              rawText: nextRaw,
+              updatedAt: now,
+            });
+          }
+        } else {
+          for (const ch of mappedChapters) {
+            outboxItems.push({
+              novelId: targetNovel.id,
+              novelTitle: targetNovel.title,
+              novelSlug: targetNovel.novelSlug,
+              chapterId: ch.id,
+              number: ch.number,
+              title: ch.title,
+              field: ch.translatedText.trim() ? 'both' : 'raw',
+              translatedText: ch.translatedText,
+              rawText: ch.rawText,
+              updatedAt: now,
+            });
+          }
+        }
+        if (outboxItems.length > 0) {
+          void enqueueOutboxChapters(outboxItems, { autoFlush: autoCloudSync });
+        }
+      }
+    }
 
     setActiveNovelId(payload.existingNovelId);
     setActiveChapterId(firstTargetChapterId);
@@ -1927,6 +2562,75 @@ export default function App() {
         };
       })
     );
+
+    if (isSupabaseConfigured && payload.existingNovelId) {
+      const targetNovel = novelsRef.current.find((n) => n.id === payload.existingNovelId);
+      if (targetNovel && targetNovel.syncStatus !== 'local_only') {
+        const outboxItems: Parameters<typeof enqueueOutboxChapters>[0] = [];
+        if (payload.duplicateStrategy === 'skip_duplicates') {
+          const existingRawIds = new Set(
+            targetNovel.chapters
+              .map((c) => c.rawChapterId)
+              .filter((id): id is number => typeof id === 'number')
+          );
+          const existingNums = new Set(targetNovel.chapters.map((c) => c.number));
+          for (const ch of mappedChapters) {
+            if (typeof ch.rawChapterId === 'number' && existingRawIds.has(ch.rawChapterId)) continue;
+            if (existingNums.has(ch.number)) continue;
+            outboxItems.push({
+              novelId: targetNovel.id,
+              novelTitle: targetNovel.title,
+              novelSlug: targetNovel.novelSlug || payload.novelSlug,
+              chapterId: ch.id,
+              number: ch.number,
+              title: ch.title,
+              field: 'raw',
+              rawText: ch.rawText,
+              rawChapterId: ch.rawChapterId,
+              sourceUrl: ch.sourceUrl,
+              updatedAt: now,
+            });
+          }
+        } else if (payload.duplicateStrategy === 'overwrite_raw_keep_translation') {
+          const existingByNum = new Map(targetNovel.chapters.map((c) => [c.number, c]));
+          for (const ch of mappedChapters) {
+            const match = existingByNum.get(ch.number);
+            outboxItems.push({
+              novelId: targetNovel.id,
+              novelTitle: targetNovel.title,
+              novelSlug: targetNovel.novelSlug || payload.novelSlug,
+              chapterId: match ? match.id : ch.id,
+              number: ch.number,
+              title: match ? match.title : ch.title,
+              field: 'raw',
+              rawText: ch.rawText,
+              rawChapterId: ch.rawChapterId,
+              sourceUrl: ch.sourceUrl,
+              updatedAt: now,
+            });
+          }
+        } else {
+          for (const ch of mappedChapters) {
+            outboxItems.push({
+              novelId: targetNovel.id,
+              novelTitle: targetNovel.title,
+              novelSlug: targetNovel.novelSlug || payload.novelSlug,
+              chapterId: ch.id,
+              number: ch.number,
+              title: ch.title,
+              field: 'raw',
+              rawText: ch.rawText,
+              rawChapterId: ch.rawChapterId,
+              sourceUrl: ch.sourceUrl,
+              updatedAt: now,
+            });
+          }
+        }
+        if (outboxItems.length > 0) {
+          void enqueueOutboxChapters(outboxItems, { autoFlush: autoCloudSync });
+        }
+      }
+    }
 
     setActiveNovelId(payload.existingNovelId);
     setActiveChapterId(firstTargetChapterId);
@@ -2068,6 +2772,37 @@ export default function App() {
         })
       );
 
+      if (isSupabaseConfigured && targetNovel.syncStatus !== 'local_only') {
+        const existingRawIds = new Set(
+          targetNovel.chapters
+            .map((c) => c.rawChapterId)
+            .filter((id): id is number => typeof id === 'number')
+        );
+        const existingNums = new Set(targetNovel.chapters.map((c) => c.number));
+        const pulledOutbox = addedChapters
+          .filter(
+            (c) =>
+              !(typeof c.rawChapterId === 'number' && existingRawIds.has(c.rawChapterId)) &&
+              !existingNums.has(c.number)
+          )
+          .map((c) => ({
+            novelId: targetNovel.id,
+            novelTitle: targetNovel.title,
+            novelSlug: targetNovel.novelSlug,
+            chapterId: c.id,
+            number: c.number,
+            title: c.title,
+            field: 'raw' as const,
+            rawText: c.rawText,
+            rawChapterId: c.rawChapterId,
+            sourceUrl: c.sourceUrl,
+            updatedAt: now,
+          }));
+        if (pulledOutbox.length > 0) {
+          void enqueueOutboxChapters(pulledOutbox, { autoFlush: autoCloudSync });
+        }
+      }
+
       setRawUpdateMap((prev) => {
         const cur = prev[novelId];
         if (!cur) return prev;
@@ -2146,6 +2881,21 @@ export default function App() {
         return next;
       })
     );
+    const targetNovel = novelsRef.current.find((n) => n.id === novelId);
+    if (isSupabaseConfigured && targetNovel && targetNovel.syncStatus !== 'local_only') {
+      void enqueueOutboxOp(
+        'sync_novel_media',
+        {
+          novelId,
+          novelTitle: targetNovel.title,
+          coverImage: payload.coverImage,
+          coverWidth: payload.coverWidth,
+          coverHeight: payload.coverHeight,
+          media: payload.media,
+        },
+        { autoFlush: autoCloudSync, delayMs: 500 }
+      );
+    }
   };
 
   const handleDeleteNovel = (novelId: string) => {
@@ -2161,10 +2911,11 @@ export default function App() {
       return remaining;
     });
 
-    if (autoCloudSync && deletedTarget && deletedTarget.syncStatus !== 'local_only') {
-      void deleteNovelUnified(supabaseUser?.id, novelId).catch(() => {});
+    if (isSupabaseConfigured && deletedTarget && deletedTarget.syncStatus !== 'local_only') {
+      void enqueueOutboxOp('delete_novel', { novelId }, { autoFlush: autoCloudSync, delayMs: 300 });
+    } else {
+      void removeOutboxEntriesForNovel(novelId);
     }
-    void removeOutboxEntriesForNovel(novelId);
 
     try {
       const rawProgress = localStorage.getItem('vanmaccac_reading_progress_v1');
@@ -2192,13 +2943,17 @@ export default function App() {
       if (!snap || snap.entries.length === 0) return;
       if (!snap.syncToCloud || !isSupabaseConfigured) return;
       const ids = snap.entries.map((e) => e.chapter.id);
-      if (snap.mode === 'chapter') {
-        void deleteChaptersUnified(supabaseUser?.id, snap.novelId, ids);
-      } else {
-        void clearChaptersFieldUnified(supabaseUser?.id, snap.novelId, ids, snap.mode);
-      }
+      void enqueueOutboxOp(
+        'delete_chapters',
+        {
+          novelId: snap.novelId,
+          mode: snap.mode,
+          chapterIds: ids,
+        },
+        { autoFlush: autoCloudSync, delayMs: 300 }
+      );
     },
-    [supabaseUser?.id]
+    [autoCloudSync]
   );
 
   const handleDeleteChapters = (
@@ -2242,10 +2997,18 @@ export default function App() {
     };
     pendingDeleteUndoRef.current = undoPayload;
     setDeletedChapterUndo(undoPayload);
+    savePendingDeleteUndoMeta({
+      novelId: sourceNovel.id,
+      mode,
+      chapterIds: entries.map((e) => e.chapter.id),
+      commitAt: Date.now() + 20000,
+      syncToCloud: sourceNovel.syncStatus !== 'local_only',
+    });
     undoDeleteTimerRef.current = window.setTimeout(() => {
       const toCommit = pendingDeleteUndoRef.current;
       pendingDeleteUndoRef.current = null;
       undoDeleteTimerRef.current = null;
+      savePendingDeleteUndoMeta(null);
       setDeletedChapterUndo(null);
       commitPendingChapterDelete(toCommit);
     }, 20000);
@@ -2433,6 +3196,40 @@ export default function App() {
             : n
         )
       );
+      if (isSupabaseConfigured && targetNovel.syncStatus !== 'local_only') {
+        const origById = new Map(targetNovel.chapters.map((c) => [c.id, c]));
+        const outboxItems = expandedChapters
+          .filter((ch) => {
+            const orig = origById.get(ch.id);
+            if (!orig) return true;
+            return (
+              orig.translatedText !== ch.translatedText ||
+              orig.rawText !== ch.rawText ||
+              orig.title !== ch.title
+            );
+          })
+          .map((ch) => ({
+            novelId: targetNovel.id,
+            novelTitle: targetNovel.title,
+            novelSlug: targetNovel.novelSlug,
+            chapterId: ch.id,
+            number: ch.number,
+            title: ch.title,
+            field: (ch.translatedText.trim() && ch.rawText.trim()
+              ? 'both'
+              : ch.translatedText.trim()
+              ? 'translated'
+              : 'raw') as 'translated' | 'raw' | 'both',
+            translatedText: ch.translatedText,
+            rawText: ch.rawText,
+            rawChapterId: ch.rawChapterId,
+            sourceUrl: ch.sourceUrl,
+            updatedAt: now,
+          }));
+        if (outboxItems.length > 0) {
+          void enqueueOutboxChapters(outboxItems, { autoFlush: autoCloudSync });
+        }
+      }
     }
 
     return { added: addedCount, total: expandedChapters.length };
@@ -2443,18 +3240,19 @@ export default function App() {
     newChapters: Array<{ number: number; title: string; rawText: string }>
   ) => {
     if (!isAdmin) return;
+    const targetNovel = novelsRef.current.find((n) => n.id === novelId);
+    const now = Date.now();
+    const appended = newChapters.map((ch, idx) => ({
+      id: `ch-${now}-${idx}`,
+      number: ch.number,
+      title: ch.title,
+      rawText: ch.rawText,
+      translatedText: '',
+      updatedAt: now,
+    }));
     setNovels((prev) =>
       prev.map((n) => {
         if (n.id !== novelId) return n;
-        const now = Date.now();
-        const appended = newChapters.map((ch, idx) => ({
-          id: `ch-${now}-${idx}`,
-          number: ch.number,
-          title: ch.title,
-          rawText: ch.rawText,
-          translatedText: '',
-          updatedAt: now,
-        }));
         return {
           ...n,
           updatedAt: now,
@@ -2463,6 +3261,27 @@ export default function App() {
         };
       })
     );
+    if (
+      isSupabaseConfigured &&
+      targetNovel &&
+      targetNovel.syncStatus !== 'local_only' &&
+      appended.length > 0
+    ) {
+      void enqueueOutboxChapters(
+        appended.map((ch) => ({
+          novelId: targetNovel.id,
+          novelTitle: targetNovel.title,
+          novelSlug: targetNovel.novelSlug,
+          chapterId: ch.id,
+          number: ch.number,
+          title: ch.title,
+          field: 'raw',
+          rawText: ch.rawText,
+          updatedAt: now,
+        })),
+        { autoFlush: autoCloudSync }
+      );
+    }
   };
 
   const allNavLinks: Array<{
@@ -2868,6 +3687,39 @@ export default function App() {
                 </button>
               )}
 
+              {isAdmin && isSupabaseConfigured && (
+                <AutoSaveIndicator
+                  snapshot={outboxSnap}
+                  enabled={autoCloudSync}
+                  onRetryNow={() => {
+                    void resetOutboxRetryTimers().then(() => runOutboxFlush({ forceAll: true }));
+                  }}
+                  onOpenCloudSync={() => setIsCloudOpen(true)}
+                />
+              )}
+
+              {!supabaseUser?.id && (
+                <button
+                  type="button"
+                  onClick={() => setIsSyncCodeModalOpen(true)}
+                  title={
+                    readerSyncCode
+                      ? `Đang đồng bộ tiến độ đọc theo mã ${readerSyncCode}`
+                      : 'Mã đồng bộ tiến độ đọc đa thiết bị (không cần đăng nhập)'
+                  }
+                  aria-label="Mã đồng bộ tiến độ đọc"
+                  className="relative inline-flex items-center justify-center w-10 h-10 rounded-full bg-[var(--card)] border border-[var(--line)] hover:border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] transition-colors cursor-pointer shrink-0"
+                >
+                  <Smartphone className="w-4 h-4" />
+                  {readerSyncCode && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-2 right-2 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-[var(--card)]"
+                    />
+                  )}
+                </button>
+              )}
+
               <PWAInstallButton compact />
 
               <button
@@ -2898,6 +3750,8 @@ export default function App() {
             catalogNovels={catalogFallbackNovels}
             isLibraryLoading={isCloudLibraryLoading}
             isChaptersLoading={isChaptersHydrating}
+            loadingTocNovelId={loadingTocNovelId}
+            onEnsureNovelToc={ensureNovelTocLoaded}
             activeNovelId={activeNovelId}
             activeChapterId={activeChapterId}
             glossaryCount={glossary.length}
@@ -3015,9 +3869,12 @@ export default function App() {
             glossary={glossary}
             onAddGlossaryEntry={handleAddGlossaryEntry}
             onKeyAttempts={handleKeyAttempts}
-            onSyncProgress={isSupabaseConfigured ? handleSyncReadingProgress : undefined}
+            onSyncProgress={handleSyncReadingProgress}
             externalProgressRevision={progressSyncRevision}
             onDeleteChapter={isAdmin ? handleDeleteChapter : undefined}
+            loadingChapterKey={loadingChapterKey}
+            onEnsureChapterContent={ensureChapterContentLoaded}
+            onEnsureFullNovelLoaded={ensureFullNovelLoaded}
           />
         )}
 
@@ -3047,6 +3904,9 @@ export default function App() {
               onConsumePendingBatchQueue={() => setPendingBatchQueue(null)}
               focusNovelRequest={focusBatchNovel}
               onConsumeFocusNovelRequest={() => setFocusBatchNovel(null)}
+              hydratingNovelId={hydratingNovelId}
+              hydratingNovelProgress={hydratingNovelProgress}
+              onEnsureFullNovelLoaded={ensureFullNovelLoaded}
             />
           </div>
         )}
@@ -3066,6 +3926,9 @@ export default function App() {
               onKeyAttempts={handleKeyAttempts}
               onSyncNovel={(nId) => setSyncTargetNovelId(nId)}
               isActive={view === 'auditor'}
+              hydratingNovelId={hydratingNovelId}
+              hydratingNovelProgress={hydratingNovelProgress}
+              onEnsureFullNovelLoaded={ensureFullNovelLoaded}
             />
           </div>
         )}
@@ -3080,6 +3943,7 @@ export default function App() {
             aiConfig={aiConfig}
             onKeyAttempts={handleKeyAttempts}
             onAddEntry={handleAddGlossaryEntry}
+            onEnsureFullNovelLoaded={ensureFullNovelLoaded}
             onUpdateEntry={(id, hanzi, vietnamese, category, novelId, mode) => {
               let updatedEntry: GlossaryEntry | null = null;
               setGlossary((prev) =>
@@ -3097,15 +3961,23 @@ export default function App() {
                   return next;
                 })
               );
-              if (autoCloudSync && updatedEntry) {
-                void syncGlossaryEntriesUnified(supabaseUser?.id, [updatedEntry]).catch(() => {});
+              if (isSupabaseConfigured && updatedEntry) {
+                void enqueueOutboxOp(
+                  'sync_glossary',
+                  { entry: updatedEntry },
+                  { autoFlush: autoCloudSync }
+                );
               }
             }}
             onBatchUpdateChapters={handleBatchUpdateChapters}
             onDeleteEntry={(id) => {
               setGlossary((prev) => prev.filter((g) => g.id !== id));
-              if (autoCloudSync) {
-                void deleteGlossaryEntryUnified(supabaseUser?.id, id).catch(() => {});
+              if (isSupabaseConfigured) {
+                void enqueueOutboxOp(
+                  'delete_glossary',
+                  { entryId: id },
+                  { autoFlush: autoCloudSync }
+                );
               }
             }}
             onBulkImport={(entries) => {
@@ -3140,8 +4012,8 @@ export default function App() {
                 });
                 return Array.from(map.values());
               });
-              if (autoCloudSync && touchedEntries.length > 0) {
-                void syncGlossaryEntriesUnified(supabaseUser?.id, touchedEntries).catch(() => {});
+              if (isSupabaseConfigured && touchedEntries.length > 0) {
+                void enqueueGlossaryBatchOp(touchedEntries, { autoFlush: autoCloudSync });
               }
             }}
             onBulkRenameInNovel={(targetNovelId, oldTerm, newTerm, options) => {
@@ -3179,13 +4051,36 @@ export default function App() {
                       ...n,
                       chapters: n.chapters.map((ch) => {
                         const nextText = updatedByChapter.get(ch.id);
-                        return nextText !== undefined ? { ...ch, translatedText: nextText } : ch;
+                        return nextText !== undefined
+                          ? { ...ch, translatedText: nextText, updatedAt: now }
+                          : ch;
                       }),
                       syncStatus: n.syncStatus === 'local_only' ? 'local_only' : 'dirty',
                       updatedAt: now,
                     };
                   })
                 );
+                if (isSupabaseConfigured && targetNovel.syncStatus !== 'local_only') {
+                  const items = targetNovel.chapters
+                    .filter((ch) => updatedByChapter.has(ch.id))
+                    .map((ch) => ({
+                      novelId: targetNovel.id,
+                      novelTitle: targetNovel.title,
+                      novelSlug: targetNovel.novelSlug,
+                      chapterId: ch.id,
+                      number: ch.number,
+                      title: ch.title,
+                      field: 'translated' as const,
+                      text: updatedByChapter.get(ch.id)!,
+                      rawChapterId: ch.rawChapterId,
+                      sourceUrl: ch.sourceUrl,
+                      updatedAt: now,
+                      baseUpdatedAt: ch.updatedAt,
+                    }));
+                  if (items.length > 0) {
+                    void enqueueOutboxChapters(items, { autoFlush: autoCloudSync });
+                  }
+                }
               }
 
               if (options.updateGlossary) {
@@ -3204,8 +4099,8 @@ export default function App() {
                     return g;
                   })
                 );
-                if (autoCloudSync && touched.length > 0) {
-                  void syncGlossaryEntriesUnified(supabaseUser?.id, touched).catch(() => {});
+                if (isSupabaseConfigured && touched.length > 0) {
+                  void enqueueGlossaryBatchOp(touched, { autoFlush: autoCloudSync });
                 }
               }
 
@@ -3215,12 +4110,16 @@ export default function App() {
               if (removeIds.length === 0) return;
               const removeSet = new Set(removeIds);
               setGlossary((prev) => prev.filter((g) => !removeSet.has(g.id)));
-              if (autoCloudSync) {
+              if (isSupabaseConfigured) {
                 if (keepEntries.length > 0) {
-                  void syncGlossaryEntriesUnified(supabaseUser?.id, keepEntries).catch(() => {});
+                  void enqueueGlossaryBatchOp(keepEntries, { autoFlush: autoCloudSync });
                 }
                 removeIds.forEach((entryId) => {
-                  void deleteGlossaryEntryUnified(supabaseUser?.id, entryId).catch(() => {});
+                  void enqueueOutboxOp(
+                    'delete_glossary',
+                    { entryId },
+                    { autoFlush: autoCloudSync }
+                  );
                 });
               }
             }}
@@ -3367,6 +4266,7 @@ export default function App() {
                     undoDeleteTimerRef.current = null;
                   }
                   pendingDeleteUndoRef.current = null;
+                  savePendingDeleteUndoMeta(null);
                   setNovels((prev) =>
                     prev.map((n) => {
                       if (n.id !== snap.novelId) return n;
@@ -3419,6 +4319,7 @@ export default function App() {
                   }
                   const toCommit = pendingDeleteUndoRef.current;
                   pendingDeleteUndoRef.current = null;
+                  savePendingDeleteUndoMeta(null);
                   setDeletedChapterUndo(null);
                   commitPendingChapterDelete(toCommit);
                 }}
@@ -3551,6 +4452,21 @@ export default function App() {
           />
         </>
       )}
+
+      <ReaderSyncCodeModal
+        isOpen={isSyncCodeModalOpen}
+        activeSyncCode={readerSyncCode}
+        onClose={() => setIsSyncCodeModalOpen(false)}
+        onLinkSyncCode={mergeAndSyncGuestCode}
+        onSyncNow={() => {
+          if (!readerSyncCode) return Promise.resolve({ mergedCount: 0 });
+          return mergeAndSyncGuestCode(readerSyncCode, false);
+        }}
+        onUnlink={() => {
+          saveSyncCode(null);
+          setReaderSyncCode(null);
+        }}
+      />
 
       <AdminLoginModal
         isOpen={isAdminLoginOpen}

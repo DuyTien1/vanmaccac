@@ -130,6 +130,10 @@ function getCachedChapterGaps(chapters: Chapter[]) {
   return computed;
 }
 
+function getNovelTotalCount(novel: Novel): number {
+  return novel.chapters.length > 0 ? novel.chapters.length : novel.chapterCount ?? 0;
+}
+
 interface LibraryViewProps {
   isActive?: boolean;
   progressRevision?: number;
@@ -139,6 +143,8 @@ interface LibraryViewProps {
   catalogNovels?: Novel[];
   isLibraryLoading?: boolean;
   isChaptersLoading?: boolean;
+  loadingTocNovelId?: string | null;
+  onEnsureNovelToc?: (novelId: string) => Promise<Chapter[]>;
   activeNovelId: string;
   activeChapterId: string;
   glossaryCount: number;
@@ -188,6 +194,8 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
   catalogNovels = [],
   isLibraryLoading = false,
   isChaptersLoading = false,
+  loadingTocNovelId = null,
+  onEnsureNovelToc,
   activeNovelId,
   activeChapterId,
   glossaryCount,
@@ -659,6 +667,11 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
 
   const handleOpenNovelToRead = (novel: Novel) => {
     const chapterId = resolveOpenChapterId(novel);
+    if (!chapterId && (novel.chapterCount ?? 0) > 0) {
+      void onEnsureNovelToc?.(novel.id);
+      onSelectChapter(novel.id, '', 'reader');
+      return;
+    }
     if (!chapterId) return;
     onSelectChapter(novel.id, chapterId, 'reader');
   };
@@ -760,20 +773,35 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
       let leftoverChapters = 0;
       const chapterHanziMap = new Map<string, number>();
 
-      for (const ch of novel.chapters) {
-        grandTotalChapters += 1;
-        const scan = getCachedChapterHanzi(ch);
-        if (!scan.hasText) {
-          untranslatedCount += 1;
-          grandTotalUntranslated += 1;
-          if (NON_WHITESPACE_RE.test(ch.rawText)) rawUntranslatedCount += 1;
-        } else {
-          translatedCount += 1;
-          grandTotalTranslated += 1;
-          hanziCount += scan.hanziCount;
-          grandTotalHanzi += scan.hanziCount;
-          if (scan.hasHanziOrNote) leftoverChapters += 1;
-          if (scan.hanziCount > 0) chapterHanziMap.set(ch.id, scan.hanziCount);
+      if (novel.chapters.length === 0 && (novel.chapterCount ?? 0) > 0) {
+        const totalMeta = novel.chapterCount ?? 0;
+        const transMeta = Math.min(totalMeta, novel.translatedCount ?? 0);
+        const untransMeta = Math.max(0, totalMeta - transMeta);
+        const rawMeta = novel.rawCount ?? totalMeta;
+        grandTotalChapters += totalMeta;
+        grandTotalTranslated += transMeta;
+        grandTotalUntranslated += untransMeta;
+        translatedCount = transMeta;
+        untranslatedCount = untransMeta;
+        rawUntranslatedCount = Math.min(untransMeta, rawMeta);
+      } else {
+        for (const ch of novel.chapters) {
+          grandTotalChapters += 1;
+          const scan = getCachedChapterHanzi(ch);
+          const hasTransFlag = ch.hasTranslated === true || scan.hasText;
+          const hasRawFlag = ch.hasRaw === true || NON_WHITESPACE_RE.test(ch.rawText);
+          if (!hasTransFlag) {
+            untranslatedCount += 1;
+            grandTotalUntranslated += 1;
+            if (hasRawFlag) rawUntranslatedCount += 1;
+          } else {
+            translatedCount += 1;
+            grandTotalTranslated += 1;
+            hanziCount += scan.hanziCount;
+            grandTotalHanzi += scan.hanziCount;
+            if (scan.hasHanziOrNote) leftoverChapters += 1;
+            if (scan.hanziCount > 0) chapterHanziMap.set(ch.id, scan.hanziCount);
+          }
         }
       }
 
@@ -809,7 +837,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
   const novelAuditRows = useMemo(() => {
     return novels.map((n) => {
       const m = novelMetrics.map.get(n.id);
-      const total = n.chapters.length;
+      const total = getNovelTotalCount(n);
       const translated = m?.translatedCount ?? 0;
       const progressPct = total > 0 ? Math.round((translated / total) * 100) : 0;
       return {
@@ -826,9 +854,10 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
   }, [novels, novelMetrics, rawUpdateMap]);
 
   const activeNovelMetrics = activeNovel ? novelMetrics.map.get(activeNovel.id) : undefined;
+  const activeNovelTotal = activeNovel ? getNovelTotalCount(activeNovel) : 0;
   const activeNovelPct =
-    activeNovel && activeNovel.chapters.length > 0 && activeNovelMetrics
-      ? Math.round((activeNovelMetrics.translatedCount / activeNovel.chapters.length) * 100)
+    activeNovel && activeNovelTotal > 0 && activeNovelMetrics
+      ? Math.round((activeNovelMetrics.translatedCount / activeNovelTotal) * 100)
       : 0;
 
   const realmCategories = useMemo(() => {
@@ -1315,11 +1344,11 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                     : 'Chọn bộ truyện và chương bạn yêu thích trong Tàng Kinh Các bên dưới để bắt đầu đọc ngay.')}
               </p>
 
-              {activeNovel && activeNovel.chapters.length > 0 && (
+              {activeNovel && activeNovelTotal > 0 && (
                 <div className="pt-1 space-y-1.5 max-w-md">
                   <div className="flex items-center justify-between text-xs text-[#b9cf9a] tabular-nums">
                     <span>
-                      Đã dịch {activeNovelMetrics?.translatedCount ?? 0}/{activeNovel.chapters.length} chương
+                      Đã dịch {activeNovelMetrics?.translatedCount ?? 0}/{activeNovelTotal} chương
                     </span>
                     <span className="font-semibold text-[#faf5ef]">{activeNovelPct}%</span>
                   </div>
@@ -2025,11 +2054,11 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                 const metrics = novelMetrics.map.get(novel.id);
                 const totalLeftover = metrics?.hanziCount ?? 0;
                 const translatedCount = metrics?.translatedCount ?? 0;
+                const totalCount = getNovelTotalCount(novel);
                 const pct =
-                  novel.chapters.length > 0
-                    ? Math.round((translatedCount / novel.chapters.length) * 100)
-                    : 0;
+                  totalCount > 0 ? Math.round((translatedCount / totalCount) * 100) : 0;
                 const firstChapter = novel.chapters[0];
+                const canOpenRead = Boolean(firstChapter || totalCount > 0);
 
                 return (
                   <article
@@ -2039,15 +2068,15 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                     {novel.coverImage ? (
                       <button
                         type="button"
-                        disabled={!firstChapter}
+                        disabled={!canOpenRead}
                         onClick={() => handleOpenNovelToRead(novel)}
                         title={
-                          firstChapter
+                          canOpenRead
                             ? `Đọc truyện "${novel.title}"`
                             : 'Chưa có chương để đọc'
                         }
                         className={`relative block w-full bg-[var(--card-2)] overflow-hidden text-left ${
-                          firstChapter ? 'cursor-pointer' : 'cursor-default'
+                          canOpenRead ? 'cursor-pointer' : 'cursor-default'
                         }`}
                         style={{ aspectRatio: String(ratio) }}
                       >
@@ -2149,7 +2178,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                         <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--muted)]">
                           <span className="truncate">{novel.author}</span>
                           <span aria-hidden="true">·</span>
-                          <span className="tabular-nums">{novel.chapters.length} chương</span>
+                          <span className="tabular-nums">{totalCount} chương</span>
                           {isAdmin && totalLeftover > 0 && (
                             <>
                               <span aria-hidden="true">·</span>
@@ -2161,7 +2190,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                         </div>
 
                         <h3 className="font-display text-xl font-semibold text-[var(--ink)] leading-snug">
-                          {firstChapter ? (
+                          {canOpenRead ? (
                             <button
                               type="button"
                               onClick={() => handleOpenNovelToRead(novel)}
@@ -2369,10 +2398,10 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                 const metrics = novelMetrics.map.get(novel.id);
                 const totalLeftover = metrics?.hanziCount ?? 0;
                 const translatedCount = metrics?.translatedCount ?? 0;
+                const totalCount = getNovelTotalCount(novel);
+                const canOpenListRead = totalCount > 0;
                 const pct =
-                  novel.chapters.length > 0
-                    ? Math.round((translatedCount / novel.chapters.length) * 100)
-                    : 0;
+                  totalCount > 0 ? Math.round((translatedCount / totalCount) * 100) : 0;
                 const gapInfo = { missingNumbers: metrics?.missingNumbers ?? [] };
                 const isConfirmingNovel = confirmNovelId === novel.id;
                 const resplitMsg = resplitNotices[novel.id];
@@ -2402,13 +2431,13 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                         {novel.coverImage ? (
                           <button
                             type="button"
-                            disabled={novel.chapters.length === 0}
+                            disabled={!canOpenListRead}
                             onClick={() => handleOpenNovelToRead(novel)}
                             className={`w-full h-full block relative ${
-                              novel.chapters.length > 0 ? 'cursor-pointer' : 'cursor-default'
+                              canOpenListRead ? 'cursor-pointer' : 'cursor-default'
                             }`}
                             title={
-                              novel.chapters.length > 0
+                              canOpenListRead
                                 ? `Đọc truyện "${novel.title}"`
                                 : 'Chưa có chương để đọc'
                             }
@@ -2452,15 +2481,15 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                         ) : (
                           <button
                             type="button"
-                            disabled={novel.chapters.length === 0}
+                            disabled={!canOpenListRead}
                             onClick={() => handleOpenNovelToRead(novel)}
                             title={
-                              novel.chapters.length > 0
+                              canOpenListRead
                                 ? `Đọc truyện "${novel.title}"`
                                 : 'Chưa có chương để đọc'
                             }
                             className={`w-full h-full p-4 text-center space-y-2 flex flex-col items-center justify-center transition-colors ${
-                              novel.chapters.length > 0
+                              canOpenListRead
                                 ? 'cursor-pointer hover:bg-[var(--card-3)]'
                                 : 'cursor-default'
                             }`}
@@ -2486,7 +2515,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                           <span aria-hidden="true">·</span>
                           <span>{novel.realmTag}</span>
                           <span aria-hidden="true">·</span>
-                          <span className="tabular-nums">{novel.chapters.length} chương</span>
+                          <span className="tabular-nums">{totalCount} chương</span>
                           {isAdmin && gapInfo.missingNumbers.length > 0 && (
                             <>
                               <span aria-hidden="true">·</span>
@@ -2603,7 +2632,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                             return (
                               <div className="flex items-start gap-2 min-w-0">
                                 <h3 className="font-display text-2xl sm:text-[1.75rem] font-semibold text-[var(--ink)] leading-snug text-balance min-w-0 break-words">
-                                  {novel.chapters.length > 0 ? (
+                                  {canOpenListRead ? (
                                     <button
                                       type="button"
                                       onClick={() => handleOpenNovelToRead(novel)}
@@ -2648,7 +2677,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                           })()}
 
                           <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full w-full">
-                            {novel.chapters.length > 0 && (
+                            {canOpenListRead && (
                               <button
                                 type="button"
                                 onClick={() => handleOpenNovelToRead(novel)}
@@ -2865,7 +2894,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                         <div className="space-y-1.5 pt-0.5">
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted)] tabular-nums">
                             <span>
-                              Việt hóa: {translatedCount}/{novel.chapters.length} chương
+                              Việt hóa: {translatedCount}/{totalCount} chương
                               {metrics && metrics.untranslatedCount > 0
                                 ? ` · ${metrics.untranslatedCount} chưa dịch`
                                 : ''}
@@ -2967,18 +2996,41 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                     {/* Chapters Drawer / Scrollable Well */}
                     <div className="rounded-[14px] bg-[var(--card-2)]/75 border border-[var(--line)] overflow-hidden">
                       {novel.chapters.length === 0 ? (
-                        <div className="px-4 py-3 flex items-center justify-between text-xs text-[var(--muted)]">
-                          <span>Chưa có chương nào trong bộ truyện này.</span>
-                          {isAdmin && (
+                        totalCount > 0 ? (
+                          <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted)]">
+                            <span className="tabular-nums">
+                              {totalCount} chương sẵn sàng (mục lục tải theo yêu cầu để mở trang tức thì).
+                            </span>
                             <button
                               type="button"
-                              onClick={() => onOpenNewModal(novel.id)}
-                              className="font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
+                              disabled={loadingTocNovelId === novel.id}
+                              onClick={() => void onEnsureNovelToc?.(novel.id)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-[var(--line-2)] bg-[var(--card)] font-semibold text-[var(--accent-text)] hover:bg-[var(--card-3)] cursor-pointer disabled:opacity-60"
                             >
-                              Nhập chương ngay
+                              {loadingTocNovelId === novel.id ? (
+                                <>
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                  <span>Đang tải mục lục...</span>
+                                </>
+                              ) : (
+                                <span>Mở mục lục ({totalCount} chương)</span>
+                              )}
                             </button>
-                          )}
-                        </div>
+                          </div>
+                        ) : (
+                          <div className="px-4 py-3 flex items-center justify-between text-xs text-[var(--muted)]">
+                            <span>Chưa có chương nào trong bộ truyện này.</span>
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenNewModal(novel.id)}
+                                className="font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
+                              >
+                                Nhập chương ngay
+                              </button>
+                            )}
+                          </div>
+                        )
                       ) : (
                         (() => {
                           const isSelectingThisNovel = isAdmin && selectModeNovelId === novel.id;
@@ -3205,8 +3257,11 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                                 } overflow-y-auto divide-y divide-[var(--line)]`}
                               >
                                 {visibleSlice.map((ch, rowIdx) => {
-                                  const hasTrans = ch.translatedText.trim().length > 0;
-                                  const hasRaw = ch.rawText.trim().length > 0;
+                                  const hasTrans =
+                                    ch.hasTranslated === true ||
+                                    ch.translatedText.trim().length > 0;
+                                  const hasRaw =
+                                    ch.hasRaw === true || ch.rawText.trim().length > 0;
                                   const leftover = metrics?.chapterHanziMap.get(ch.id) ?? 0;
                                   const rowKey = `${novel.id}:${ch.id}`;
                                   const isConfirmingChapter = confirmChapterKey === rowKey;

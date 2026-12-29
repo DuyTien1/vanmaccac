@@ -411,6 +411,18 @@ function mergeChapterEntry(
 
   const sourceUrl = primary.sourceUrl || secondary.sourceUrl;
   const num = normalizeChapterNumber(primary.number) || normalizeChapterNumber(secondary.number) || 1;
+  const mergedHasRaw = Boolean(
+    hasNonEmptyText(rawText) || primary.hasRaw || secondary.hasRaw
+  );
+  const mergedHasTrans = Boolean(
+    hasNonEmptyText(translatedText) || primary.hasTranslated || secondary.hasTranslated
+  );
+  const mergedRawLoaded = Boolean(
+    hasNonEmptyText(rawText) || primary.rawLoaded || secondary.rawLoaded
+  );
+  const mergedTransLoaded = Boolean(
+    hasNonEmptyText(translatedText) || primary.translatedLoaded || secondary.translatedLoaded
+  );
 
   return {
     ...primary,
@@ -418,6 +430,18 @@ function mergeChapterEntry(
     title,
     rawText,
     translatedText,
+    ...(mergedHasRaw || primary.hasRaw !== undefined || secondary.hasRaw !== undefined
+      ? { hasRaw: mergedHasRaw }
+      : {}),
+    ...(mergedHasTrans || primary.hasTranslated !== undefined || secondary.hasTranslated !== undefined
+      ? { hasTranslated: mergedHasTrans }
+      : {}),
+    ...(mergedRawLoaded || primary.rawLoaded !== undefined || secondary.rawLoaded !== undefined
+      ? { rawLoaded: mergedRawLoaded }
+      : {}),
+    ...(mergedTransLoaded || primary.translatedLoaded !== undefined || secondary.translatedLoaded !== undefined
+      ? { translatedLoaded: mergedTransLoaded }
+      : {}),
     ...(typeof rawChapterId === 'number' ? { rawChapterId } : {}),
     ...(sourceUrl ? { sourceUrl } : {}),
     updatedAt: Math.max(pTs, sTs),
@@ -724,6 +748,45 @@ export function mergeWorkspaceNovels(existing: Novel[], incoming: Novel[]): Nove
         ...(prev.novelSlug || cleanInc.novelSlug ? { novelSlug: prev.novelSlug || cleanInc.novelSlug } : {}),
         ...(prev.sourceUrl || cleanInc.sourceUrl ? { sourceUrl: prev.sourceUrl || cleanInc.sourceUrl } : {}),
         chapters: mergedChapters,
+        ...(typeof cleanInc.chapterCount === 'number' || typeof prev.chapterCount === 'number'
+          ? {
+              chapterCount: Math.max(
+                mergedChapters.length,
+                incIsNewer
+                  ? (cleanInc.chapterCount ?? prev.chapterCount ?? 0)
+                  : Math.max(prev.chapterCount ?? 0, cleanInc.chapterCount ?? 0)
+              ),
+            }
+          : {}),
+        ...(typeof cleanInc.translatedCount === 'number' || typeof prev.translatedCount === 'number'
+          ? {
+              translatedCount: incIsNewer
+                ? (cleanInc.translatedCount ?? prev.translatedCount ?? 0)
+                : Math.max(prev.translatedCount ?? 0, cleanInc.translatedCount ?? 0),
+            }
+          : {}),
+        ...(typeof cleanInc.rawCount === 'number' || typeof prev.rawCount === 'number'
+          ? {
+              rawCount: incIsNewer
+                ? (cleanInc.rawCount ?? prev.rawCount ?? 0)
+                : Math.max(prev.rawCount ?? 0, cleanInc.rawCount ?? 0),
+            }
+          : {}),
+        ...(typeof cleanInc.latestChapterNumber === 'number' ||
+        typeof prev.latestChapterNumber === 'number'
+          ? {
+              latestChapterNumber: Math.max(
+                prev.latestChapterNumber ?? 0,
+                cleanInc.latestChapterNumber ?? 0
+              ),
+            }
+          : {}),
+        ...(prev.tocLoaded || cleanInc.tocLoaded || mergedChapters.length > 0
+          ? { tocLoaded: Boolean(prev.tocLoaded || cleanInc.tocLoaded || mergedChapters.length > 0) }
+          : { tocLoaded: false }),
+        ...(prev.chaptersHydrated || cleanInc.chaptersHydrated
+          ? { chaptersHydrated: Boolean(prev.chaptersHydrated || cleanInc.chaptersHydrated) }
+          : {}),
         syncStatus: prev.syncStatus ?? 'synced',
         updatedAt: Math.max(prevTs, incTs),
         ...(prev.lastSyncedAt || cleanInc.lastSyncedAt

@@ -541,6 +541,512 @@ export async function fetchPublishedPublicNovels(options?: {
   return deduplicateWorkspaceNovels(mapNovelRows(novelRows, chaptersByOwnerNovel));
 }
 
+function buildOptionalAdminHeaders(): Record<string, string> {
+  try {
+    return buildAdminJsonHeaders();
+  } catch {
+    return {};
+  }
+}
+
+export async function fetchPublicCatalogFast(): Promise<Novel[]> {
+  // Tier 1: Server-side SQL-aggregated catalog (0 bytes of chapter text, CDN-cached)
+  try {
+    const res = await fetch('/api/public/catalog?action=catalog', {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        novels?: Array<{
+          id: string;
+          title: string;
+          chineseTitle?: string;
+          author?: string;
+          realmTag?: string;
+          synopsis?: string;
+          coverImage?: string;
+          coverWidth?: number;
+          coverHeight?: number;
+          media?: NovelMediaItem[];
+          novelSlug?: string;
+          sourceUrl?: string;
+          isPublished?: boolean;
+          updatedAt?: number;
+          chapterCount?: number;
+          translatedCount?: number;
+          rawCount?: number;
+          latestChapterNumber?: number;
+        }>;
+      };
+      if (Array.isArray(data?.novels)) {
+        return data.novels.map((n) => ({
+          id: n.id,
+          title: n.title || '',
+          chineseTitle: n.chineseTitle || '',
+          author: n.author || '',
+          realmTag: n.realmTag || 'Tiên Hiệp',
+          synopsis: n.synopsis || '',
+          ...(n.coverImage ? { coverImage: n.coverImage } : {}),
+          ...(typeof n.coverWidth === 'number' ? { coverWidth: n.coverWidth } : {}),
+          ...(typeof n.coverHeight === 'number' ? { coverHeight: n.coverHeight } : {}),
+          ...(Array.isArray(n.media) && n.media.length > 0 ? { media: n.media } : {}),
+          ...(n.novelSlug ? { novelSlug: n.novelSlug } : {}),
+          ...(n.sourceUrl ? { sourceUrl: n.sourceUrl } : {}),
+          isPublished: n.isPublished ?? true,
+          chapters: [],
+          chapterCount: Number(n.chapterCount) || 0,
+          translatedCount: Number(n.translatedCount) || 0,
+          rawCount: Number(n.rawCount) || 0,
+          latestChapterNumber: Number(n.latestChapterNumber) || 0,
+          tocLoaded: false,
+          chaptersHydrated: false,
+          updatedAt: Number(n.updatedAt) || Date.now(),
+          syncStatus: 'synced' as const,
+          lastSyncedAt: Number(n.updatedAt) || Date.now(),
+        }));
+      }
+    }
+  } catch {
+    // Fall back to direct Supabase lightweight metadata + head counts
+  }
+
+  if (!isSupabaseConfigured || !supabase) return [];
+
+  let { data: novelsData, error: novelsErr } = await supabase
+    .from('novels')
+    .select(
+      'id, user_id, title, chinese_title, author, realm_tag, synopsis, cover_image, cover_width, cover_height, novel_slug, source_url, is_published, updated_at'
+    )
+    .eq('is_published', true)
+    .order('updated_at', { ascending: false });
+
+  if (novelsErr && isMissingSchemaError(novelsErr)) {
+    const fallback = await supabase
+      .from('novels')
+      .select(
+        'id, user_id, title, chinese_title, author, realm_tag, synopsis, cover_image, novel_slug, source_url, is_published, updated_at'
+      )
+      .eq('is_published', true)
+      .order('updated_at', { ascending: false });
+    novelsData = fallback.data as typeof novelsData;
+    novelsErr = fallback.error;
+  }
+
+  if (novelsErr || !Array.isArray(novelsData) || novelsData.length === 0) return [];
+
+  const novelRows = novelsData as NovelRow[];
+  const novelIds = Array.from(new Set(novelRows.map((n) => n.id)));
+
+  const [{ data: mediaData }, countResults] = await Promise.all([
+    supabase
+      .from('novel_media')
+      .select(
+        'id, novel_id, user_id, image_url, width, height, caption, is_cover, sort_order, created_at'
+      )
+      .in('novel_id', novelIds)
+      .order('sort_order', { ascending: true }),
+    Promise.all(
+      novelRows.map(async (n) => {
+        const [totalRes, transRes, rawRes, latestRes] = await Promise.all([
+          supabase!
+            .from('chapters')
+            .select('id', { count: 'exact', head: true })
+            .eq('novel_id', n.id)
+            .eq('user_id', n.user_id),
+          supabase!
+            .from('chapters')
+            .select('id', { count: 'exact', head: true })
+            .eq('novel_id', n.id)
+            .eq('user_id', n.user_id)
+            .neq('translated_text', ''),
+          supabase!
+            .from('chapters')
+            .select('id', { count: 'exact', head: true })
+            .eq('novel_id', n.id)
+            .eq('user_id', n.user_id)
+            .neq('raw_text', ''),
+          supabase!
+            .from('chapters')
+            .select('number')
+            .eq('novel_id', n.id)
+            .eq('user_id', n.user_id)
+            .order('number', { ascending: false })
+            .limit(1),
+        ]);
+        const latestNumber =
+          Array.isArray(latestRes.data) && latestRes.data[0]
+            ? Number((latestRes.data[0] as { number?: unknown }).number) || 0
+            : 0;
+        return {
+          key: `${n.user_id}::${n.id}`,
+          chapterCount: totalRes.count ?? 0,
+          translatedCount: transRes.count ?? 0,
+          rawCount: rawRes.count ?? 0,
+          latestChapterNumber: latestNumber,
+        };
+      })
+    ),
+  ]);
+
+  const mediaByKey = new Map<string, NovelMediaItem[]>();
+  if (Array.isArray(mediaData)) {
+    for (const m of mediaData as NovelMediaRow[]) {
+      const key = `${m.user_id}::${m.novel_id}`;
+      const list = mediaByKey.get(key) || [];
+      list.push({
+        id: m.id,
+        url: m.image_url,
+        ...(typeof m.width === 'number' ? { width: m.width } : {}),
+        ...(typeof m.height === 'number' ? { height: m.height } : {}),
+        ...(m.caption ? { caption: m.caption } : {}),
+        ...(typeof m.is_cover === 'boolean' ? { isCover: m.is_cover } : {}),
+        createdAt: Number(m.created_at) || Date.now(),
+      });
+      mediaByKey.set(key, list);
+    }
+  }
+  const countsByKey = new Map(countResults.map((c) => [c.key, c]));
+
+  return deduplicateWorkspaceNovels(
+    novelRows.map((n) => {
+      const key = `${n.user_id}::${n.id}`;
+      const counts = countsByKey.get(key);
+      const media = mediaByKey.get(key);
+      const updatedAt = Number(n.updated_at) || Date.now();
+      return {
+        id: n.id,
+        title: n.title,
+        chineseTitle: n.chinese_title || '',
+        author: n.author || '',
+        realmTag: n.realm_tag || 'Tiên Hiệp',
+        synopsis: n.synopsis || '',
+        ...(n.cover_image ? { coverImage: n.cover_image } : {}),
+        ...(typeof n.cover_width === 'number' ? { coverWidth: n.cover_width } : {}),
+        ...(typeof n.cover_height === 'number' ? { coverHeight: n.cover_height } : {}),
+        ...(media && media.length > 0 ? { media } : {}),
+        ...(n.novel_slug ? { novelSlug: n.novel_slug } : {}),
+        ...(n.source_url ? { sourceUrl: n.source_url } : {}),
+        isPublished: n.is_published ?? true,
+        chapters: [],
+        chapterCount: counts?.chapterCount ?? 0,
+        translatedCount: counts?.translatedCount ?? 0,
+        rawCount: counts?.rawCount ?? 0,
+        latestChapterNumber: counts?.latestChapterNumber ?? 0,
+        tocLoaded: false,
+        chaptersHydrated: false,
+        updatedAt,
+        syncStatus: 'synced' as const,
+        lastSyncedAt: updatedAt,
+      };
+    })
+  );
+}
+
+export async function fetchNovelTocFast(novelId: string): Promise<Chapter[]> {
+  if (!novelId) return [];
+
+  try {
+    const params = new URLSearchParams({ action: 'toc', novelId });
+    const res = await fetch(`/api/public/catalog?${params.toString()}`, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        ...buildOptionalAdminHeaders(),
+      },
+    });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        chapters?: Array<{
+          id: string;
+          number: number;
+          title: string;
+          rawChapterId?: number;
+          sourceUrl?: string;
+          updatedAt?: number;
+          hasRaw?: boolean;
+          hasTranslated?: boolean;
+        }>;
+      };
+      if (Array.isArray(data?.chapters)) {
+        return data.chapters.map((c) => ({
+          id: c.id,
+          number: Number(c.number) || 1,
+          title: c.title || '',
+          rawText: '',
+          translatedText: '',
+          hasRaw: Boolean(c.hasRaw),
+          hasTranslated: Boolean(c.hasTranslated),
+          rawLoaded: false,
+          translatedLoaded: false,
+          ...(typeof c.rawChapterId === 'number' ? { rawChapterId: c.rawChapterId } : {}),
+          ...(c.sourceUrl ? { sourceUrl: c.sourceUrl } : {}),
+          updatedAt: Number(c.updatedAt) || Date.now(),
+        }));
+      }
+    }
+  } catch {
+    // Fall back directly to Supabase metadata-only query
+  }
+
+  if (!isSupabaseConfigured || !supabase) return [];
+
+  const result: Chapter[] = [];
+  const seen = new Set<string>();
+  const pageSize = 500;
+  let from = 0;
+
+  for (let i = 0; i < 40; i++) {
+    const { data, error } = await supabase
+      .from('chapters')
+      .select('id, number, title, raw_chapter_id, source_url, updated_at')
+      .eq('novel_id', novelId)
+      .order('number', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, from + pageSize - 1);
+
+    if (error || !Array.isArray(data) || data.length === 0) break;
+    for (const r of data as Array<Record<string, unknown>>) {
+      const id = String(r.id || '');
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      result.push({
+        id,
+        number: Number(r.number) || 1,
+        title: String(r.title || ''),
+        rawText: '',
+        translatedText: '',
+        rawLoaded: false,
+        translatedLoaded: false,
+        ...(typeof r.raw_chapter_id === 'number' ? { rawChapterId: r.raw_chapter_id } : {}),
+        ...(typeof r.source_url === 'string' && r.source_url ? { sourceUrl: r.source_url } : {}),
+        updatedAt: Number(r.updated_at) || Date.now(),
+      });
+    }
+    if (data.length < pageSize) break;
+    from += pageSize;
+  }
+
+  return result;
+}
+
+export async function fetchChapterContentFast(
+  novelId: string,
+  chapterId: string,
+  options?: { includeRaw?: boolean }
+): Promise<Chapter | null> {
+  if (!novelId || !chapterId) return null;
+  const includeRaw = Boolean(options?.includeRaw);
+
+  try {
+    const params = new URLSearchParams({
+      action: 'chapter',
+      novelId,
+      chapterId,
+      includeRaw: includeRaw ? '1' : '0',
+    });
+    const res = await fetch(`/api/public/catalog?${params.toString()}`, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        ...buildOptionalAdminHeaders(),
+      },
+    });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        chapter?: {
+          id: string;
+          number: number;
+          title: string;
+          rawText?: string;
+          translatedText?: string;
+          rawLoaded?: boolean;
+          translatedLoaded?: boolean;
+          hasRaw?: boolean;
+          hasTranslated?: boolean;
+          rawChapterId?: number;
+          sourceUrl?: string;
+          updatedAt?: number;
+        };
+      };
+      const c = data?.chapter;
+      if (c?.id) {
+        return {
+          id: c.id,
+          number: Number(c.number) || 1,
+          title: c.title || '',
+          rawText: c.rawText || '',
+          translatedText: c.translatedText || '',
+          rawLoaded: Boolean(c.rawLoaded ?? includeRaw),
+          translatedLoaded: Boolean(c.translatedLoaded ?? true),
+          hasRaw: Boolean(c.hasRaw ?? (c.rawText && c.rawText.trim().length > 0)),
+          hasTranslated: Boolean(
+            c.hasTranslated ?? (c.translatedText && c.translatedText.trim().length > 0)
+          ),
+          ...(typeof c.rawChapterId === 'number' ? { rawChapterId: c.rawChapterId } : {}),
+          ...(c.sourceUrl ? { sourceUrl: c.sourceUrl } : {}),
+          updatedAt: Number(c.updatedAt) || Date.now(),
+        };
+      }
+    }
+  } catch {
+    // Fall back directly to Supabase single-chapter query
+  }
+
+  if (!isSupabaseConfigured || !supabase) return null;
+
+  const selectCols = includeRaw
+    ? 'id, number, title, raw_text, translated_text, raw_chapter_id, source_url, updated_at'
+    : 'id, number, title, translated_text, raw_chapter_id, source_url, updated_at';
+
+  const { data, error } = await supabase
+    .from('chapters')
+    .select(selectCols)
+    .eq('novel_id', novelId)
+    .eq('id', chapterId)
+    .limit(1)
+    .maybeSingle();
+
+  if (error || !data) return null;
+  const r = data as unknown as Record<string, unknown>;
+  const rawText = includeRaw ? String(r.raw_text || '') : '';
+  const translatedText = String(r.translated_text || '');
+  return {
+    id: String(r.id),
+    number: Number(r.number) || 1,
+    title: String(r.title || ''),
+    rawText,
+    translatedText,
+    rawLoaded: includeRaw,
+    translatedLoaded: true,
+    ...(includeRaw ? { hasRaw: rawText.trim().length > 0 } : {}),
+    hasTranslated: translatedText.trim().length > 0,
+    ...(typeof r.raw_chapter_id === 'number' ? { rawChapterId: r.raw_chapter_id } : {}),
+    ...(typeof r.source_url === 'string' && r.source_url ? { sourceUrl: r.source_url } : {}),
+    updatedAt: Number(r.updated_at) || Date.now(),
+  };
+}
+
+export async function fetchFullNovelChaptersFast(
+  novelId: string,
+  options?: { onProgress?: (loaded: number, total: number) => void }
+): Promise<Chapter[]> {
+  if (!novelId) return [];
+
+  // Prefer chunked server API so even huge novels stay well below response payload limits
+  try {
+    const collected: Chapter[] = [];
+    const seen = new Set<string>();
+    let offset = 0;
+    const limit = 60;
+
+    for (let page = 0; page < 200; page++) {
+      const params = new URLSearchParams({
+        action: 'novel_full',
+        novelId,
+        offset: String(offset),
+        limit: String(limit),
+      });
+      const res = await fetch(`/api/public/catalog?${params.toString()}`, {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          ...buildOptionalAdminHeaders(),
+        },
+      });
+      if (!res.ok) {
+        if (page === 0) throw new Error(`HTTP ${res.status}`);
+        break;
+      }
+      const data = (await res.json()) as {
+        total?: number;
+        hasMore?: boolean;
+        chapters?: Array<{
+          id: string;
+          number: number;
+          title: string;
+          rawText?: string;
+          translatedText?: string;
+          rawChapterId?: number;
+          sourceUrl?: string;
+          updatedAt?: number;
+          hasRaw?: boolean;
+          hasTranslated?: boolean;
+        }>;
+      };
+      const rows = Array.isArray(data?.chapters) ? data.chapters : [];
+      for (const r of rows) {
+        if (!r?.id || seen.has(r.id)) continue;
+        seen.add(r.id);
+        const rawText = r.rawText || '';
+        const translatedText = r.translatedText || '';
+        collected.push({
+          id: r.id,
+          number: Number(r.number) || 1,
+          title: r.title || '',
+          rawText,
+          translatedText,
+          rawLoaded: true,
+          translatedLoaded: true,
+          hasRaw: Boolean(r.hasRaw ?? rawText.trim().length > 0),
+          hasTranslated: Boolean(r.hasTranslated ?? translatedText.trim().length > 0),
+          ...(typeof r.rawChapterId === 'number' ? { rawChapterId: r.rawChapterId } : {}),
+          ...(r.sourceUrl ? { sourceUrl: r.sourceUrl } : {}),
+          updatedAt: Number(r.updatedAt) || Date.now(),
+        });
+      }
+      const total = Number(data?.total) || collected.length;
+      options?.onProgress?.(collected.length, total);
+      if (!data?.hasMore || rows.length === 0) {
+        return collected.sort((a, b) => a.number - b.number || a.id.localeCompare(b.id));
+      }
+      offset += rows.length;
+    }
+    return collected.sort((a, b) => a.number - b.number || a.id.localeCompare(b.id));
+  } catch {
+    // Fall back to direct Supabase per-novel fetch
+  }
+
+  if (!isSupabaseConfigured || !supabase) return [];
+
+  const { data: novelRow } = await supabase
+    .from('novels')
+    .select('user_id')
+    .eq('id', novelId)
+    .order('is_published', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  const ownerId = (novelRow as { user_id?: string } | null)?.user_id;
+  if (!ownerId) return [];
+
+  const rows = await fetchChaptersForSingleNovel(ownerId, novelId);
+  const seen = new Set<string>();
+  const chapters: Chapter[] = [];
+  for (const row of rows) {
+    if (!row?.id || seen.has(row.id)) continue;
+    seen.add(row.id);
+    const rawText = row.raw_text || '';
+    const translatedText = row.translated_text || '';
+    chapters.push({
+      id: row.id,
+      number: Number(row.number) || 1,
+      title: row.title || '',
+      rawText,
+      translatedText,
+      rawLoaded: true,
+      translatedLoaded: true,
+      hasRaw: rawText.trim().length > 0,
+      hasTranslated: translatedText.trim().length > 0,
+      ...(typeof row.raw_chapter_id === 'number' ? { rawChapterId: row.raw_chapter_id } : {}),
+      ...(row.source_url ? { sourceUrl: row.source_url } : {}),
+      updatedAt: Number(row.updated_at) || Date.now(),
+    });
+  }
+  options?.onProgress?.(chapters.length, chapters.length);
+  return chapters.sort((a, b) => a.number - b.number || a.id.localeCompare(b.id));
+}
+
 export async function fetchCloudWorkspace(userId: string): Promise<CloudWorkspaceSnapshot> {
   const client = getClientOrThrow();
 
@@ -1893,6 +2399,18 @@ export function mergeReadingProgressMaps(
       }
     }
 
+    const localPara = localProg.paraByChapter || {};
+    const remotePara = remoteProg.paraByChapter || {};
+    const paraByChapter: Record<string, number> = { ...localPara };
+    for (const [chId, pIdx] of Object.entries(remotePara)) {
+      if (typeof pIdx !== 'number' || pIdx < 0) continue;
+      if (!(chId in paraByChapter) || remoteIsNewer) {
+        if (paraByChapter[chId] !== pIdx) {
+          paraByChapter[chId] = pIdx;
+        }
+      }
+    }
+
     const bookmarkMap = new Map<string, NovelReadingProgress['bookmarks'][number]>();
     for (const bm of Array.isArray(localProg.bookmarks) ? localProg.bookmarks : []) {
       bookmarkMap.set(bm.id, bm);
@@ -1917,7 +2435,8 @@ export function mergeReadingProgressMaps(
       nextUpdatedAt === localTs &&
       readChapterIds.length === (localProg.readChapterIds?.length || 0) &&
       bookmarks.length === (localProg.bookmarks?.length || 0) &&
-      JSON.stringify(scrollByChapter) === JSON.stringify(localScroll);
+      JSON.stringify(scrollByChapter) === JSON.stringify(localScroll) &&
+      JSON.stringify(paraByChapter) === JSON.stringify(localPara);
 
     if (!sameMeta) {
       changed = true;
@@ -1925,6 +2444,7 @@ export function mergeReadingProgressMaps(
         novelId,
         lastChapterId: nextLastChapterId,
         scrollByChapter,
+        paraByChapter,
         readChapterIds,
         bookmarks,
         updatedAt: nextUpdatedAt,
@@ -1938,12 +2458,12 @@ export function mergeReadingProgressMaps(
 export async function fetchReadingProgressFromCloud(
   userId?: string
 ): Promise<Record<string, NovelReadingProgress>> {
-  if (!isSupabaseConfigured || !supabase) return {};
-  const effectiveUserId = userId || DEFAULT_WORKSPACE_USER_ID;
+  // Strictly require an authenticated user ID so anonymous readers never share DEFAULT_WORKSPACE_USER_ID
+  if (!isSupabaseConfigured || !supabase || !userId) return {};
   const { data, error } = await supabase
     .from('reading_progress')
     .select('novel_id, progress, updated_at')
-    .eq('user_id', effectiveUserId);
+    .eq('user_id', userId);
 
   if (error || !Array.isArray(data)) return {};
   const result: Record<string, NovelReadingProgress> = {};
@@ -1958,6 +2478,7 @@ export async function fetchReadingProgressFromCloud(
       ...row.progress,
       novelId: row.novel_id,
       scrollByChapter: row.progress.scrollByChapter || {},
+      paraByChapter: row.progress.paraByChapter || {},
       readChapterIds: Array.isArray(row.progress.readChapterIds) ? row.progress.readChapterIds : [],
       bookmarks: Array.isArray(row.progress.bookmarks) ? row.progress.bookmarks : [],
       updatedAt: rowTs,
@@ -1971,12 +2492,12 @@ export async function upsertReadingProgressToCloud(
   novelId: string,
   progress: NovelReadingProgress
 ): Promise<void> {
-  if (!isSupabaseConfigured || !supabase || !novelId) return;
-  const effectiveUserId = userId || DEFAULT_WORKSPACE_USER_ID;
+  // Strictly require an authenticated user ID so anonymous readers never overwrite DEFAULT_WORKSPACE_USER_ID
+  if (!isSupabaseConfigured || !supabase || !userId || !novelId) return;
   const now = Number(progress.updatedAt) || Date.now();
   const { error } = await supabase.from('reading_progress').upsert(
     {
-      user_id: effectiveUserId,
+      user_id: userId,
       novel_id: novelId,
       progress: {
         ...progress,
@@ -2114,6 +2635,35 @@ export async function syncChapterDeltasToCloud(
           .eq('id', d.chapterId);
         if (updErr) {
           throw new Error(`Lỗi lưu bản dịch chương "${d.title}": ${updErr.message}`);
+        }
+        syncedChapterIds.push(d.chapterId);
+        continue;
+      }
+    } else if (d.fields === 'raw') {
+      const incomingRaw = d.rawText ?? '';
+      const { data: existingRow, error: checkErr } = await supabase
+        .from('chapters')
+        .select('id, updated_at')
+        .eq('user_id', userId)
+        .eq('novel_id', novel.id)
+        .eq('id', d.chapterId)
+        .maybeSingle();
+      if (checkErr) {
+        throw new Error(`Lỗi kiểm tra chương trên Supabase: ${checkErr.message}`);
+      }
+      if (existingRow) {
+        const { error: updErr } = await supabase
+          .from('chapters')
+          .update({
+            ...(d.title ? { title: d.title } : {}),
+            raw_text: incomingRaw,
+            updated_at: d.updatedAt || now,
+          })
+          .eq('user_id', userId)
+          .eq('novel_id', novel.id)
+          .eq('id', d.chapterId);
+        if (updErr) {
+          throw new Error(`Lỗi lưu bản raw chương "${d.title}": ${updErr.message}`);
         }
         syncedChapterIds.push(d.chapterId);
         continue;
@@ -2259,6 +2809,135 @@ export async function updateNovelTitleUnified(
     .eq('user_id', userId)
     .eq('id', novelId);
   return !error;
+}
+
+export async function syncNovelMediaUnified(
+  userId: string | undefined,
+  payload: {
+    novelId: string;
+    novelTitle: string;
+    coverImage?: string;
+    coverWidth?: number;
+    coverHeight?: number;
+    media: NovelMediaItem[];
+  }
+): Promise<boolean> {
+  if (!payload.novelId) return false;
+  const resolvedUserId = userId || DEFAULT_WORKSPACE_USER_ID;
+
+  try {
+    const caps = await getServerSyncCapabilities();
+    if (caps.serverSyncAvailable) {
+      const dummyNovel: Novel = {
+        id: payload.novelId,
+        title: payload.novelTitle,
+        chineseTitle: '',
+        author: '',
+        realmTag: '',
+        synopsis: '',
+        updatedAt: Date.now(),
+        chapters: [],
+        coverImage: payload.coverImage,
+        coverWidth: payload.coverWidth,
+        coverHeight: payload.coverHeight,
+        media: payload.media,
+      };
+
+      const uploaded = await materializeNovelImages(
+        dummyNovel,
+        payload.novelId,
+        async (dataUrl, tag) => {
+          const res = await postAdminNovelSync<{ publicUrl: string }>({
+            action: 'upload_image',
+            novelId: payload.novelId,
+            ownerUserId: resolvedUserId,
+            fileName: tag,
+            dataUrl,
+          });
+          return res.publicUrl;
+        }
+      );
+
+      await postAdminNovelSync<{ updated: boolean }>({
+        action: 'update_novel_meta',
+        novelId: payload.novelId,
+        ownerUserId: resolvedUserId,
+        novel: {
+          id: payload.novelId,
+          coverImage: uploaded.coverImage ?? null,
+          coverWidth: typeof uploaded.coverWidth === 'number' ? uploaded.coverWidth : null,
+          coverHeight: typeof uploaded.coverHeight === 'number' ? uploaded.coverHeight : null,
+          media: uploaded.media || [],
+        },
+      });
+      return true;
+    }
+  } catch {
+    // Fallback to direct Supabase client update when signed in
+  }
+
+  if (!supabase || !userId) return false;
+  const dummyNovel: Novel = {
+    id: payload.novelId,
+    title: payload.novelTitle,
+    chineseTitle: '',
+    author: '',
+    realmTag: '',
+    synopsis: '',
+    updatedAt: Date.now(),
+    chapters: [],
+    coverImage: payload.coverImage,
+    coverWidth: payload.coverWidth,
+    coverHeight: payload.coverHeight,
+    media: payload.media,
+  };
+
+  const uploaded = await materializeNovelImages(
+    dummyNovel,
+    payload.novelId,
+    async (dataUrl, tag) => uploadNovelImageToStorage(userId, payload.novelId, dataUrl, tag)
+  );
+
+  const now = Date.now();
+  const { error: novelErr } = await supabase
+    .from('novels')
+    .update({
+      cover_image: uploaded.coverImage || null,
+      cover_width: typeof uploaded.coverWidth === 'number' ? uploaded.coverWidth : null,
+      cover_height: typeof uploaded.coverHeight === 'number' ? uploaded.coverHeight : null,
+      updated_at: now,
+    })
+    .eq('user_id', userId)
+    .eq('id', payload.novelId);
+  if (novelErr) return false;
+
+  const { error: delErr } = await supabase
+    .from('novel_media')
+    .delete()
+    .eq('user_id', userId)
+    .eq('novel_id', payload.novelId);
+  if (delErr && !isMissingSchemaError(delErr)) return false;
+
+  const validMedia = (uploaded.media || []).filter((m) => m?.id && m?.url);
+  if (validMedia.length > 0 && !delErr) {
+    const mediaRows = validMedia.map((m, idx) => ({
+      id: m.id,
+      novel_id: payload.novelId,
+      user_id: userId,
+      image_url: m.url,
+      width: typeof m.width === 'number' ? m.width : null,
+      height: typeof m.height === 'number' ? m.height : null,
+      caption: m.caption || '',
+      is_cover: Boolean(m.isCover),
+      sort_order: idx,
+      created_at: m.createdAt || now,
+    }));
+    const { error: insErr } = await supabase
+      .from('novel_media')
+      .upsert(mediaRows, { onConflict: 'user_id,novel_id,id' });
+    if (insErr && !isMissingSchemaError(insErr)) return false;
+  }
+  return true;
 }
 
 export async function deleteChaptersUnified(

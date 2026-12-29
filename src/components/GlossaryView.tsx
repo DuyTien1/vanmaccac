@@ -75,6 +75,7 @@ interface GlossaryViewProps {
     updates: Record<string, string>
   ) => void;
   onMergeDuplicates?: (keepEntries: GlossaryEntry[], removeIds: string[]) => void;
+  onEnsureFullNovelLoaded?: (novelId: string) => Promise<import('../types/xianxia').Chapter[]>;
 }
 
 const CATEGORIES: GlossaryEntry['category'][] = [
@@ -156,6 +157,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
   onBulkRenameInNovel,
   onBatchUpdateChapters,
   onMergeDuplicates,
+  onEnsureFullNovelLoaded,
 }) => {
   const [hanzi, setHanzi] = useState('');
   const [vietnamese, setVietnamese] = useState('');
@@ -314,6 +316,19 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
     }
 
     if (!onBulkRenameInNovel) return;
+    const novelToHydrate = novels.find((n) => n.id === renameNovelId);
+    if (
+      novelToHydrate &&
+      !novelToHydrate.chaptersHydrated &&
+      novelToHydrate.syncStatus !== 'local_only' &&
+      onEnsureFullNovelLoaded
+    ) {
+      setRenameFeedback('Đang tải đầy đủ nội dung truyện trước khi đổi tên hàng loạt...');
+      void onEnsureFullNovelLoaded(renameNovelId).then(() => {
+        setRenameFeedback('Đã tải đầy đủ nội dung truyện! Vui lòng bấm áp dụng lại để đổi tên.');
+      });
+      return;
+    }
     const result = onBulkRenameInNovel(renameNovelId, renameOld, renameNew, {
       caseSensitive: renameCaseSensitive,
       updateGlossary: renameUpdateGlossary,

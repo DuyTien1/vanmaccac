@@ -2086,38 +2086,144 @@ export async function handleNovelSyncRequest(
       const nextTitle = typeof body.novel?.title === 'string' ? body.novel.title.trim() : '';
       const nextChineseTitle =
         typeof body.novel?.chineseTitle === 'string' ? body.novel.chineseTitle.trim() : undefined;
-      if (!novelId || !nextTitle) {
-        res.status(400).json({ error: 'Thiếu novelId hoặc title mới.' });
+      const hasCoverField = Boolean(
+        body.novel && Object.prototype.hasOwnProperty.call(body.novel, 'coverImage')
+      );
+      const hasMediaField = Array.isArray(body.novel?.media);
+      const ownerUserId =
+        body.ownerUserId?.trim() ||
+        (pgPool ? await resolveDefaultOwnerPg(pgPool) : DEFAULT_WORKSPACE_USER_ID);
+
+      if (!novelId || (!nextTitle && !hasCoverField && !hasMediaField)) {
+        res.status(400).json({ error: 'Thiếu novelId hoặc dữ liệu cần cập nhật.' });
         return;
       }
+
       const now = Date.now();
       if (pgPool) {
-        if (nextChineseTitle !== undefined) {
-          await pgPool.query(
-            `update public.novels set title = $1, chinese_title = $2, updated_at = $3 where id = $4`,
-            [nextTitle, nextChineseTitle, now, novelId]
+        const client = await pgPool.connect();
+        try {
+          await client.query('begin');
+          const sets: string[] = ['updated_at = $1'];
+          const params: unknown[] = [now];
+          let idx = 2;
+
+          if (nextTitle) {
+            sets.push(`title = $${idx++}`);
+            params.push(nextTitle);
+          }
+          if (nextChineseTitle !== undefined) {
+            sets.push(`chinese_title = $${idx++}`);
+            params.push(nextChineseTitle);
+          }
+          if (hasCoverField) {
+            sets.push(`cover_image = $${idx++}`);
+            params.push(body.novel?.coverImage || null);
+            sets.push(`cover_width = $${idx++}`);
+            params.push(
+              typeof body.novel?.coverWidth === 'number' ? body.novel.coverWidth : null
+            );
+            sets.push(`cover_height = $${idx++}`);
+            params.push(
+              typeof body.novel?.coverHeight === 'number' ? body.novel.coverHeight : null
+            );
+          }
+
+          params.push(novelId);
+          await client.query(
+            `update public.novels set ${sets.join(', ')} where id = $${idx}`,
+            params
           );
-        } else {
-          await pgPool.query(
-            `update public.novels set title = $1, updated_at = $2 where id = $3`,
-            [nextTitle, now, novelId]
-          );
+
+          if (hasMediaField && body.novel?.media) {
+            await client.query(
+              `delete from public.novel_media where user_id = $1::uuid and novel_id = $2`,
+              [ownerUserId, novelId]
+            );
+            const validMedia = body.novel.media.filter((m) => m?.id && m?.url);
+            for (let mIdx = 0; mIdx < validMedia.length; mIdx += 1) {
+              const m = validMedia[mIdx];
+              await client.query(
+                `insert into public.novel_media (
+                   id, novel_id, user_id, image_url, width, height, caption, is_cover, sort_order, created_at
+                 )
+                 values ($1, $2, $3::uuid, $4, $5, $6, $7, $8, $9, $10)
+                 on conflict (user_id, novel_id, id) do update set
+                   image_url = excluded.image_url,
+                   width = excluded.width,
+                   height = excluded.height,
+                   caption = excluded.caption,
+                   is_cover = excluded.is_cover,
+                   sort_order = excluded.sort_order`,
+                [
+                  m.id,
+                  novelId,
+                  ownerUserId,
+                  m.url,
+                  typeof m.width === 'number' ? m.width : null,
+                  typeof m.height === 'number' ? m.height : null,
+                  m.caption || '',
+                  Boolean(m.isCover),
+                  mIdx,
+                  m.createdAt || now,
+                ]
+              );
+            }
+          }
+          await client.query('commit');
+        } catch (txErr) {
+          await client.query('rollback').catch(() => {});
+          throw txErr;
+        } finally {
+          client.release();
         }
       } else if (adminClient) {
-        const patch: { title: string; chinese_title?: string; updated_at: number } = {
-          title: nextTitle,
-          updated_at: now,
-        };
-        if (nextChineseTitle !== undefined) {
-          patch.chinese_title = nextChineseTitle;
+        const patch: Record<string, unknown> = { updated_at: now };
+        if (nextTitle) patch.title = nextTitle;
+        if (nextChineseTitle !== undefined) patch.chinese_title = nextChineseTitle;
+        if (hasCoverField) {
+          patch.cover_image = body.novel?.coverImage || null;
+          patch.cover_width =
+            typeof body.novel?.coverWidth === 'number' ? body.novel.coverWidth : null;
+          patch.cover_height =
+            typeof body.novel?.coverHeight === 'number' ? body.novel.coverHeight : null;
         }
         const { error } = await adminClient.from('novels').update(patch).eq('id', novelId);
         if (error) {
-          res.status(500).json({ error: `Lỗi cập nhật tên truyện: ${error.message}` });
+          res.status(500).json({ error: `Lỗi cập nhật truyện: ${error.message}` });
           return;
         }
+        if (hasMediaField && body.novel?.media) {
+          await adminClient
+            .from('novel_media')
+            .delete()
+            .eq('user_id', ownerUserId)
+            .eq('novel_id', novelId);
+          const validMedia = body.novel.media.filter((m) => m?.id && m?.url);
+          if (validMedia.length > 0) {
+            const mediaRows = validMedia.map((m, mIdx) => ({
+              id: m.id,
+              novel_id: novelId,
+              user_id: ownerUserId,
+              image_url: m.url,
+              width: typeof m.width === 'number' ? m.width : null,
+              height: typeof m.height === 'number' ? m.height : null,
+              caption: m.caption || '',
+              is_cover: Boolean(m.isCover),
+              sort_order: mIdx,
+              created_at: m.createdAt || now,
+            }));
+            const { error: mErr } = await adminClient
+              .from('novel_media')
+              .upsert(mediaRows, { onConflict: 'user_id,novel_id,id' });
+            if (mErr && !isMissingSchemaError(mErr)) {
+              res.status(500).json({ error: `Lỗi cập nhật ảnh truyện: ${mErr.message}` });
+              return;
+            }
+          }
+        }
       }
-      res.status(200).json({ updated: true, title: nextTitle });
+      res.status(200).json({ updated: true, ...(nextTitle ? { title: nextTitle } : {}) });
       return;
     }
 

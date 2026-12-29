@@ -142,6 +142,9 @@ interface BatchTranslateViewProps {
   } | null;
   onConsumeFocusNovelRequest?: () => void;
   isActive?: boolean;
+  hydratingNovelId?: string | null;
+  hydratingNovelProgress?: { loaded: number; total: number } | null;
+  onEnsureFullNovelLoaded?: (novelId: string) => Promise<Chapter[]>;
 }
 
 type StudioTab = 'reference' | 'characters' | 'pipeline';
@@ -182,11 +185,19 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
   focusNovelRequest,
   onConsumeFocusNovelRequest,
   isActive = true,
+  hydratingNovelId = null,
+  hydratingNovelProgress = null,
+  onEnsureFullNovelLoaded,
 }) => {
   const [selectedNovelId, setSelectedNovelId] = useState<string>(
     activeNovelId || novels[0]?.id || ''
   );
   const novel = novels.find((n) => n.id === selectedNovelId) || novels[0];
+
+  useEffect(() => {
+    if (!isActive || !novel?.id || !onEnsureFullNovelLoaded) return;
+    void onEnsureFullNovelLoaded(novel.id);
+  }, [isActive, novel?.id, onEnsureFullNovelLoaded]);
 
   const [profiles, setProfiles] = useState<Record<string, NovelTranslationProfile>>(
     loadAllNovelProfiles
@@ -2465,6 +2476,17 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
 
   return (
     <div className="mx-auto max-w-[1440px] px-4 sm:px-7 py-6 sm:py-8 space-y-6">
+      {hydratingNovelId === novel.id && (
+        <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-[12px] border border-[var(--accent)]/30 bg-[var(--accent)]/8 text-xs font-medium text-[var(--ink)] tabular-nums">
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-text)] shrink-0" />
+          <span>
+            Đang tải đầy đủ nội dung &ldquo;{novel.title}&rdquo; để dịch hàng loạt
+            {hydratingNovelProgress && hydratingNovelProgress.total > 0
+              ? ` (${hydratingNovelProgress.loaded}/${hydratingNovelProgress.total} chương)...`
+              : '...'}
+          </span>
+        </div>
+      )}
       {/* Tendly Page Header */}
       <div className="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-[var(--line)]">
         <div className="space-y-1.5">

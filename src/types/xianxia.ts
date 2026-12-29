@@ -52,6 +52,11 @@ export interface Chapter {
   rawChapterId?: number;
   sourceUrl?: string;
   updatedAt: number;
+  /** Lazy-loading metadata: server-computed flags when body text hasn't been fetched yet */
+  hasRaw?: boolean;
+  hasTranslated?: boolean;
+  rawLoaded?: boolean;
+  translatedLoaded?: boolean;
 }
 
 export type NovelSyncStatus = 'local_only' | 'dirty' | 'synced';
@@ -85,6 +90,15 @@ export interface Novel {
   lastSyncedAt?: number;
   chapters: Chapter[];
   updatedAt: number;
+  /** Tier-1 fast catalog counts (used before chapters/TOC are loaded) */
+  chapterCount?: number;
+  translatedCount?: number;
+  rawCount?: number;
+  latestChapterNumber?: number;
+  /** Tier-2 flag: true once chapter TOC list is loaded */
+  tocLoaded?: boolean;
+  /** Tier-3 flag: true once ALL chapter bodies for this novel are hydrated in memory */
+  chaptersHydrated?: boolean;
 }
 
 export type GlossaryMatchMode = 'exact' | 'contextual' | 'pinned';
@@ -310,6 +324,7 @@ export interface NovelReadingProgress {
   novelId: string;
   lastChapterId: string;
   scrollByChapter: Record<string, number>;
+  paraByChapter?: Record<string, number>;
   readChapterIds: string[];
   bookmarks: ReadingBookmark[];
   updatedAt: number;
