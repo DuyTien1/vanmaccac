@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUp,
   Bookmark,
+  BookOpen,
+  BookOpenText,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -9,6 +11,7 @@ import {
   Download,
   Edit3,
   Headphones,
+  History,
   Languages,
   Link2,
   ListOrdered,
@@ -23,6 +26,7 @@ import {
   Replace,
   Search,
   SearchCheck,
+  ScrollText,
   Settings2,
   SkipBack,
   SkipForward,
@@ -96,19 +100,27 @@ import {
   resolveFontFamilyCss,
   resolveReaderTheme,
 } from '../utils/readerThemes';
-import { loadAllCustomFonts } from '../utils/customFonts';
+import { ensureBuiltinFontLoaded, loadAllCustomFonts } from '../utils/customFonts';
+import { pinCachedChapter } from '../utils/chapterCache';
+import { saveChapterRevisionSnapshot } from '../utils/chapterRevisions';
 import { ReaderSettingsDrawer } from './ReaderSettingsDrawer';
+import { ChapterRevisionsModal } from './ChapterRevisionsModal';
 import { ChapterJumpModal } from './ChapterJumpModal';
 import { BOOKMARK_CATEGORIES, BookmarksNotesModal } from './BookmarksNotesModal';
 import { NovelSearchModal } from './NovelSearchModal';
 import { DiffReviewModal } from './DiffReviewModal';
 import { ImageLightboxModal } from './ImageLightboxModal';
+import {
+  PaginatedBookReader,
+  type PaginatedBookReaderHandle,
+} from './PaginatedBookReader';
 
 const STORAGE_READER_SETTINGS_KEY = 'vanmaccac_reader_settings_v1';
 const STORAGE_READING_PROGRESS_KEY = 'vanmaccac_reading_progress_v1';
 
 interface ReaderViewProps {
   isAdmin?: boolean;
+  canTranslate?: boolean;
   novels: Novel[];
   activeNovelId: string;
   activeChapterId: string;
@@ -490,6 +502,7 @@ const QuickChapterSearchBar: React.FC<QuickChapterSearchBarProps> = ({
 
 export const ReaderView: React.FC<ReaderViewProps> = ({
   isAdmin = false,
+  canTranslate,
   novels,
   activeNovelId,
   activeChapterId,
@@ -512,43 +525,131 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onEnsureChapterContent,
   onEnsureFullNovelLoaded,
 }) => {
+  const hasTranslatePerm = canTranslate ?? isAdmin;
   const novel = novels.find((n) => n.id === activeNovelId) || novels[0];
   const chapterIndex = novel ? novel.chapters.findIndex((c) => c.id === activeChapterId) : -1;
   const chapter = chapterIndex >= 0 ? novel.chapters[chapterIndex] : novel?.chapters[0];
 
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [isRevisionsOpen, setIsRevisionsOpen] = useState(false);
+  const [offlinePackProgress, setOfflinePackProgress] = useState<{
+    done: number;
+    total: number;
+    running: boolean;
+    message?: string;
+  } | null>(null);
   const [viewMode, setViewMode] = useState<'translated' | 'bilingual' | 'raw'>('translated');
 
-  // Tier 3 lazy loading: fetch ONLY active chapter (+ prefetch neighbors ch+1, ch-1 silently)
+  // Tier 3 lazy loading: fetch active chapter immediately, then prefetch ch+1..ch+3 & ch-1 during idle time
   useEffect(() => {
     if (!novel?.id || !chapter?.id || !onEnsureChapterContent) return;
-    const includeRaw = Boolean(isAdmin || viewMode !== 'translated');
+    const includeRaw = Boolean(isAdmin || hasTranslatePerm || viewMode !== 'translated');
     let cancelled = false;
+    let idleTimer: number | null = null;
+    const cancelIdle = (id: number | null) => {
+      if (id === null) return;
+      const win = window as Window & { cancelIdleCallback?: (h: number) => void };
+      if (typeof win.cancelIdleCallback === 'function') {
+        try {
+          win.cancelIdleCallback(id);
+        } catch {
+          window.clearTimeout(id);
+        }
+      } else {
+        window.clearTimeout(id);
+      }
+    };
 
     void onEnsureChapterContent(novel.id, chapter.id, { includeRaw }).then(() => {
       if (cancelled) return;
       const idx = novel.chapters.findIndex((c) => c.id === chapter.id);
       if (idx === -1) return;
-      const nextCh = novel.chapters[idx + 1];
-      const prevCh = novel.chapters[idx - 1];
-      if (nextCh) {
-        void onEnsureChapterContent(novel.id, nextCh.id, {
-          includeRaw: false,
-          silent: true,
+
+      const targets = [
+        novel.chapters[idx + 1],
+        novel.chapters[idx - 1],
+        novel.chapters[idx + 2],
+        novel.chapters[idx + 3],
+      ].filter((c): c is Chapter => Boolean(c));
+
+      const runPrefetch = () => {
+        if (cancelled) return;
+        targets.forEach((targetCh, i) => {
+          window.setTimeout(() => {
+            if (cancelled) return;
+            void onEnsureChapterContent(novel.id, targetCh.id, {
+              includeRaw: false,
+              silent: true,
+            });
+          }, i * 180);
         });
-      }
-      if (prevCh) {
-        void onEnsureChapterContent(novel.id, prevCh.id, {
-          includeRaw: false,
-          silent: true,
-        });
+      };
+
+      const win = window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+      };
+      if (typeof win.requestIdleCallback === 'function') {
+        idleTimer = win.requestIdleCallback(runPrefetch, { timeout: 1500 });
+      } else {
+        idleTimer = window.setTimeout(runPrefetch, 250);
       }
     });
 
     return () => {
       cancelled = true;
+      cancelIdle(idleTimer);
     };
-  }, [novel?.id, chapter?.id, isAdmin, viewMode, onEnsureChapterContent]);
+  }, [novel?.id, chapter?.id, isAdmin, hasTranslatePerm, viewMode, onEnsureChapterContent]);
+
+  const handleDownloadOfflinePack = useCallback(
+    async (count: number) => {
+      if (!novel || !onEnsureChapterContent || offlinePackProgress?.running) return;
+      const startIdx = Math.max(0, chapterIndex);
+      const targets = novel.chapters.slice(startIdx, startIdx + count);
+      if (targets.length === 0) return;
+
+      setOfflinePackProgress({ done: 0, total: targets.length, running: true });
+      let done = 0;
+      const concurrency = 3;
+      let cursor = 0;
+
+      const worker = async () => {
+        while (cursor < targets.length) {
+          const currentIdx = cursor;
+          cursor += 1;
+          const targetCh = targets[currentIdx];
+          if (!targetCh) continue;
+          try {
+            await onEnsureChapterContent(novel.id, targetCh.id, {
+              includeRaw: false,
+              silent: true,
+            });
+            await pinCachedChapter(novel.id, targetCh.id);
+          } catch {
+            // Keep downloading remaining chapters on transient error
+          } finally {
+            done += 1;
+            setOfflinePackProgress({
+              done,
+              total: targets.length,
+              running: done < targets.length,
+            });
+          }
+        }
+      };
+
+      await Promise.all(
+        Array.from({ length: Math.min(concurrency, targets.length) }, () => worker())
+      );
+      setOfflinePackProgress({
+        done,
+        total: targets.length,
+        running: false,
+        message: `Đã lưu và ghim ${done} chương vào bộ nhớ máy để đọc offline.`,
+      });
+    },
+    [novel, chapterIndex, onEnsureChapterContent, offlinePackProgress?.running]
+  );
 
   // Trigger on-demand full novel hydration when opening cross-novel Search & Replace
   const isChapterBodyLoading = Boolean(
@@ -904,6 +1005,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const zenScrollRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
   const chapterSheetRef = useRef<HTMLDivElement>(null);
+  const paginatedRef = useRef<PaginatedBookReaderHandle>(null);
+  const pendingChapterEdgeRef = useRef<'first' | 'last'>('first');
+  const effectivePageMode = settings.pageMode ?? 'scroll';
+  const isPaginated = effectivePageMode === 'single' || effectivePageMode === 'double';
   const ttsSessionRef = useRef(0);
   const ttsAutoContinueRef = useRef(false);
   const pendingJumpRef = useRef<{ chapterId: string; paraIdx: number } | null>(null);
@@ -932,6 +1037,48 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     };
   }, []);
 
+  // Lazily load optional Google Font stylesheets only when selected
+  useEffect(() => {
+    ensureBuiltinFontLoaded(settings.fontFamily);
+  }, [settings.fontFamily]);
+
+  // Keep mobile screen awake when Wake Lock option is enabled or TTS is actively playing
+  useEffect(() => {
+    const shouldHold = Boolean(settings.keepScreenAwake || ttsStatus === 'playing');
+    if (!shouldHold || typeof navigator === 'undefined') return;
+    const nav = navigator as Navigator & {
+      wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+    };
+    if (!nav.wakeLock) return;
+
+    let sentinel: { release: () => Promise<void> } | null = null;
+    let cancelled = false;
+
+    const acquire = async () => {
+      if (cancelled || document.visibilityState !== 'visible') return;
+      try {
+        sentinel = await nav.wakeLock!.request('screen');
+      } catch {
+        // Browser may deny Wake Lock on low battery or unsupported contexts
+      }
+    };
+
+    void acquire();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void acquire();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (sentinel) {
+        void sentinel.release().catch(() => {});
+      }
+    };
+  }, [settings.keepScreenAwake, ttsStatus]);
+
   // Persist reader settings & keep fontSizeDraft synced
   useEffect(() => {
     setFontSizeDraft(String(settings.fontSize));
@@ -954,6 +1101,33 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
     setProgressMap(fresh);
   }, [externalProgressRevision]);
+
+  const progressMapRef = useRef(progressMap);
+  progressMapRef.current = progressMap;
+
+  // Flush reading progress immediately on mobile backgrounding or tab close
+  useEffect(() => {
+    const flushNow = () => {
+      try {
+        localStorage.setItem(STORAGE_READING_PROGRESS_KEY, JSON.stringify(progressMapRef.current));
+      } catch {
+        // ignore
+      }
+      if (!onSyncProgress || !novel?.id) return;
+      const current = progressMapRef.current[novel.id];
+      if (!current) return;
+      onSyncProgress(novel.id, current);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushNow();
+    };
+    window.addEventListener('pagehide', flushNow);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flushNow);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [novel?.id, onSyncProgress]);
 
   // Persist reading progress locally and emit updates for Supabase cloud sync
   useEffect(() => {
@@ -1536,6 +1710,69 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     };
   }, [novel, chapter, settings.zenMode]);
 
+  const handlePaginatedProgress = useCallback(
+    (pct: number, firstParaIdx: number | null) => {
+      if (!novel || !chapter) return;
+      setScrollPercent(pct);
+      setProgressMap((prev) => {
+        const cur = prev[novel.id] || {
+          novelId: novel.id,
+          lastChapterId: chapter.id,
+          scrollByChapter: {},
+          paraByChapter: {},
+          readChapterIds: [chapter.id],
+          bookmarks: [],
+          updatedAt: Date.now(),
+        };
+        const prevSavedPct = cur.scrollByChapter[chapter.id] || 0;
+        const prevSavedPara = cur.paraByChapter?.[chapter.id];
+        const pctChanged = Math.abs(prevSavedPct - pct) >= 1;
+        const paraChanged = firstParaIdx !== null && firstParaIdx !== prevSavedPara;
+        if (!pctChanged && !paraChanged) return prev;
+        return {
+          ...prev,
+          [novel.id]: {
+            ...cur,
+            scrollByChapter: pctChanged
+              ? { ...cur.scrollByChapter, [chapter.id]: Math.round(pct) }
+              : cur.scrollByChapter,
+            paraByChapter:
+              firstParaIdx !== null
+                ? { ...(cur.paraByChapter || {}), [chapter.id]: firstParaIdx }
+                : cur.paraByChapter,
+            updatedAt: Date.now(),
+          },
+        };
+      });
+    },
+    [novel, chapter]
+  );
+
+  const handlePaginatedPrevChapter = useCallback(() => {
+    if (!prevChapter || !novel) return;
+    pendingChapterEdgeRef.current = 'last';
+    onSelectChapter(novel.id, prevChapter.id);
+  }, [prevChapter, novel, onSelectChapter]);
+
+  const handlePaginatedNextChapter = useCallback(() => {
+    if (!nextChapter || !novel) return;
+    pendingChapterEdgeRef.current = 'first';
+    onSelectChapter(novel.id, nextChapter.id);
+  }, [nextChapter, novel, onSelectChapter]);
+
+  // Reset backward-edge marker once the target chapter has mounted & consumed it
+  useEffect(() => {
+    if (!chapter?.id) return;
+    pendingChapterEdgeRef.current = 'first';
+  }, [chapter?.id]);
+
+  // Pause continuous auto-scroll automatically when switching to 1-page / 2-page book mode
+  useEffect(() => {
+    if (isPaginated && autoScrollActive) {
+      setAutoScrollActive(false);
+    }
+  }, [isPaginated, autoScrollActive]);
+
   const toggleZenMode = useCallback(() => {
     setSettings((prev) => {
       const nextZen = !prev.zenMode;
@@ -1598,12 +1835,22 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       if (e.key === '/' && novel) {
         e.preventDefault();
         setIsSearchOpen(true);
-      } else if (e.key === 'ArrowLeft' && prevChapter && novel) {
-        e.preventDefault();
-        onSelectChapter(novel.id, prevChapter.id);
-      } else if (e.key === 'ArrowRight' && nextChapter && novel) {
-        e.preventDefault();
-        onSelectChapter(novel.id, nextChapter.id);
+      } else if (e.key === 'ArrowLeft') {
+        if (isPaginated) {
+          e.preventDefault();
+          paginatedRef.current?.prevPage();
+        } else if (prevChapter && novel) {
+          e.preventDefault();
+          onSelectChapter(novel.id, prevChapter.id);
+        }
+      } else if (e.key === 'ArrowRight') {
+        if (isPaginated) {
+          e.preventDefault();
+          paginatedRef.current?.nextPage();
+        } else if (nextChapter && novel) {
+          e.preventDefault();
+          onSelectChapter(novel.id, nextChapter.id);
+        }
       } else if (e.key === 'a' || e.key === 'A') {
         e.preventDefault();
         handleToggleAutoScrollBar();
@@ -1639,6 +1886,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     editingParaIdx,
     noteComposerParaIdx,
     settings.zenMode,
+    isPaginated,
     showAutoScrollBar,
     autoScrollActive,
     prevChapter,
@@ -1713,6 +1961,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   };
 
   const scrollToResumePosition = () => {
+    if (isPaginated && resumePromptParaIdx !== null) {
+      paginatedRef.current?.goToParagraph(resumePromptParaIdx);
+      setResumePromptPct(null);
+      setResumePromptParaIdx(null);
+      return;
+    }
     if (resumePromptParaIdx !== null) {
       const paraEl = articleRef.current?.querySelector<HTMLElement>(
         `[data-para-index="${resumePromptParaIdx}"]`
@@ -1970,7 +2224,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   };
 
   const handleTranslateChapter = async () => {
-    if (!isAdmin) return;
+    if (!hasTranslatePerm) return;
     if (!chapter.rawText.trim()) {
       setErrorMsg('Chương này chưa có văn bản tiếng Trung gốc (Raw) để dịch.');
       return;
@@ -2189,6 +2443,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           metaLabel: `${displayTitle} · ${usedProvider.toUpperCase()} (${usedModel})`,
         });
       } else {
+        if (chapter.translatedText.trim()) {
+          void saveChapterRevisionSnapshot({
+            novelId: novel.id,
+            chapterId: chapter.id,
+            title: chapter.title,
+            translatedText: chapter.translatedText,
+            reason: 'ai_translate',
+          });
+        }
         onUpdateChapterTranslation(novel.id, chapter.id, nextText, translatedChapterTitle);
         setViewMode('translated');
         const notes: string[] = [];
@@ -2208,7 +2471,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   };
 
   const renderTranslatedText = (text: string, paraIdx: number) => {
-    if (!isAdmin || !settings.highlightHanzi || !HANZI_SEGMENT_RE.test(text)) {
+    if ((!isAdmin && !hasTranslatePerm) || !settings.highlightHanzi || !HANZI_SEGMENT_RE.test(text)) {
       return text;
     }
     HANZI_SEGMENT_RE.lastIndex = 0;
@@ -2563,7 +2826,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 <span>~{wordStats.minutes} phút đọc</span>
               </>
             )}
-            {isAdmin && scanStats && scanStats.hanziOccurrences > 0 && viewMode !== 'raw' && (
+            {hasTranslatePerm && scanStats && scanStats.hanziOccurrences > 0 && viewMode !== 'raw' && (
               <>
                 <span aria-hidden="true">·</span>
                 <button
@@ -2798,17 +3061,31 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         {viewMode === 'translated' && (
           <>
             {isChapterBodyLoading ? (
-              <div className="py-10 space-y-4 animate-pulse" aria-label="Đang tải nội dung chương">
-                <div className="inline-flex items-center gap-2 text-xs text-[var(--muted)] mb-2">
+              <div
+                className="py-10 space-y-5"
+                aria-label="Đang tải nội dung chương"
+              >
+                <div
+                  style={{ color: theme.muted }}
+                  className="inline-flex items-center gap-2 text-xs mb-1"
+                >
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Đang tải nội dung chương...</span>
+                  <span>Đang mở trang sách…</span>
                 </div>
-                <div className="h-4 rounded bg-black/8 dark:bg-white/10 w-full" />
-                <div className="h-4 rounded bg-black/8 dark:bg-white/10 w-11/12" />
-                <div className="h-4 rounded bg-black/8 dark:bg-white/10 w-10/12" />
-                <div className="h-4 rounded bg-black/8 dark:bg-white/10 w-full mt-6" />
-                <div className="h-4 rounded bg-black/8 dark:bg-white/10 w-4/5" />
-                <div className="h-4 rounded bg-black/8 dark:bg-white/10 w-11/12" />
+                <div
+                  style={{ backgroundColor: theme.surfaceBg, borderColor: theme.border }}
+                  className="h-6 rounded-md w-2/3 border/0 vmc-skeleton-line mb-4"
+                />
+                {[100, 96, 92, 84, 100, 94, 88, 76, 98, 91].map((pct, i) => (
+                  <div
+                    key={i}
+                    style={{
+                      backgroundColor: theme.surfaceBg,
+                      width: `${pct}%`,
+                    }}
+                    className={`h-4 rounded vmc-skeleton-line ${i === 4 || i === 8 ? 'mt-5' : ''}`}
+                  />
+                ))}
               </div>
             ) : translatedParagraphs.length === 0 ? (
               <div
@@ -2825,11 +3102,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   style={{ color: theme.muted }}
                   className="text-sm max-w-md mx-auto"
                 >
-                  {isAdmin
+                  {hasTranslatePerm
                     ? `Bản gốc tiếng Trung đã sẵn sàng (${rawParagraphs.length} đoạn). Nhấn nút bên dưới để dịch ngay hoặc chuyển sang chế độ Bản gốc để xem.`
                     : `Chương này hiện chưa có bản dịch tiếng Việt (${rawParagraphs.length} đoạn bản gốc). Bạn có thể chuyển sang chế độ Bản gốc để xem.`}
                 </p>
-                {isAdmin && (
+                {hasTranslatePerm && (
                   <button
                     onClick={handleTranslateChapter}
                     disabled={translating}
@@ -2881,7 +3158,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                           ? { backgroundColor: theme.surfaceBg, borderColor: theme.border }
                           : {}),
                       }}
-                      className={`relative transition-colors duration-150 ${
+                      className={`vmc-reader-paragraph relative transition-colors duration-150 ${
                         isActivePara
                           ? 'rounded-lg px-3 py-2 -mx-3 border cursor-text'
                           : isTtsActive || isSearchTarget
@@ -3248,8 +3525,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                             </div>
                           )}
 
-                          {/* Inline Quick Fix Bar when clicking highlighted leftover Hanzi (Admin only) */}
-                          {isAdmin && inspectedHanzi?.paraIdx === idx && (
+                          {/* Inline Quick Fix Bar when clicking highlighted leftover Hanzi */}
+                          {(isAdmin || hasTranslatePerm) && inspectedHanzi?.paraIdx === idx && (
                             <div
                               style={{
                                 backgroundColor: theme.surfaceBg,
@@ -3271,7 +3548,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                                 )}
                               </div>
                               <div className="flex flex-wrap items-center gap-2">
-                                {matchedGlossary && (
+                                {matchedGlossary && (isAdmin || hasTranslatePerm) && (
                                   <button
                                     type="button"
                                     onClick={() =>
@@ -3290,27 +3567,31 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                                     Thay bằng “{matchedGlossary.vietnamese}”
                                   </button>
                                 )}
-                                <button
-                                  type="button"
-                                  disabled={isRepairing}
-                                  onClick={() => handleAIRepairParagraph(idx)}
-                                  style={{ borderColor: theme.border }}
-                                  className="px-2.5 py-1 rounded-md border cursor-pointer"
-                                >
-                                  Dịch lại đoạn bằng AI
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingParaIdx(idx);
-                                    setEditingDraft(para);
-                                    setInspectedHanzi(null);
-                                  }}
-                                  style={{ borderColor: theme.border }}
-                                  className="px-2.5 py-1 rounded-md border cursor-pointer"
-                                >
-                                  Sửa tay
-                                </button>
+                                {hasTranslatePerm && (
+                                  <button
+                                    type="button"
+                                    disabled={isRepairing}
+                                    onClick={() => handleAIRepairParagraph(idx)}
+                                    style={{ borderColor: theme.border }}
+                                    className="px-2.5 py-1 rounded-md border cursor-pointer"
+                                  >
+                                    Dịch lại đoạn bằng AI
+                                  </button>
+                                )}
+                                {isAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingParaIdx(idx);
+                                      setEditingDraft(para);
+                                      setInspectedHanzi(null);
+                                    }}
+                                    style={{ borderColor: theme.border }}
+                                    className="px-2.5 py-1 rounded-md border cursor-pointer"
+                                  >
+                                    Sửa tay
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => setInspectedHanzi(null)}
@@ -3800,7 +4081,202 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     </div>
   );
 
-  const readingBody = chapterSheet;
+  const paginatedLayoutKey = `${effectivePageMode}|${viewMode}|${settings.fontFamily}|${settings.fontSize}|${settings.lineHeight}|${settings.paragraphSpacing}|${settings.letterSpacing}|${settings.fontWeight}|${settings.textAlign}|${settings.textIndent}|${settings.dropCap}|${chapter.updatedAt}|${translatedParagraphs.length}|${rawParagraphs.length}|${chapter.translatedText?.length || 0}|${chapter.rawText?.length || 0}`;
+
+  const paginatedEdgeToUse = pendingChapterEdgeRef.current;
+
+  const paginatedProse = isPaginated ? (
+    <div
+      style={{
+        fontFamily: fontCss,
+        fontSize: `${settings.fontSize}px`,
+        lineHeight: settings.lineHeight,
+        letterSpacing: `${settings.letterSpacing}em`,
+        fontWeight: settings.fontWeight,
+        textAlign: settings.textAlign,
+      }}
+    >
+      {/* Chapter Opening Heading inside first column */}
+      <div
+        style={{ borderColor: theme.border, breakInside: 'avoid' }}
+        className="mb-6 pb-4 border-b space-y-1.5"
+      >
+        <div
+          style={{ color: theme.muted }}
+          className="font-sans-ui text-[11px] flex flex-wrap items-center gap-1.5 tabular-nums opacity-80"
+        >
+          <span>{novel.author}</span>
+          {wordStats.words > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>{wordStats.words.toLocaleString('vi-VN')} chữ</span>
+              <span aria-hidden="true">·</span>
+              <span>~{wordStats.minutes} phút</span>
+            </>
+          )}
+        </div>
+        <h2
+          style={{ color: theme.heading }}
+          className="font-display text-2xl sm:text-3xl font-semibold leading-tight text-balance"
+        >
+          {chapter.title}
+        </h2>
+      </div>
+
+      {viewMode === 'raw' ? (
+        rawParagraphs.length === 0 ? (
+          <p style={{ color: theme.muted }} className="text-sm italic">
+            Chương này chưa có văn bản gốc tiếng Trung.
+          </p>
+        ) : (
+          rawParagraphs.map((para, idx) => (
+            <p
+              key={`raw-${idx}`}
+              data-para-index={idx}
+              style={{
+                marginBottom: `${settings.paragraphSpacing}px`,
+                textIndent: settings.textIndent ? '2em' : undefined,
+              }}
+              className="leading-relaxed"
+            >
+              {para}
+            </p>
+          ))
+        )
+      ) : viewMode === 'bilingual' ? (
+        Array.from({
+          length: Math.max(translatedParagraphs.length, rawParagraphs.length),
+        }).map((_, idx) => {
+          const vi = translatedParagraphs[idx] || '';
+          const zh = rawParagraphs[idx] || '';
+          return (
+            <div
+              key={`bi-${idx}`}
+              data-para-index={idx}
+              style={{
+                marginBottom: `${settings.paragraphSpacing}px`,
+                breakInside: 'avoid',
+              }}
+              className="space-y-1"
+            >
+              {vi && <p>{renderTranslatedText(vi, idx)}</p>}
+              {zh && (
+                <p
+                  style={{ color: theme.muted }}
+                  className="text-[0.86em] opacity-80 leading-relaxed"
+                >
+                  {zh}
+                </p>
+              )}
+            </div>
+          );
+        })
+      ) : translatedParagraphs.length === 0 ? (
+        <div
+          style={{ borderColor: theme.border, breakInside: 'avoid' }}
+          className="py-10 text-center space-y-3 border border-dashed rounded-xl px-4 font-sans-ui"
+        >
+          <p style={{ color: theme.heading }} className="font-display text-xl">
+            Chương này chưa có bản dịch tiếng Việt
+          </p>
+          {hasTranslatePerm && (
+            <button
+              type="button"
+              onClick={handleTranslateChapter}
+              disabled={translating}
+              style={{ backgroundColor: theme.accent, color: theme.accentText }}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg cursor-pointer disabled:opacity-50"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Dịch ngay bằng AI</span>
+            </button>
+          )}
+        </div>
+      ) : (
+        translatedParagraphs.map((para, idx) => {
+          const bookmark = chapterBookmarks.find((b) => b.paragraphIndex === idx);
+          return (
+            <p
+              key={`vi-${idx}`}
+              data-para-index={idx}
+              style={{
+                marginBottom: `${settings.paragraphSpacing}px`,
+                textIndent:
+                  settings.textIndent && !(settings.dropCap && idx === 0) ? '2em' : undefined,
+              }}
+              className={
+                settings.dropCap && idx === 0
+                  ? 'first-letter:text-[2.9em] first-letter:font-display first-letter:font-semibold first-letter:mr-2 first-letter:float-left first-letter:leading-[0.88]'
+                  : ''
+              }
+            >
+              {bookmark && (
+                <button
+                  type="button"
+                  onClick={() => openNoteComposer(idx, para)}
+                  title={bookmark.note ? `Ghi chú: ${bookmark.note}` : 'Đã đánh dấu đoạn này'}
+                  style={{ color: theme.accent }}
+                  className="inline-flex items-center mr-1.5 align-middle cursor-pointer hover:opacity-80"
+                >
+                  <Bookmark className="w-3.5 h-3.5 fill-current" />
+                </button>
+              )}
+              {renderTranslatedText(para, idx)}
+            </p>
+          );
+        })
+      )}
+
+      {/* Subtle end-of-chapter marker */}
+      {(viewMode === 'raw' ? rawParagraphs.length : Math.max(translatedParagraphs.length, rawParagraphs.length)) > 0 && (
+        <div
+          style={{ borderColor: theme.border, color: theme.muted, breakInside: 'avoid' }}
+          className="mt-8 pt-4 border-t text-center font-sans-ui text-xs space-y-2 opacity-80"
+        >
+          <div>Hết {chapter.title}</div>
+          {nextChapter && (
+            <button
+              type="button"
+              onClick={handlePaginatedNextChapter}
+              style={{ color: theme.accent }}
+              className="font-semibold hover:underline cursor-pointer"
+            >
+              Sang chương sau: {nextChapter.title} →
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  ) : null;
+
+  const readingBody = isPaginated ? (
+    <PaginatedBookReader
+      ref={paginatedRef}
+      pageMode={effectivePageMode as 'single' | 'double'}
+      chapterId={chapter.id}
+      novelTitle={novel.title}
+      chapterTitle={chapter.title}
+      theme={theme}
+      zenMode={settings.zenMode}
+      isLoading={isChapterBodyLoading}
+      hasPrevChapter={Boolean(prevChapter)}
+      hasNextChapter={Boolean(nextChapter)}
+      initialEdge={paginatedEdgeToUse}
+      initialParaIndex={
+        paginatedEdgeToUse === 'last'
+          ? null
+          : novelProgress?.paraByChapter?.[chapter.id] ?? null
+      }
+      layoutKey={paginatedLayoutKey}
+      onRequestPrevChapter={handlePaginatedPrevChapter}
+      onRequestNextChapter={handlePaginatedNextChapter}
+      onPageProgress={handlePaginatedProgress}
+    >
+      {paginatedProse}
+    </PaginatedBookReader>
+  ) : (
+    chapterSheet
+  );
 
   return (
     <>
@@ -3823,7 +4299,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         <div
           ref={zenScrollRef}
           style={{ backgroundColor: theme.pageBg, color: theme.text }}
-          className="fixed inset-0 z-50 overflow-y-auto"
+          className={`fixed inset-0 z-50 ${
+            isPaginated ? 'overflow-hidden flex flex-col' : 'overflow-y-auto'
+          }`}
         >
           <div
             style={{
@@ -3861,6 +4339,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <div className="flex items-center gap-2 shrink-0">
                 <span style={{ color: theme.muted }} className="hidden sm:inline tabular-nums">
                   {Math.round(scrollPercent)}%
+                  {chapter?.translatedText
+                    ? ` · ~${Math.max(
+                        1,
+                        Math.ceil(
+                          ((chapter.translatedText.trim().split(/\s+/).length || 0) *
+                            (1 - Math.min(0.99, scrollPercent / 100))) /
+                            230
+                        )
+                      )} phút`
+                    : ''}
                 </span>
 
                 <div
@@ -3993,24 +4481,65 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   <span className="hidden md:inline">Nghe</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={handleToggleAutoScrollBar}
-                  style={
-                    showAutoScrollBar || autoScrollActive
-                      ? { backgroundColor: theme.accent, color: theme.accentText }
-                      : { borderColor: theme.border }
-                  }
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg cursor-pointer whitespace-nowrap ${
-                    showAutoScrollBar || autoScrollActive ? 'font-medium' : 'border'
-                  }`}
-                  title="Cuộn trang tự động (Phím A)"
+                <div
+                  style={{ backgroundColor: theme.surfaceBg }}
+                  className="hidden sm:inline-flex items-center p-0.5 rounded-lg"
+                  title="Kiểu đọc: Cuộn dọc / 1 trang / 2 trang sách mở"
                 >
-                  <ChevronsDown className="w-3.5 h-3.5" />
-                  <span className="hidden md:inline">
-                    {autoScrollActive ? 'Đang cuộn' : 'Cuộn'}
-                  </span>
-                </button>
+                  {(
+                    [
+                      { id: 'scroll', label: 'Cuộn', Icon: ScrollText },
+                      { id: 'single', label: '1T', Icon: BookOpen },
+                      { id: 'double', label: '2T', Icon: BookOpenText },
+                    ] as const
+                  ).map(({ id, label, Icon }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        pendingChapterEdgeRef.current = 'first';
+                        setSettings((s) => ({ ...s, pageMode: id }));
+                      }}
+                      style={
+                        effectivePageMode === id
+                          ? { backgroundColor: theme.pageBg, color: theme.heading }
+                          : { color: theme.muted }
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer"
+                      title={
+                        id === 'scroll'
+                          ? 'Cuộn dọc liên tục'
+                          : id === 'single'
+                          ? 'Lật 1 trang'
+                          : 'Sách mở 2 trang'
+                      }
+                    >
+                      <Icon className="w-3 h-3" />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
+
+                {!isPaginated && (
+                  <button
+                    type="button"
+                    onClick={handleToggleAutoScrollBar}
+                    style={
+                      showAutoScrollBar || autoScrollActive
+                        ? { backgroundColor: theme.accent, color: theme.accentText }
+                        : { borderColor: theme.border }
+                    }
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg cursor-pointer whitespace-nowrap ${
+                      showAutoScrollBar || autoScrollActive ? 'font-medium' : 'border'
+                    }`}
+                    title="Cuộn trang tự động (Phím A)"
+                  >
+                    <ChevronsDown className="w-3.5 h-3.5" />
+                    <span className="hidden md:inline">
+                      {autoScrollActive ? 'Đang cuộn' : 'Cuộn'}
+                    </span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -4162,6 +4691,38 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     }`}
                   >
                     {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div
+                className="inline-flex items-center p-1 rounded-full border border-[var(--line)] bg-[var(--card-2)] shrink-0"
+                role="group"
+                aria-label="Kiểu đọc trang"
+              >
+                {(
+                  [
+                    { id: 'scroll', label: 'Cuộn', title: 'Cuộn dọc liên tục', Icon: ScrollText },
+                    { id: 'single', label: '1 trang', title: 'Đọc lật 1 trang', Icon: BookOpen },
+                    { id: 'double', label: '2 trang', title: 'Sách mở 2 trang lật qua phải', Icon: BookOpenText },
+                  ] as const
+                ).map(({ id, label, title, Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    title={title}
+                    onClick={() => {
+                      pendingChapterEdgeRef.current = 'first';
+                      setSettings((s) => ({ ...s, pageMode: id }));
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      effectivePageMode === id
+                        ? 'bg-[var(--accent)] text-[var(--accent-ink)] shadow-xs'
+                        : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">{label}</span>
                   </button>
                 ))}
               </div>
@@ -4331,7 +4892,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 <span>{autoScrollActive ? 'Đang cuộn' : 'Cuộn tự động'}</span>
               </button>
 
-              {isAdmin && (
+              {hasTranslatePerm && (
                 <button
                   type="button"
                   onClick={onOpenAuditor}
@@ -4376,41 +4937,53 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               </button>
 
               {isAdmin && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => onExportNovel(novel.id, chapter.id)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Xuất file</span>
-                  </button>
+                <button
+                  type="button"
+                  onClick={() => onExportNovel(novel.id, chapter.id)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Xuất file</span>
+                </button>
+              )}
 
-                  <button
-                    type="button"
-                    onClick={() => setShowTranslateBar((v) => !v)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      showTranslateBar
-                        ? 'bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E]'
-                        : 'border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19]'
-                    }`}
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Dịch AI</span>
-                  </button>
+              {(isAdmin || hasTranslatePerm) && (
+                <button
+                  type="button"
+                  onClick={() => setIsRevisionsOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Xem & khôi phục 5 bản lưu gần nhất của chương"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>Bản lưu</span>
+                </button>
+              )}
 
-                  {onDeleteChapter && (
-                    <button
-                      type="button"
-                      onClick={() => setIsDeleteModalOpen(true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#9A3412]/35 dark:border-[#E07A5F]/40 text-[#9A3412] dark:text-[#E07A5F] hover:bg-[#9A3412]/10 dark:hover:bg-[#E07A5F]/15 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      title="Xóa chương, bản dịch hoặc bản Raw"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Xóa chương</span>
-                    </button>
-                  )}
-                </>
+              {hasTranslatePerm && (
+                <button
+                  type="button"
+                  onClick={() => setShowTranslateBar((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    showTranslateBar
+                      ? 'bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E]'
+                      : 'border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19]'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Dịch AI</span>
+                </button>
+              )}
+
+              {isAdmin && onDeleteChapter && (
+                <button
+                  type="button"
+                  onClick={() => setIsDeleteModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#9A3412]/35 dark:border-[#E07A5F]/40 text-[#9A3412] dark:text-[#E07A5F] hover:bg-[#9A3412]/10 dark:hover:bg-[#E07A5F]/15 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Xóa chương, bản dịch hoặc bản Raw"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Xóa chương</span>
+                </button>
               )}
             </div>
           </div>
@@ -4549,8 +5122,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </div>
           )}
 
-          {/* Collapsible Translation Bar (Admin only) */}
-          {isAdmin && (showTranslateBar || !chapter.translatedText.trim()) && (
+          {/* Collapsible Translation Bar (Translator permission) */}
+          {hasTranslatePerm && (showTranslateBar || !chapter.translatedText.trim()) && (
             <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/70 dark:bg-[#141715]">
               <div className="flex flex-wrap items-center gap-3 text-xs text-[#57524C] dark:text-[#A8A29B]">
                 <Languages className="w-4 h-4 text-[#2C5E4F] dark:text-[#4D8B76]" />
@@ -4862,7 +5435,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   <span>Thay thế</span>
                 </button>
               )}
-              {isAdmin && chapter?.translatedText && (
+              {hasTranslatePerm && chapter?.translatedText && (
                 <button
                   type="button"
                   onClick={() => {
@@ -5172,7 +5745,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </div>
           )}
 
-          {inlinePolishOpen && isAdmin && novel && chapter && (
+          {inlinePolishOpen && hasTranslatePerm && novel && chapter && (
             <div
               style={{ borderColor: theme.border }}
               className="rounded-lg border p-2.5 space-y-2 bg-black/[0.02] dark:bg-white/[0.03]"
@@ -5573,7 +6146,34 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         onChange={setSettings}
         customFonts={customFonts}
         onCustomFontsChange={setCustomFonts}
+        onDownloadOfflinePack={onEnsureChapterContent ? handleDownloadOfflinePack : undefined}
+        offlinePackProgress={offlinePackProgress}
+        remainingChaptersAhead={novel ? Math.max(0, novel.chapters.length - Math.max(0, chapterIndex)) : 0}
       />
+
+      {/* Chapter Revision Snapshots Modal */}
+      {(isAdmin || hasTranslatePerm) && (
+        <ChapterRevisionsModal
+          isOpen={isRevisionsOpen}
+          novelId={novel.id}
+          chapterId={chapter.id}
+          chapterTitle={chapter.title}
+          onClose={() => setIsRevisionsOpen(false)}
+          onRestore={(record) => {
+            if (chapter.translatedText.trim()) {
+              void saveChapterRevisionSnapshot({
+                novelId: novel.id,
+                chapterId: chapter.id,
+                title: chapter.title,
+                translatedText: chapter.translatedText,
+                reason: 'restore',
+              });
+            }
+            onUpdateChapterTranslation(novel.id, chapter.id, record.translatedText);
+            setStatusMsg('Đã khôi phục bản lưu chương thành công.');
+          }}
+        />
+      )}
 
       {/* Chapter Jump & Bookmarks Modal */}
       <ChapterJumpModal
@@ -5655,6 +6255,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         onAccept={(finalText) => {
           if (!pendingDiff) return;
           if (chapter.translatedText) {
+            void saveChapterRevisionSnapshot({
+              novelId: novel.id,
+              chapterId: chapter.id,
+              title: chapter.title,
+              translatedText: chapter.translatedText,
+              reason: pendingDiff.kind === 'chapter' ? 'ai_translate' : 'ai_repair',
+            });
             saveBulkEditSnapshot({
               novelId: novel.id,
               novelTitle: novel.title,

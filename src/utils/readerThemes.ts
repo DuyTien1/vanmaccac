@@ -212,11 +212,13 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   textIndent: false,
   dropCap: true,
   bilingualLayout: 'side-by-side',
+  pageMode: 'scroll',
   highlightHanzi: true,
   showProgressBar: true,
   zenMode: false,
   autoScrollSpeed: 45,
   autoScrollAutoNextChapter: false,
+  keepScreenAwake: false,
 };
 
 export interface ReaderPreset {

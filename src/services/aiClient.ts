@@ -40,6 +40,11 @@ export interface KeyAttemptLog {
 
 export interface DbKeyVaultState {
   configured: boolean;
+  redacted?: boolean;
+  availableProviders?: {
+    gemini: boolean;
+    xingchi: boolean;
+  };
   mode?: 'service_role' | 'postgres' | 'none';
   encryptionReady: boolean;
   missingTable: boolean;
@@ -75,6 +80,7 @@ const ADMIN_TOKEN_STORAGE_KEY = 'vanmaccac_admin_token_v1';
 
 let adminBearerToken: string | null = null;
 let adminUnauthorizedHandler: (() => void) | null = null;
+let adminPermissionChangedHandler: (() => void) | null = null;
 
 function readSessionToken(): string | null {
   try {
@@ -114,10 +120,25 @@ export function setAdminUnauthorizedHandler(handler: (() => void) | null): void 
   adminUnauthorizedHandler = handler;
 }
 
+export function setAdminPermissionChangedHandler(handler: (() => void) | null): void {
+  adminPermissionChangedHandler = handler;
+}
+
 function handleIfAdminAuthFailure(status: number, data?: { code?: unknown }): void {
-  if (status !== 401) return;
-  if (data?.code === 'ADMIN_AUTH_REQUIRED' || data?.code === 'ADMIN_NOT_CONFIGURED') {
-    adminUnauthorizedHandler?.();
+  if (status === 401) {
+    if (data?.code === 'ADMIN_AUTH_REQUIRED' || data?.code === 'ADMIN_NOT_CONFIGURED') {
+      adminUnauthorizedHandler?.();
+    }
+    return;
+  }
+  if (status === 403) {
+    if (
+      data?.code === 'PERMISSION_DENIED' ||
+      data?.code === 'OWNER_ONLY' ||
+      data?.code === 'PERMISSION_CHANGED'
+    ) {
+      adminPermissionChangedHandler?.();
+    }
   }
 }
 

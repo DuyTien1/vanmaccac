@@ -2,7 +2,7 @@ import dns from 'node:dns';
 import https from 'node:https';
 import type { IncomingMessage } from 'node:http';
 import { GoogleGenAI } from '@google/genai';
-import { isAdminConfigured, requireAdminAuth } from './_adminAuth.ts';
+import { isAdminConfigured, requireAdminPermission } from './_adminAuth.ts';
 import {
   getKeyVaultHealthInfo,
   loadVaultExecutionKeys,
@@ -561,7 +561,7 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
     res.status(405).json({ error: 'Method Not Allowed' });
     return;
   }
-  if (!requireAdminAuth(req, res)) return;
+  if (!(await requireAdminPermission(req, res, 'translator'))) return;
   try {
     const body = parseJsonBody<{
       prompt?: string;
@@ -811,7 +811,7 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
     res.status(405).json({ error: 'Method Not Allowed' });
     return;
   }
-  if (!requireAdminAuth(req, res)) return;
+  if (!(await requireAdminPermission(req, res, 'translator'))) return;
   try {
     const body = parseJsonBody<{
       prompt?: string;
@@ -1143,7 +1143,7 @@ export async function handleXingchiModelsRequest(req: ApiRequestLike, res: ApiRe
     res.status(405).json({ error: 'Method Not Allowed' });
     return;
   }
-  if (!requireAdminAuth(req, res)) return;
+  if (!(await requireAdminPermission(req, res, ['translator', 'api']))) return;
   try {
     const body = parseJsonBody<{
       modelCatalogUrl?: string;
@@ -1254,7 +1254,7 @@ export async function handleIndexTranslateRequest(
     return;
   }
 
-  if (!requireAdminAuth(req, res)) {
+  if (!(await requireAdminPermission(req, res, 'translator'))) {
     return;
   }
 
@@ -1498,7 +1498,7 @@ export async function handleFreeOpenAIRequest(
     return;
   }
 
-  if (!requireAdminAuth(req, res)) {
+  if (!(await requireAdminPermission(req, res, 'translator'))) {
     return;
   }
 

@@ -314,8 +314,11 @@ alter table public.ai_settings
   check (active_provider in ('gemini', 'xingchi', 'index_translate', 'free_openai'));
 
 -- ============================================================================
--- 10a. BẢNG TÀI KHOẢN ADMIN (`public.admin_users`)
+-- 10a. BẢNG TÀI KHOẢN ADMIN & PHÂN QUYỀN (`public.admin_users`)
 -- Mật khẩu được băm bằng scrypt phía server. Chỉ service_role / DATABASE_URL truy cập.
+-- permissions: mảng quyền độc lập gồm 'editor' | 'translator' | 'api'.
+-- is_owner: tài khoản Admin mặc định tối cao (full toàn bộ quyền, không thể bị gỡ quyền/khóa/xóa).
+-- token_version: tăng lên khi đổi quyền/khóa/đổi mật khẩu để thu hồi phiên cũ tức thì.
 -- ============================================================================
 create table if not exists public.admin_users (
   id uuid primary key default gen_random_uuid(),
@@ -324,9 +327,27 @@ create table if not exists public.admin_users (
   password_salt text not null,
   password_hash text not null,
   is_active boolean not null default true,
+  permissions text[] not null default '{}'::text[],
+  is_owner boolean not null default false,
+  token_version integer not null default 1,
   last_login_at bigint,
   created_at bigint not null default (extract(epoch from now()) * 1000)::bigint,
   updated_at bigint not null default (extract(epoch from now()) * 1000)::bigint
+);
+
+alter table public.admin_users add column if not exists permissions text[] not null default '{}'::text[];
+alter table public.admin_users add column if not exists is_owner boolean not null default false;
+alter table public.admin_users add column if not exists token_version integer not null default 1;
+
+-- Đảm bảo luôn có ít nhất 1 tài khoản gốc tối cao nếu nâng cấp từ bảng cũ chưa có is_owner
+update public.admin_users
+set is_owner = true,
+    permissions = array['editor', 'translator', 'api']::text[]
+where id = (
+  select id from public.admin_users order by created_at asc limit 1
+)
+and not exists (
+  select 1 from public.admin_users where is_owner = true
 );
 
 create unique index if not exists idx_admin_users_username_lower

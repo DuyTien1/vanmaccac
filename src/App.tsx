@@ -46,8 +46,16 @@ import {
   type KeyAttemptLog,
   saveDbAiSettings,
   setAdminAuthToken,
+  setAdminPermissionChangedHandler,
   setAdminUnauthorizedHandler,
 } from './services/aiClient';
+import {
+  type AdminPermission,
+  ALL_ADMIN_PERMISSIONS,
+  formatPermissionSummary,
+  hasAdminPermission,
+  sanitizeAdminPermissions,
+} from './types/permissions';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import {
   clearChaptersFieldUnified,
@@ -99,29 +107,59 @@ import {
 } from './utils/readerIdentity';
 import { LibraryView } from './components/LibraryView';
 import { ReaderView } from './components/ReaderView';
-import { BatchTranslateView } from './components/BatchTranslateView';
-import { HanziAuditorView } from './components/HanziAuditorView';
-import { GlossaryView } from './components/GlossaryView';
-import { AISettingsView } from './components/AISettingsView';
-import { type ImportChaptersPayload, NewStoryModal } from './components/NewStoryModal';
-import {
-  ChapterRawSourceModal,
-  type ImportRawChaptersPayload,
-} from './components/ChapterRawSourceModal';
+import { AppErrorBoundary } from './components/AppErrorBoundary';
+import type { ImportChaptersPayload } from './components/NewStoryModal';
+import type { ImportRawChaptersPayload } from './components/ChapterRawSourceModal';
 import {
   fetchChapterRawUpdateMap,
   fetchNewChaptersForNovel,
   type RawNovelUpdateInfo,
 } from './services/chapterRawSource';
-import { ExportModal } from './components/ExportModal';
-import { WorkspaceBackupModal } from './components/WorkspaceBackupModal';
-import { CloudSyncModal } from './components/CloudSyncModal';
-import { NovelSyncConfirmModal } from './components/NovelSyncConfirmModal';
-import { NovelMediaModal } from './components/NovelMediaModal';
 import { AdminLoginModal, type AdminSession } from './components/AdminLoginModal';
 import { BrandMark } from './components/BrandMark';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+
+const BatchTranslateView = React.lazy(() =>
+  import('./components/BatchTranslateView').then((m) => ({ default: m.BatchTranslateView }))
+);
+const HanziAuditorView = React.lazy(() =>
+  import('./components/HanziAuditorView').then((m) => ({ default: m.HanziAuditorView }))
+);
+const GlossaryView = React.lazy(() =>
+  import('./components/GlossaryView').then((m) => ({ default: m.GlossaryView }))
+);
+const AISettingsView = React.lazy(() =>
+  import('./components/AISettingsView').then((m) => ({ default: m.AISettingsView }))
+);
+const NewStoryModal = React.lazy(() =>
+  import('./components/NewStoryModal').then((m) => ({ default: m.NewStoryModal }))
+);
+const ChapterRawSourceModal = React.lazy(() =>
+  import('./components/ChapterRawSourceModal').then((m) => ({ default: m.ChapterRawSourceModal }))
+);
+const ExportModal = React.lazy(() =>
+  import('./components/ExportModal').then((m) => ({ default: m.ExportModal }))
+);
+const WorkspaceBackupModal = React.lazy(() =>
+  import('./components/WorkspaceBackupModal').then((m) => ({ default: m.WorkspaceBackupModal }))
+);
+const CloudSyncModal = React.lazy(() =>
+  import('./components/CloudSyncModal').then((m) => ({ default: m.CloudSyncModal }))
+);
+const NovelSyncConfirmModal = React.lazy(() =>
+  import('./components/NovelSyncConfirmModal').then((m) => ({ default: m.NovelSyncConfirmModal }))
+);
+const NovelMediaModal = React.lazy(() =>
+  import('./components/NovelMediaModal').then((m) => ({ default: m.NovelMediaModal }))
+);
+
+const LazyViewFallback: React.FC = () => (
+  <div className="mx-auto max-w-[1440px] px-4 sm:px-7 py-16 flex flex-col items-center justify-center gap-3 text-[var(--muted)]">
+    <div className="w-7 h-7 rounded-full border-2 border-[var(--line-2)] border-t-[var(--accent)] animate-spin" />
+    <span className="text-xs font-medium">Đang mở không gian làm việc…</span>
+  </div>
+);
 import { deduplicateWorkspaceNovels, mergeWorkspaceNovels } from './utils/workspaceBackup';
 import { loadAllOfflineNovels } from './utils/offlineNovelCache';
 import { splitTextIntoChapters } from './utils/chapterImporter';
@@ -500,7 +538,16 @@ export default function App() {
       const parsed = JSON.parse(raw) as Partial<AdminSession>;
       if (typeof parsed.token === 'string' && parsed.token && typeof parsed.username === 'string') {
         setAdminAuthToken(parsed.token);
-        return { token: parsed.token, username: parsed.username };
+        const isOwner = Boolean(parsed.isOwner);
+        const permissions = isOwner
+          ? [...ALL_ADMIN_PERMISSIONS]
+          : sanitizeAdminPermissions(parsed.permissions);
+        return {
+          token: parsed.token,
+          username: parsed.username,
+          isOwner,
+          permissions,
+        };
       }
       return null;
     } catch {
@@ -531,6 +578,14 @@ export default function App() {
   const lastSavedDbSettingsSigRef = useRef<string>('');
 
   const isAdmin = Boolean(adminSession?.token);
+  const isOwner = Boolean(adminSession?.token && adminSession.isOwner);
+  const canEdit = isAdmin && hasAdminPermission(adminSession, 'editor');
+  const canTranslate = isAdmin && hasAdminPermission(adminSession, 'translator');
+  const canConfigApi = isAdmin && hasAdminPermission(adminSession, 'api');
+  const canManageUsers = isOwner;
+  const canOpenSettingsTab = canConfigApi || canManageUsers;
+  const canOpenGlossaryTab = canEdit || canTranslate;
+  const permissionSummaryText = formatPermissionSummary(adminSession);
   const [visitedAdminTabs, setVisitedAdminTabs] = useState<Set<AppView>>(() => new Set());
 
   useEffect(() => {
@@ -538,7 +593,12 @@ export default function App() {
       setVisitedAdminTabs((prev) => (prev.size === 0 ? prev : new Set()));
       return;
     }
-    if (view === 'batch' || view === 'auditor' || view === 'glossary' || view === 'settings') {
+    if (
+      (view === 'batch' && canTranslate) ||
+      (view === 'auditor' && canTranslate) ||
+      (view === 'glossary' && canOpenGlossaryTab) ||
+      (view === 'settings' && canOpenSettingsTab)
+    ) {
       setVisitedAdminTabs((prev) => {
         if (prev.has(view)) return prev;
         const next = new Set(prev);
@@ -546,7 +606,15 @@ export default function App() {
         return next;
       });
     }
-  }, [isAdmin, view]);
+  }, [isAdmin, view, canTranslate, canOpenGlossaryTab, canOpenSettingsTab]);
+
+  // Redirect safely if the current tab's permission is revoked in real time
+  useEffect(() => {
+    if (view === 'batch' && !canTranslate) setView('library');
+    else if (view === 'auditor' && !canTranslate) setView('library');
+    else if (view === 'glossary' && !canOpenGlossaryTab) setView('library');
+    else if (view === 'settings' && !canOpenSettingsTab) setView('library');
+  }, [view, canTranslate, canOpenGlossaryTab, canOpenSettingsTab]);
 
   const buildNonSecretSettingsSig = (cfg: AIConfig): string =>
     JSON.stringify({
@@ -700,49 +768,80 @@ export default function App() {
     }
   }, [adminSession]);
 
+  const syncAdminSessionPermissions = useCallback(async (tokenOverride?: string) => {
+    const token = tokenOverride || adminSession?.token;
+    if (!token) return;
+    try {
+      const res = await fetch('/api/admin/status', {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Admin-Token': token,
+        },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        authenticated?: boolean;
+        username?: string | null;
+        isOwner?: boolean;
+        permissions?: unknown;
+      };
+      if (data.authenticated === false) {
+        setAdminSession((curr) => (curr?.token === token ? null : curr));
+        return;
+      }
+      const nextOwner = Boolean(data.isOwner);
+      const nextPerms: AdminPermission[] = nextOwner
+        ? [...ALL_ADMIN_PERMISSIONS]
+        : sanitizeAdminPermissions(data.permissions);
+      setAdminSession((curr) => {
+        if (!curr || curr.token !== token) return curr;
+        const sameOwner = Boolean(curr.isOwner) === nextOwner;
+        const currPerms = curr.permissions || [];
+        const samePerms =
+          currPerms.length === nextPerms.length &&
+          currPerms.every((p, idx) => p === nextPerms[idx]);
+        if (sameOwner && samePerms) return curr;
+        return {
+          ...curr,
+          isOwner: nextOwner,
+          permissions: nextPerms,
+        };
+      });
+    } catch {
+      // ignore transient network check failure
+    }
+  }, [adminSession?.token]);
+
   useEffect(() => {
     setAdminUnauthorizedHandler(() => {
       setAdminAuthToken(null);
       setAdminSession(null);
       setIsAdminLoginOpen(true);
     });
+    setAdminPermissionChangedHandler(() => {
+      void syncAdminSessionPermissions();
+    });
     return () => {
       setAdminUnauthorizedHandler(null);
+      setAdminPermissionChangedHandler(null);
     };
-  }, []);
+  }, [syncAdminSessionPermissions]);
 
   useEffect(() => {
     const initialToken = adminSession?.token;
     if (!initialToken) return;
-    let active = true;
-    fetch('/api/admin/status', {
-      headers: {
-        Authorization: `Bearer ${initialToken}`,
-        'X-Admin-Token': initialToken,
-      },
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { authenticated?: boolean } | null) => {
-        if (!active || !data) return;
-        if (data.authenticated === false) {
-          setAdminSession((curr) => (curr?.token === initialToken ? null : curr));
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
+    void syncAdminSessionPermissions(initialToken);
   }, []);
 
   useEffect(() => {
-    if (adminSession?.token) {
+    if (adminSession?.token && (canConfigApi || canTranslate)) {
       void refreshDbKeyVault();
     } else {
       setDbVaultInfo(null);
       setDbVaultError(null);
       lastSavedDbSettingsSigRef.current = '';
     }
-  }, [adminSession?.token, refreshDbKeyVault]);
+  }, [adminSession?.token, canConfigApi, canTranslate, refreshDbKeyVault]);
 
   function STORAGE_AI_CONFIG_KEY_SAFE() {
     return STORAGE_AI_KEY;
@@ -1014,13 +1113,13 @@ export default function App() {
     pendingOutboxMapRef.current.clear();
     if (entries.length > 0 && isSupabaseConfigured) {
       void enqueueOutboxChapters(entries, { autoFlush: !kickFlush }).then(() => {
-        if (kickFlush && isAdmin && autoCloudSync) {
+        if (kickFlush && (canEdit || canTranslate) && autoCloudSync) {
           void runOutboxFlushRef.current();
         }
       });
       return;
     }
-    if (kickFlush && isAdmin && autoCloudSync && getOutboxSnapshot().pendingCount > 0) {
+    if (kickFlush && (canEdit || canTranslate) && autoCloudSync && getOutboxSnapshot().pendingCount > 0) {
       void runOutboxFlushRef.current();
     }
   };
@@ -1198,7 +1297,7 @@ export default function App() {
       // ignore
     }
 
-    if (!isAdmin || !dbVaultInfo?.configured || dbVaultInfo.missingTable) return;
+    if (!canConfigApi || !dbVaultInfo?.configured || dbVaultInfo.missingTable || dbVaultInfo.redacted) return;
     const sig = buildNonSecretSettingsSig(aiConfig);
     if (sig === lastSavedDbSettingsSigRef.current) return;
 
@@ -1207,7 +1306,7 @@ export default function App() {
       void saveDbAiSettings(aiConfig).catch(() => {});
     }, 550);
     return () => clearTimeout(timer);
-  }, [aiConfig, isAdmin, dbVaultInfo?.configured, dbVaultInfo?.missingTable]);
+  }, [aiConfig, canConfigApi, dbVaultInfo?.configured, dbVaultInfo?.missingTable, dbVaultInfo?.redacted]);
 
   // Synchronize Gemini & XingchiAPI key queue statuses from backend key-rotation attempts
   const handleKeyAttempts = (attempts: KeyAttemptLog[]) => {
@@ -1323,17 +1422,24 @@ export default function App() {
     });
   };
 
+  const isViewAllowed = (targetView: AppView): boolean => {
+    if (targetView === 'library' || targetView === 'reader') return true;
+    if (targetView === 'batch' || targetView === 'auditor') return canTranslate;
+    if (targetView === 'glossary') return canOpenGlossaryTab;
+    if (targetView === 'settings') return canOpenSettingsTab;
+    return false;
+  };
+
   const navigateToView = (targetView: AppView) => {
-    if (!isAdmin && targetView !== 'library' && targetView !== 'reader') {
-      setIsAdminLoginOpen(true);
+    if (!isViewAllowed(targetView)) {
+      if (!isAdmin) setIsAdminLoginOpen(true);
       return;
     }
     if (
-      isAdmin &&
-      (targetView === 'batch' ||
-        targetView === 'auditor' ||
-        targetView === 'glossary' ||
-        targetView === 'settings')
+      targetView === 'batch' ||
+      targetView === 'auditor' ||
+      targetView === 'glossary' ||
+      targetView === 'settings'
     ) {
       setVisitedAdminTabs((prev) => {
         if (prev.has(targetView)) return prev;
@@ -1383,11 +1489,11 @@ export default function App() {
     setActiveNovelId(novelId);
     setActiveChapterId(chapterId);
     if (targetView) {
-      if (targetView === 'auditor' && !isAdmin) {
-        setIsAdminLoginOpen(true);
+      if (targetView === 'auditor' && !canTranslate) {
+        if (!isAdmin) setIsAdminLoginOpen(true);
         return;
       }
-      if (targetView === 'auditor' && isAdmin) {
+      if (targetView === 'auditor' && canTranslate) {
         setVisitedAdminTabs((prev) => {
           if (prev.has('auditor')) return prev;
           const next = new Set(prev);
@@ -1400,8 +1506,8 @@ export default function App() {
   };
 
   const handleOpenBatchForNovel = (novelId: string) => {
-    if (!isAdmin) {
-      setIsAdminLoginOpen(true);
+    if (!canTranslate) {
+      if (!isAdmin) setIsAdminLoginOpen(true);
       return;
     }
     setActiveNovelId(novelId);
@@ -1779,13 +1885,13 @@ export default function App() {
     });
   }, [view, activeNovelId, ensureNovelTocLoaded]);
 
-  // Auto-hydrate the active novel on demand when Admin opens heavy bulk tools
+  // Auto-hydrate the active novel on demand when authorized user opens heavy bulk tools
   useEffect(() => {
-    if (!isAdmin || !activeNovelId) return;
+    if (!canTranslate || !activeNovelId) return;
     if (view === 'batch' || view === 'auditor') {
       void ensureFullNovelLoaded(activeNovelId);
     }
-  }, [isAdmin, view, activeNovelId, ensureFullNovelLoaded]);
+  }, [canTranslate, view, activeNovelId, ensureFullNovelLoaded]);
 
   const opExecutorsRef = useRef<OutboxOpExecutors>({
     updateNovelTitle: async () => {},
@@ -1900,7 +2006,7 @@ export default function App() {
   // Hydrate durable IndexedDB outbox, recover any interrupted pending deletes,
   // wire instant debounced auto-flush, and keep a 20s retry heartbeat when online
   useEffect(() => {
-    if (!isAdmin || !isSupabaseConfigured) {
+    if ((!canEdit && !canTranslate) || !isSupabaseConfigured) {
       setOutboxAutoFlushHandler(null);
       return;
     }
@@ -1953,7 +2059,7 @@ export default function App() {
       window.clearInterval(timer);
       window.removeEventListener('online', handleOnline);
     };
-  }, [isAdmin, autoCloudSync, runOutboxFlush]);
+  }, [canEdit, canTranslate, autoCloudSync, runOutboxFlush]);
 
   const handleUpdateChapterText = (
     novelId: string,
@@ -1962,7 +2068,7 @@ export default function App() {
     newText: string,
     nextTitle?: string
   ) => {
-    if (!isAdmin) return;
+    if (!canEdit && !canTranslate) return;
     const now = Date.now();
     const cleanNextTitle =
       typeof nextTitle === 'string' && nextTitle.trim() ? nextTitle.trim() : undefined;
@@ -2018,7 +2124,7 @@ export default function App() {
 
   const handleUpdateNovelTitle = useCallback(
     (novelId: string, nextTitle: string, preservedChineseTitle?: string) => {
-      if (!isAdmin) return;
+      if (!canEdit && !canTranslate) return;
       const cleanTitle = nextTitle.trim();
       if (!novelId || !cleanTitle) return;
       const now = Date.now();
@@ -2053,14 +2159,14 @@ export default function App() {
         );
       }
     },
-    [isAdmin, autoCloudSync]
+    [canEdit, canTranslate, autoCloudSync]
   );
 
   // Auto-heal novels imported before the chapter_raw fix where Chapter 1's title
   // leaked into `novel.chineseTitle` (and/or got translated into `novel.title`).
   const healedNovelTitleKeysRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!isAdmin || novels.length === 0) return;
+    if (!canEdit || novels.length === 0) return;
     for (const n of novels) {
       const check = detectCorruptedChapterAsNovelTitle(n);
       if (!check.isCorrupted) continue;
@@ -2071,11 +2177,11 @@ export default function App() {
         handleUpdateNovelTitle(n.id, check.repairedTitle, check.repairedChineseTitle);
       }
     }
-  }, [isAdmin, novels, handleUpdateNovelTitle]);
+  }, [canEdit, novels, handleUpdateNovelTitle]);
 
   const handleUpdateChapterTitles = useCallback(
     (novelId: string, updates: Array<{ id: string; title: string }>) => {
-      if (!isAdmin) return;
+      if (!canEdit && !canTranslate) return;
       const cleaned = updates
         .map((u) => ({ id: u.id.trim(), title: u.title.trim() }))
         .filter((u) => u.id && u.title);
@@ -2116,12 +2222,12 @@ export default function App() {
         );
       }
     },
-    [isAdmin, autoCloudSync]
+    [canEdit, canTranslate, autoCloudSync]
   );
 
   const handleBatchUpdateChapters = useCallback(
     (novelId: string, target: 'translated' | 'raw', updates: Record<string, string>) => {
-      if (!isAdmin) return;
+      if (!canEdit && !canTranslate) return;
       const updateIds = Object.keys(updates);
       if (updateIds.length === 0) return;
       const now = Date.now();
@@ -2177,7 +2283,7 @@ export default function App() {
         }
       }
     },
-    [isAdmin, autoCloudSync]
+    [canEdit, canTranslate, autoCloudSync]
   );
 
   const handleAutoSyncNovel = useCallback(
@@ -2271,7 +2377,7 @@ export default function App() {
     novelId?: string,
     mode?: GlossaryEntry['mode']
   ) => {
-    if (!isAdmin) return;
+    if (!canEdit && !canTranslate) return;
     const cleanHanzi = hanzi.trim();
     const cleanViet = vietnamese.trim();
     const scope = novelId || undefined;
@@ -2302,7 +2408,7 @@ export default function App() {
   };
 
   const handleImportChapters = (payload: ImportChaptersPayload) => {
-    if (!isAdmin) return;
+    if (!canEdit) return;
     const now = Date.now();
     const mappedChapters = payload.chapters.map((ch, idx) => ({
       id: `ch-${now}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
@@ -2856,7 +2962,7 @@ export default function App() {
       media: NovelMediaItem[];
     }
   ) => {
-    if (!isAdmin) return;
+    if (!canEdit) return;
     const now = Date.now();
     setNovels((prev) =>
       prev.map((n) => {
@@ -2899,7 +3005,7 @@ export default function App() {
   };
 
   const handleDeleteNovel = (novelId: string) => {
-    if (!isAdmin) return;
+    if (!canEdit) return;
     const deletedTarget = novels.find((n) => n.id === novelId);
     setNovels((prev) => {
       const remaining = prev.filter((n) => n.id !== novelId);
@@ -2961,7 +3067,7 @@ export default function App() {
     chapterIds: string[],
     mode: ChapterDeleteMode = 'chapter'
   ) => {
-    if (!isAdmin) return;
+    if (!canEdit) return;
     const idSet = new Set(chapterIds.map((id) => id.trim()).filter(Boolean));
     if (idSet.size === 0) return;
 
@@ -3334,15 +3440,19 @@ export default function App() {
     },
     {
       id: 'settings',
-      label: 'Cấu Hình AI',
+      label: canConfigApi ? 'Cấu Hình AI' : 'Phân Quyền',
       group: 'studio',
       icon: SlidersHorizontal,
     },
   ];
 
-  const navLinks = isAdmin
-    ? allNavLinks
-    : allNavLinks.filter((item) => item.id === 'library' || item.id === 'reader');
+  const navLinks = allNavLinks.filter((item) => {
+    if (item.id === 'library' || item.id === 'reader') return true;
+    if (item.id === 'batch' || item.id === 'auditor') return canTranslate;
+    if (item.id === 'glossary') return canOpenGlossaryTab;
+    if (item.id === 'settings') return canOpenSettingsTab;
+    return false;
+  });
 
   const readGroupLinks = navLinks.filter((item) => item.group === 'read');
   const studioGroupLinks = navLinks.filter((item) => item.group === 'studio');
@@ -3550,7 +3660,7 @@ export default function App() {
             {/* Quick Studio Utilities in Sidebar Footer */}
             <div className="mt-auto space-y-2.5 pt-3">
               {!sidebarCollapsed && <PWAInstallButton />}
-              {isAdmin && !sidebarCollapsed && (
+              {canEdit && !sidebarCollapsed && (
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
@@ -3595,7 +3705,7 @@ export default function App() {
                       {adminSession?.username || 'Quản trị viên'}
                     </div>
                     <div className="text-[11px] text-[var(--side-muted)] truncate">
-                      Nhấn để thoát Admin
+                      {permissionSummaryText}
                     </div>
                   </div>
                 </button>
@@ -3687,14 +3797,14 @@ export default function App() {
                 </button>
               )}
 
-              {isAdmin && isSupabaseConfigured && (
+              {(canEdit || canTranslate) && isSupabaseConfigured && (
                 <AutoSaveIndicator
                   snapshot={outboxSnap}
                   enabled={autoCloudSync}
                   onRetryNow={() => {
                     void resetOutboxRetryTimers().then(() => runOutboxFlush({ forceAll: true }));
                   }}
-                  onOpenCloudSync={() => setIsCloudOpen(true)}
+                  onOpenCloudSync={canEdit ? () => setIsCloudOpen(true) : () => {}}
                 />
               )}
 
@@ -3744,7 +3854,9 @@ export default function App() {
           <LibraryView
             isActive={view === 'library'}
             progressRevision={progressSyncRevision}
-            isAdmin={isAdmin}
+            isAdmin={canEdit}
+            canTranslate={canTranslate}
+            canConfigApi={canConfigApi}
             onOpenAdminLogin={() => setIsAdminLoginOpen(true)}
             novels={novels}
             catalogNovels={catalogFallbackNovels}
@@ -3759,10 +3871,10 @@ export default function App() {
             cloudStatusText={cloudStatusText}
             onNavigateView={(targetView) => navigateToView(targetView)}
             onSelectChapter={(nId, cId, target) => handleSelectChapter(nId, cId, target)}
-            onOpenBatchNovel={handleOpenBatchForNovel}
+            onOpenBatchNovel={canTranslate ? handleOpenBatchForNovel : undefined}
             onOpenNewModal={(targetNovelId, opts) => {
-              if (!isAdmin) {
-                setIsAdminLoginOpen(true);
+              if (!canEdit) {
+                if (!isAdmin) setIsAdminLoginOpen(true);
                 return;
               }
               setModalDefaultNovelId(targetNovelId);
@@ -3773,8 +3885,8 @@ export default function App() {
             onOpenRawSource={
               isSupabaseConfigured
                 ? () => {
-                    if (!isAdmin) {
-                      setIsAdminLoginOpen(true);
+                    if (!canEdit) {
+                      if (!isAdmin) setIsAdminLoginOpen(true);
                       return;
                     }
                     setIsRawSourceOpen(true);
@@ -3796,36 +3908,36 @@ export default function App() {
               isSupabaseConfigured ? (nId) => void handlePullNewRawChapters(nId, true) : undefined
             }
             onOpenBackup={() => {
-              if (!isAdmin) {
-                setIsAdminLoginOpen(true);
+              if (!canEdit) {
+                if (!isAdmin) setIsAdminLoginOpen(true);
                 return;
               }
               setIsBackupOpen(true);
             }}
             onOpenCloudSync={() => {
-              if (!isAdmin) {
-                setIsAdminLoginOpen(true);
+              if (!canEdit) {
+                if (!isAdmin) setIsAdminLoginOpen(true);
                 return;
               }
               setIsCloudOpen(true);
             }}
             onExportNovel={(nId) => {
-              if (!isAdmin) {
-                setIsAdminLoginOpen(true);
+              if (!canEdit) {
+                if (!isAdmin) setIsAdminLoginOpen(true);
                 return;
               }
               setExportTarget({ novelId: nId });
             }}
             onSyncNovel={(nId) => {
-              if (!isAdmin) {
-                setIsAdminLoginOpen(true);
+              if (!canEdit) {
+                if (!isAdmin) setIsAdminLoginOpen(true);
                 return;
               }
               setSyncTargetNovelId(nId);
             }}
             onManageMedia={(nId) => {
-              if (!isAdmin) {
-                setIsAdminLoginOpen(true);
+              if (!canEdit) {
+                if (!isAdmin) setIsAdminLoginOpen(true);
                 return;
               }
               setMediaTargetNovelId(nId);
@@ -3843,9 +3955,11 @@ export default function App() {
         </div>
 
         {view === 'reader' && (
-          <ReaderView
+          <AppErrorBoundary scopeLabel="trang đọc truyện" onGoHome={() => setView('library')}>
+            <ReaderView
             key={`reader-${workspaceRevision}`}
-            isAdmin={isAdmin}
+            isAdmin={canEdit}
+            canTranslate={canTranslate}
             novels={novels}
             activeNovelId={activeNovelId}
             activeChapterId={activeChapterId}
@@ -3859,8 +3973,8 @@ export default function App() {
             onBatchUpdateChapters={handleBatchUpdateChapters}
             onOpenAuditor={() => navigateToView('auditor')}
             onExportNovel={(nId, cId) => {
-              if (!isAdmin) {
-                setIsAdminLoginOpen(true);
+              if (!canEdit) {
+                if (!isAdmin) setIsAdminLoginOpen(true);
                 return;
               }
               setExportTarget({ novelId: nId, chapterId: cId });
@@ -3871,16 +3985,19 @@ export default function App() {
             onKeyAttempts={handleKeyAttempts}
             onSyncProgress={handleSyncReadingProgress}
             externalProgressRevision={progressSyncRevision}
-            onDeleteChapter={isAdmin ? handleDeleteChapter : undefined}
+            onDeleteChapter={canEdit ? handleDeleteChapter : undefined}
             loadingChapterKey={loadingChapterKey}
             onEnsureChapterContent={ensureChapterContentLoaded}
             onEnsureFullNovelLoaded={ensureFullNovelLoaded}
-          />
+            />
+          </AppErrorBoundary>
         )}
 
-        {isAdmin && (view === 'batch' || visitedAdminTabs.has('batch')) && (
+        {canTranslate && (view === 'batch' || visitedAdminTabs.has('batch')) && (
           <div className={view === 'batch' ? '[contain:layout_style]' : 'hidden'}>
-            <BatchTranslateView
+            <AppErrorBoundary scopeLabel="Xưởng dịch hàng loạt" onGoHome={() => setView('library')}>
+              <React.Suspense fallback={<LazyViewFallback />}>
+                <BatchTranslateView
               key={`batch-${workspaceRevision}`}
               isActive={view === 'batch'}
               novels={novels}
@@ -3907,13 +4024,17 @@ export default function App() {
               hydratingNovelId={hydratingNovelId}
               hydratingNovelProgress={hydratingNovelProgress}
               onEnsureFullNovelLoaded={ensureFullNovelLoaded}
-            />
+                />
+              </React.Suspense>
+            </AppErrorBoundary>
           </div>
         )}
 
-        {isAdmin && (view === 'auditor' || visitedAdminTabs.has('auditor')) && (
+        {canTranslate && (view === 'auditor' || visitedAdminTabs.has('auditor')) && (
           <div className={view === 'auditor' ? '[contain:layout_style]' : 'hidden'}>
-            <HanziAuditorView
+            <AppErrorBoundary scopeLabel="Phòng rà soát Hán tự" onGoHome={() => setView('library')}>
+              <React.Suspense fallback={<LazyViewFallback />}>
+                <HanziAuditorView
               novels={novels}
               activeNovelId={activeNovelId}
               activeChapterId={activeChapterId}
@@ -3929,13 +4050,17 @@ export default function App() {
               hydratingNovelId={hydratingNovelId}
               hydratingNovelProgress={hydratingNovelProgress}
               onEnsureFullNovelLoaded={ensureFullNovelLoaded}
-            />
+                />
+              </React.Suspense>
+            </AppErrorBoundary>
           </div>
         )}
 
-        {isAdmin && (view === 'glossary' || visitedAdminTabs.has('glossary')) && (
+        {canOpenGlossaryTab && (view === 'glossary' || visitedAdminTabs.has('glossary')) && (
           <div className={view === 'glossary' ? '[contain:layout_style]' : 'hidden'}>
-            <GlossaryView
+            <AppErrorBoundary scopeLabel="Từ điển thuật ngữ" onGoHome={() => setView('library')}>
+              <React.Suspense fallback={<LazyViewFallback />}>
+                <GlossaryView
             isActive={view === 'glossary'}
             glossary={glossary}
             novels={novels}
@@ -4123,13 +4248,17 @@ export default function App() {
                 });
               }
             }}
-          />
+                />
+              </React.Suspense>
+            </AppErrorBoundary>
           </div>
         )}
 
-        {isAdmin && (view === 'settings' || visitedAdminTabs.has('settings')) && (
+        {canOpenSettingsTab && (view === 'settings' || visitedAdminTabs.has('settings')) && (
           <div className={view === 'settings' ? '[contain:layout_style]' : 'hidden'}>
-            <AISettingsView
+            <AppErrorBoundary scopeLabel="Cấu hình AI & phân quyền" onGoHome={() => setView('library')}>
+              <React.Suspense fallback={<LazyViewFallback />}>
+                <AISettingsView
               isActive={view === 'settings'}
               aiConfig={aiConfig}
               onChangeConfig={setAiConfig}
@@ -4138,7 +4267,11 @@ export default function App() {
               dbVaultError={dbVaultError}
               dbVaultLoading={dbVaultLoading}
               onRefreshDbVault={refreshDbKeyVault}
-            />
+              canConfigApi={canConfigApi}
+              canManageUsers={canManageUsers}
+                />
+              </React.Suspense>
+            </AppErrorBoundary>
           </div>
         )}
 
@@ -4227,8 +4360,9 @@ export default function App() {
       </div>
 
       {isAdmin && (
-        <>
-          <NewStoryModal
+        <React.Suspense fallback={null}>
+          {isNewModalOpen && (
+            <NewStoryModal
             isOpen={isNewModalOpen}
             novels={novels}
             defaultNovelId={modalDefaultNovelId}
@@ -4240,7 +4374,8 @@ export default function App() {
               setModalDefaultChapterNumber(undefined);
             }}
             onImportChapters={handleImportChapters}
-          />
+            />
+          )}
 
           {deletedChapterUndo && (
             <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[60] flex flex-wrap items-center gap-3 px-4 py-2.5 rounded-xl border border-[#2C5E4F]/40 bg-[#141715] text-[#EAE6DF] shadow-xl text-xs">
@@ -4331,22 +4466,27 @@ export default function App() {
             </div>
           )}
 
-          <ChapterRawSourceModal
-            isOpen={isRawSourceOpen}
-            novels={novels}
-            onClose={() => setIsRawSourceOpen(false)}
-            onImportFromRaw={handleImportFromChapterRaw}
-          />
+          {isRawSourceOpen && (
+            <ChapterRawSourceModal
+              isOpen={isRawSourceOpen}
+              novels={novels}
+              onClose={() => setIsRawSourceOpen(false)}
+              onImportFromRaw={handleImportFromChapterRaw}
+            />
+          )}
 
-          <ExportModal
-            isOpen={Boolean(exportTarget)}
-            novel={exportTarget ? novels.find((n) => n.id === exportTarget.novelId) || null : null}
-            activeChapterId={exportTarget?.chapterId}
-            onClose={() => setExportTarget(null)}
-          />
+          {Boolean(exportTarget) && (
+            <ExportModal
+              isOpen={Boolean(exportTarget)}
+              novel={exportTarget ? novels.find((n) => n.id === exportTarget.novelId) || null : null}
+              activeChapterId={exportTarget?.chapterId}
+              onClose={() => setExportTarget(null)}
+            />
+          )}
 
-          <WorkspaceBackupModal
-            isOpen={isBackupOpen}
+          {isBackupOpen && (
+            <WorkspaceBackupModal
+              isOpen={isBackupOpen}
             onClose={() => setIsBackupOpen(false)}
             novels={novels}
             glossary={glossary}
@@ -4370,10 +4510,12 @@ export default function App() {
               }
               setWorkspaceRevision((rev) => rev + 1);
             }}
-          />
+            />
+          )}
 
-          <CloudSyncModal
-            isOpen={isCloudOpen}
+          {isCloudOpen && (
+            <CloudSyncModal
+              isOpen={isCloudOpen}
             onClose={() => setIsCloudOpen(false)}
             user={supabaseUser}
             autoSyncEnabled={autoCloudSync}
@@ -4400,10 +4542,12 @@ export default function App() {
               }
               setWorkspaceRevision((rev) => rev + 1);
             }}
-          />
+            />
+          )}
 
-          <NovelSyncConfirmModal
-            isOpen={Boolean(syncTargetNovelId)}
+          {Boolean(syncTargetNovelId) && (
+            <NovelSyncConfirmModal
+              isOpen={Boolean(syncTargetNovelId)}
             novel={
               syncTargetNovelId ? novels.find((n) => n.id === syncTargetNovelId) || null : null
             }
@@ -4440,17 +4584,20 @@ export default function App() {
                 setActiveNovelId(result.targetNovelId);
               }
             }}
-          />
+            />
+          )}
 
-          <NovelMediaModal
-            isOpen={Boolean(mediaTargetNovelId)}
-            novel={
-              mediaTargetNovelId ? novels.find((n) => n.id === mediaTargetNovelId) || null : null
-            }
-            onClose={() => setMediaTargetNovelId(null)}
-            onSaveMedia={handleUpdateNovelMedia}
-          />
-        </>
+          {Boolean(mediaTargetNovelId) && (
+            <NovelMediaModal
+              isOpen={Boolean(mediaTargetNovelId)}
+              novel={
+                mediaTargetNovelId ? novels.find((n) => n.id === mediaTargetNovelId) || null : null
+              }
+              onClose={() => setMediaTargetNovelId(null)}
+              onSaveMedia={handleUpdateNovelMedia}
+            />
+          )}
+        </React.Suspense>
       )}
 
       <ReaderSyncCodeModal

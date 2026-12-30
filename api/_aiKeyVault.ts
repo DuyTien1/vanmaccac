@@ -2,7 +2,10 @@ import crypto from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { Pool } from 'pg';
-import { requireAdminAuth } from './_adminAuth.ts';
+import {
+  hasSessionPermission,
+  requireAdminPermission,
+} from './_adminAuth.ts';
 import { classifyGeminiError, classifyXingchiErrorDetailed } from './_aiErrors.ts';
 
 export type VaultProvider = 'gemini' | 'xingchi';
@@ -980,9 +983,16 @@ export async function handleAiKeysRequest(
   req: VaultRequestLike,
   res: VaultResponseLike
 ): Promise<void> {
-  if (!requireAdminAuth(req, res)) return;
-
   const method = (req.method || 'GET').toUpperCase();
+  // Read-only AI readiness is allowed for 'translator' (redacted); full config & mutations require 'api'
+  const session = await requireAdminPermission(
+    req,
+    res,
+    method === 'GET' ? ['api', 'translator'] : 'api'
+  );
+  if (!session) return;
+  const canConfigApi = hasSessionPermission(session, 'api');
+
   const health = getKeyVaultHealthInfo();
   const supabase = getServiceRoleClient();
   const pgPool = getPgPool();
@@ -993,7 +1003,7 @@ export async function handleAiKeysRequest(
       mode: 'none',
       encryptionReady: false,
       missingTable: false,
-      ...health,
+      ...(canConfigApi ? health : { redacted: true }),
       geminiKeys: [],
       xingchiKeys: [],
       settings: null,
@@ -1046,6 +1056,59 @@ export async function handleAiKeysRequest(
           return { keys, missingTable: false, settings };
         }
       );
+
+      if (!canConfigApi) {
+        // Safe redacted status for 'translator' users without exposing keys, masks, headers, or env metadata
+        const hasGeminiReady = result.keys.some(
+          (k) => k.provider === 'gemini' && (k.status === 'active' || k.status === 'ready')
+        );
+        const hasXingchiReady = result.keys.some(
+          (k) => k.provider === 'xingchi' && (k.status === 'active' || k.status === 'ready')
+        );
+        const safeSettings = result.settings
+          ? {
+              activeProvider: result.settings.activeProvider,
+              autoFallback: result.settings.autoFallback,
+              primarySlot: result.settings.primarySlot,
+              secondarySlot: result.settings.secondarySlot,
+              geminiModel: result.settings.geminiModel,
+              xingchi: {
+                model: result.settings.xingchi?.model,
+                wireApi: result.settings.xingchi?.wireApi,
+              },
+              indexTranslate: {
+                model: result.settings.indexTranslate?.model,
+                temperature: result.settings.indexTranslate?.temperature,
+                chunkChars: result.settings.indexTranslate?.chunkChars,
+              },
+              freeOpenAI: result.settings.freeOpenAI
+                ? {
+                    presetId: result.settings.freeOpenAI.presetId,
+                    model: result.settings.freeOpenAI.model,
+                    temperature: result.settings.freeOpenAI.temperature,
+                    chunkChars: result.settings.freeOpenAI.chunkChars,
+                  }
+                : undefined,
+            }
+          : null;
+        res.status(200).json({
+          configured: true,
+          redacted: true,
+          mode,
+          encryptionReady: health.hasKeyVaultEncryption,
+          missingTable: result.missingTable,
+          availableProviders: {
+            gemini: hasGeminiReady,
+            xingchi: hasXingchiReady,
+          },
+          hasSupabaseServiceRole: false,
+          hasDedicatedEncryptionSecret: false,
+          geminiKeys: [],
+          xingchiKeys: [],
+          settings: safeSettings,
+        });
+        return;
+      }
 
       res.status(200).json({
         configured: true,

@@ -1,7 +1,7 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { Pool } from 'pg';
 import type { ApiRequestLike, ApiResponseLike } from './_aiHandlers.ts';
-import { requireAdminAuth } from './_adminAuth.ts';
+import { requireAdminPermission, requireAdminSessionFresh } from './_adminAuth.ts';
 
 export const DEFAULT_WORKSPACE_USER_ID = '00000000-0000-0000-0000-000000000000';
 
@@ -738,11 +738,26 @@ export async function handleNovelSyncRequest(
     return;
   }
 
-  const session = requireAdminAuth(req, res);
-  if (!session) return;
-
   const body = parseBody(req);
   const action = body.action || 'capabilities';
+
+  // Action-level permission checks:
+  // - Read/inspect capabilities: any authenticated account
+  // - Save translated/audited chapters, titles, glossary: 'editor' OR 'translator'
+  // - Structural/manual workspace edits, images, deletions, field clears: strictly 'editor'
+  const readActions = new Set(['capabilities', 'fetch_workspace', 'inspect']);
+  const translateSharedActions = new Set([
+    'upsert_chapters',
+    'prepare_overwrite',
+    'update_chapter_titles',
+    'sync_glossary',
+  ]);
+  const session = readActions.has(action)
+    ? await requireAdminSessionFresh(req, res)
+    : translateSharedActions.has(action)
+    ? await requireAdminPermission(req, res, ['editor', 'translator'])
+    : await requireAdminPermission(req, res, 'editor');
+  if (!session) return;
 
   const pgPool = getPgPool();
   const adminClient = getServiceRoleClient();

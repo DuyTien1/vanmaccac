@@ -1,9 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, KeyRound, Loader2, ShieldCheck, X } from 'lucide-react';
 
+import {
+  type AdminPermission,
+  ALL_ADMIN_PERMISSIONS,
+  sanitizeAdminPermissions,
+} from '../types/permissions';
+
 export interface AdminSession {
   token: string;
   username: string;
+  isOwner?: boolean;
+  permissions?: AdminPermission[];
 }
 
 interface AdminLoginModalProps {
@@ -106,6 +114,8 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       const data = (await res.json()) as {
         token?: string;
         username?: string;
+        isOwner?: boolean;
+        permissions?: unknown;
         error?: string;
         needsSetup?: boolean;
       };
@@ -130,7 +140,17 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
         return;
       }
 
-      onAuthenticated({ token: data.token, username: data.username });
+      const isOwner = Boolean(data.isOwner);
+      const permissions = isOwner
+        ? [...ALL_ADMIN_PERMISSIONS]
+        : sanitizeAdminPermissions(data.permissions);
+
+      onAuthenticated({
+        token: data.token,
+        username: data.username,
+        isOwner,
+        permissions,
+      });
       onClose();
     } catch {
       setErrorMsg('Không thể kết nối tới máy chủ xác thực.');

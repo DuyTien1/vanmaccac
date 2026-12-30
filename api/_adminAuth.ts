@@ -6,6 +6,13 @@ import type { IncomingMessage } from 'node:http';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { Pool } from 'pg';
 
+export type AdminPermission = 'editor' | 'translator' | 'api';
+export const ALL_ADMIN_PERMISSIONS: readonly AdminPermission[] = [
+  'editor',
+  'translator',
+  'api',
+] as const;
+
 export interface AuthRequestLike {
   method?: string;
   body?: unknown;
@@ -32,6 +39,9 @@ interface DbAdminUserRow {
   password_salt: string;
   password_hash: string;
   is_active: boolean;
+  permissions?: string[] | null;
+  is_owner?: boolean | null;
+  token_version?: number | string | null;
   last_login_at: number | string | null;
   created_at: number | string | null;
   updated_at: number | string | null;
@@ -42,6 +52,8 @@ export interface AdminUserPublic {
   username: string;
   displayName: string;
   isActive: boolean;
+  permissions: AdminPermission[];
+  isOwner: boolean;
   lastLoginAt: number | null;
   createdAt: number;
   updatedAt: number;
@@ -52,9 +64,21 @@ export interface VerifiedAdminSession {
   expiresAt: number;
   uid?: string;
   source?: 'env' | 'db' | 'claimed';
+  isOwner: boolean;
+  permissions: AdminPermission[];
+  tokenVersion: number;
+}
+
+interface CachedDbUserState {
+  isActive: boolean;
+  isOwner: boolean;
+  permissions: AdminPermission[];
+  tokenVersion: number;
+  checkedAt: number;
 }
 
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24;
+const USER_STATE_CACHE_TTL_MS = 30_000;
 const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 const ADMIN_STORE_PATH = path.join(os.tmpdir(), 'vanmaccac-admin-cred.json');
 const USERNAME_RE = /^[a-zA-Z0-9._-]{3,64}$/;
@@ -63,6 +87,47 @@ let claimedCredentialCache: ClaimedAdminRecord | null = null;
 let cachedAuthPool: Pool | null = null;
 let cachedAuthPoolUrl = '';
 let cachedHasDbUsers: { value: boolean; checkedAt: number } | null = null;
+let adminColumnsEnsured = false;
+let rbacColumnsSupportedInSupabase: boolean | null = null;
+const userStateCache = new Map<string, CachedDbUserState>();
+
+export function sanitizePermissions(input: unknown): AdminPermission[] {
+  if (!Array.isArray(input)) return [];
+  const allowed = new Set<string>(ALL_ADMIN_PERMISSIONS);
+  const picked = new Set<AdminPermission>();
+  for (const item of input) {
+    if (typeof item === 'string' && allowed.has(item)) {
+      picked.add(item as AdminPermission);
+    }
+  }
+  return ALL_ADMIN_PERMISSIONS.filter((p) => picked.has(p));
+}
+
+export function hasSessionPermission(
+  session: Pick<VerifiedAdminSession, 'isOwner' | 'permissions'> | null | undefined,
+  perm: AdminPermission
+): boolean {
+  if (!session) return false;
+  if (session.isOwner) return true;
+  return session.permissions.includes(perm);
+}
+
+export function hasAnySessionPermission(
+  session: Pick<VerifiedAdminSession, 'isOwner' | 'permissions'> | null | undefined,
+  perms: readonly AdminPermission[]
+): boolean {
+  if (!session) return false;
+  if (session.isOwner) return true;
+  return perms.some((p) => session.permissions.includes(p));
+}
+
+export function invalidateAdminUserCache(uid?: string): void {
+  if (uid) {
+    userStateCache.delete(uid);
+  } else {
+    userStateCache.clear();
+  }
+}
 
 function getAuthPgPool(): Pool | null {
   const connStr = process.env.DATABASE_URL?.trim() || '';
@@ -107,7 +172,7 @@ function hasAdminDbBackend(): boolean {
   return Boolean(getAuthPgPool() || getAuthServiceRoleClient());
 }
 
-function isMissingAdminUsersTableError(err: unknown): boolean {
+function getErrorText(err: unknown): { msg: string; code: string } {
   const msg = (
     err instanceof Error
       ? err.message
@@ -119,20 +184,78 @@ function isMissingAdminUsersTableError(err: unknown): boolean {
     typeof err === 'object' && err && 'code' in err
       ? String((err as { code?: unknown }).code || '')
       : '';
+  return { msg, code };
+}
+
+function isMissingAdminUsersTableError(err: unknown): boolean {
+  const { msg, code } = getErrorText(err);
   return (
     code === '42P01' ||
     code === 'PGRST205' ||
     (msg.includes('admin_users') && msg.includes('does not exist')) ||
-    msg.includes('schema cache')
+    msg.includes('could not find the table')
   );
 }
 
-function mapAdminUserPublic(row: DbAdminUserRow): AdminUserPublic {
+function isMissingRbacColumnError(err: unknown): boolean {
+  const { msg, code } = getErrorText(err);
+  return (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    msg.includes('permissions') ||
+    msg.includes('is_owner') ||
+    msg.includes('token_version')
+  );
+}
+
+async function ensureAdminUsersColumnsPg(pgPool: Pool): Promise<void> {
+  if (adminColumnsEnsured) return;
+  try {
+    await pgPool.query(
+      `alter table public.admin_users
+         add column if not exists permissions text[] not null default '{}'::text[],
+         add column if not exists is_owner boolean not null default false,
+         add column if not exists token_version integer not null default 1`
+    );
+    await pgPool.query(
+      `update public.admin_users
+         set is_owner = true,
+             permissions = array['editor', 'translator', 'api']::text[]
+       where id = (select id from public.admin_users order by created_at asc limit 1)
+         and not exists (select 1 from public.admin_users where is_owner = true)`
+    );
+    adminColumnsEnsured = true;
+    rbacColumnsSupportedInSupabase = true;
+  } catch (err) {
+    if (!isMissingAdminUsersTableError(err)) {
+      throw err;
+    }
+  }
+}
+
+function normalizeDbRowPermissions(row: DbAdminUserRow, fallbackOwner = false): {
+  isOwner: boolean;
+  permissions: AdminPermission[];
+  tokenVersion: number;
+} {
+  const isOwner = Boolean(row.is_owner ?? fallbackOwner);
+  const permissions = isOwner
+    ? [...ALL_ADMIN_PERMISSIONS]
+    : sanitizePermissions(row.permissions);
+  const tvRaw = Number(row.token_version);
+  const tokenVersion = Number.isFinite(tvRaw) && tvRaw >= 1 ? Math.floor(tvRaw) : 1;
+  return { isOwner, permissions, tokenVersion };
+}
+
+function mapAdminUserPublic(row: DbAdminUserRow, fallbackOwner = false): AdminUserPublic {
+  const { isOwner, permissions } = normalizeDbRowPermissions(row, fallbackOwner);
   return {
     id: String(row.id),
     username: String(row.username),
     displayName: row.display_name ? String(row.display_name) : '',
     isActive: Boolean(row.is_active),
+    permissions,
+    isOwner,
     lastLoginAt:
       row.last_login_at !== null && row.last_login_at !== undefined
         ? Number(row.last_login_at)
@@ -193,7 +316,6 @@ function getSessionSecret(): string {
       .digest('hex');
   }
 
-  // Stable deterministic secret derived from server-only DB credentials when multi-admin DB users are used
   const dbSecretSeed =
     process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
     process.env.DATABASE_URL?.trim() ||
@@ -228,6 +350,7 @@ function saveClaimedCredential(record: ClaimedAdminRecord): void {
 
 export function clearClaimedCredentialForTests(): void {
   claimedCredentialCache = null;
+  userStateCache.clear();
   try {
     if (fs.existsSync(ADMIN_STORE_PATH)) {
       fs.unlinkSync(ADMIN_STORE_PATH);
@@ -287,15 +410,27 @@ function signPayload(encodedPayload: string): string {
 
 function issueAdminToken(
   username: string,
-  meta?: { uid?: string; source?: 'env' | 'db' | 'claimed' }
+  meta: {
+    uid?: string;
+    source: 'env' | 'db' | 'claimed';
+    isOwner: boolean;
+    permissions: AdminPermission[];
+    tokenVersion?: number;
+  }
 ): { token: string; expiresAt: number } {
   const now = Date.now();
   const expiresAt = now + SESSION_TTL_MS;
+  const effectivePermissions = meta.isOwner
+    ? [...ALL_ADMIN_PERMISSIONS]
+    : sanitizePermissions(meta.permissions);
   const payload = {
     sub: username,
     role: 'admin' as const,
-    ...(meta?.uid ? { uid: meta.uid } : {}),
-    ...(meta?.source ? { src: meta.source } : {}),
+    ...(meta.uid ? { uid: meta.uid } : {}),
+    src: meta.source,
+    own: meta.isOwner,
+    perms: effectivePermissions,
+    tv: meta.tokenVersion ?? 1,
     iat: now,
     exp: expiresAt,
   };
@@ -358,8 +493,9 @@ async function findDbAdminByUsername(username: string): Promise<DbAdminUserRow |
   const pgPool = getAuthPgPool();
   const adminClient = getAuthServiceRoleClient();
   if (pgPool) {
+    await ensureAdminUsersColumnsPg(pgPool);
     const res = await pgPool.query<DbAdminUserRow>(
-      `select id, username, display_name, password_salt, password_hash, is_active, last_login_at, created_at, updated_at
+      `select id, username, display_name, password_salt, password_hash, is_active, permissions, is_owner, token_version, last_login_at, created_at, updated_at
        from public.admin_users
        where lower(username) = $1
        limit 1`,
@@ -368,6 +504,22 @@ async function findDbAdminByUsername(username: string): Promise<DbAdminUserRow |
     return res.rows[0] ?? null;
   }
   if (adminClient) {
+    if (rbacColumnsSupportedInSupabase !== false) {
+      const { data, error } = await adminClient
+        .from('admin_users')
+        .select(
+          'id, username, display_name, password_salt, password_hash, is_active, permissions, is_owner, token_version, last_login_at, created_at, updated_at'
+        )
+        .ilike('username', clean)
+        .limit(1)
+        .maybeSingle();
+      if (!error) {
+        rbacColumnsSupportedInSupabase = true;
+        return (data as DbAdminUserRow | null) ?? null;
+      }
+      if (!isMissingRbacColumnError(error)) throw error;
+      rbacColumnsSupportedInSupabase = false;
+    }
     const { data, error } = await adminClient
       .from('admin_users')
       .select(
@@ -380,6 +532,77 @@ async function findDbAdminByUsername(username: string): Promise<DbAdminUserRow |
     return (data as DbAdminUserRow | null) ?? null;
   }
   return null;
+}
+
+async function findDbAdminById(id: string): Promise<DbAdminUserRow | null> {
+  const pgPool = getAuthPgPool();
+  const adminClient = getAuthServiceRoleClient();
+  if (pgPool) {
+    await ensureAdminUsersColumnsPg(pgPool);
+    const res = await pgPool.query<DbAdminUserRow>(
+      `select id, username, display_name, password_salt, password_hash, is_active, permissions, is_owner, token_version, last_login_at, created_at, updated_at
+       from public.admin_users
+       where id = $1::uuid
+       limit 1`,
+      [id]
+    );
+    return res.rows[0] ?? null;
+  }
+  if (adminClient) {
+    if (rbacColumnsSupportedInSupabase !== false) {
+      const { data, error } = await adminClient
+        .from('admin_users')
+        .select(
+          'id, username, display_name, password_salt, password_hash, is_active, permissions, is_owner, token_version, last_login_at, created_at, updated_at'
+        )
+        .eq('id', id)
+        .maybeSingle();
+      if (!error) {
+        rbacColumnsSupportedInSupabase = true;
+        return (data as DbAdminUserRow | null) ?? null;
+      }
+      if (!isMissingRbacColumnError(error)) throw error;
+      rbacColumnsSupportedInSupabase = false;
+    }
+    const { data, error } = await adminClient
+      .from('admin_users')
+      .select(
+        'id, username, display_name, password_salt, password_hash, is_active, last_login_at, created_at, updated_at'
+      )
+      .eq('id', id)
+      .maybeSingle();
+    if (error) throw error;
+    return (data as DbAdminUserRow | null) ?? null;
+  }
+  return null;
+}
+
+async function getCachedDbUserState(uid: string): Promise<CachedDbUserState | null> {
+  const cached = userStateCache.get(uid);
+  if (cached && Date.now() - cached.checkedAt < USER_STATE_CACHE_TTL_MS) {
+    return cached;
+  }
+  try {
+    const row = await findDbAdminById(uid);
+    if (!row) {
+      userStateCache.delete(uid);
+      return null;
+    }
+    const fallbackOwner = rbacColumnsSupportedInSupabase === false && !getEnvAdminCredentials();
+    const norm = normalizeDbRowPermissions(row, fallbackOwner);
+    const state: CachedDbUserState = {
+      isActive: Boolean(row.is_active),
+      isOwner: norm.isOwner,
+      permissions: norm.permissions,
+      tokenVersion: norm.tokenVersion,
+      checkedAt: Date.now(),
+    };
+    userStateCache.set(uid, state);
+    return state;
+  } catch {
+    // On transient DB hiccup, keep cached state if any; otherwise deny safely
+    return cached ?? null;
+  }
 }
 
 async function touchDbAdminLastLogin(id: string): Promise<void> {
@@ -406,20 +629,26 @@ async function touchDbAdminLastLogin(id: string): Promise<void> {
 async function createDbAdminUser(
   username: string,
   password: string,
-  displayName: string
+  displayName: string,
+  options?: { isOwner?: boolean; permissions?: AdminPermission[] }
 ): Promise<AdminUserPublic> {
   const { salt, hashHex } = hashPasswordScrypt(password);
   const now = Date.now();
+  const isOwner = Boolean(options?.isOwner);
+  const permissions = isOwner
+    ? [...ALL_ADMIN_PERMISSIONS]
+    : sanitizePermissions(options?.permissions);
   const pgPool = getAuthPgPool();
   const adminClient = getAuthServiceRoleClient();
   if (pgPool) {
+    await ensureAdminUsersColumnsPg(pgPool);
     const res = await pgPool.query<DbAdminUserRow>(
       `insert into public.admin_users (
-         username, display_name, password_salt, password_hash, is_active, created_at, updated_at
+         username, display_name, password_salt, password_hash, is_active, permissions, is_owner, token_version, created_at, updated_at
        )
-       values ($1, $2, $3, $4, true, $5, $5)
-       returning id, username, display_name, password_salt, password_hash, is_active, last_login_at, created_at, updated_at`,
-      [username, displayName, salt, hashHex, now]
+       values ($1, $2, $3, $4, true, $5::text[], $6, 1, $7, $7)
+       returning id, username, display_name, password_salt, password_hash, is_active, permissions, is_owner, token_version, last_login_at, created_at, updated_at`,
+      [username, displayName, salt, hashHex, permissions, isOwner, now]
     );
     cachedHasDbUsers = { value: true, checkedAt: Date.now() };
     return mapAdminUserPublic(res.rows[0]);
@@ -433,14 +662,26 @@ async function createDbAdminUser(
         password_salt: salt,
         password_hash: hashHex,
         is_active: true,
+        permissions,
+        is_owner: isOwner,
+        token_version: 1,
         created_at: now,
         updated_at: now,
       })
       .select(
-        'id, username, display_name, password_salt, password_hash, is_active, last_login_at, created_at, updated_at'
+        'id, username, display_name, password_salt, password_hash, is_active, permissions, is_owner, token_version, last_login_at, created_at, updated_at'
       )
       .single();
-    if (error) throw error;
+    if (error) {
+      if (isMissingRbacColumnError(error)) {
+        rbacColumnsSupportedInSupabase = false;
+        throw new Error(
+          'Bảng public.admin_users thiếu cột phân quyền (permissions, is_owner, token_version). Hãy chạy lại file supabase/shared_schema.sql trong SQL Editor.'
+        );
+      }
+      throw error;
+    }
+    rbacColumnsSupportedInSupabase = true;
     cachedHasDbUsers = { value: true, checkedAt: Date.now() };
     return mapAdminUserPublic(data as DbAdminUserRow);
   }
@@ -451,14 +692,30 @@ async function listDbAdminUsers(): Promise<AdminUserPublic[]> {
   const pgPool = getAuthPgPool();
   const adminClient = getAuthServiceRoleClient();
   if (pgPool) {
+    await ensureAdminUsersColumnsPg(pgPool);
     const res = await pgPool.query<DbAdminUserRow>(
-      `select id, username, display_name, password_salt, password_hash, is_active, last_login_at, created_at, updated_at
+      `select id, username, display_name, password_salt, password_hash, is_active, permissions, is_owner, token_version, last_login_at, created_at, updated_at
        from public.admin_users
-       order by created_at asc`
+       order by is_owner desc, created_at asc`
     );
-    return res.rows.map(mapAdminUserPublic);
+    return res.rows.map((row) => mapAdminUserPublic(row));
   }
   if (adminClient) {
+    if (rbacColumnsSupportedInSupabase !== false) {
+      const { data, error } = await adminClient
+        .from('admin_users')
+        .select(
+          'id, username, display_name, password_salt, password_hash, is_active, permissions, is_owner, token_version, last_login_at, created_at, updated_at'
+        )
+        .order('is_owner', { ascending: false })
+        .order('created_at', { ascending: true });
+      if (!error) {
+        rbacColumnsSupportedInSupabase = true;
+        return ((data || []) as DbAdminUserRow[]).map((row) => mapAdminUserPublic(row));
+      }
+      if (!isMissingRbacColumnError(error)) throw error;
+      rbacColumnsSupportedInSupabase = false;
+    }
     const { data, error } = await adminClient
       .from('admin_users')
       .select(
@@ -466,7 +723,9 @@ async function listDbAdminUsers(): Promise<AdminUserPublic[]> {
       )
       .order('created_at', { ascending: true });
     if (error) throw error;
-    return ((data || []) as DbAdminUserRow[]).map(mapAdminUserPublic);
+    const rows = (data || []) as DbAdminUserRow[];
+    const noEnv = !getEnvAdminCredentials();
+    return rows.map((row, idx) => mapAdminUserPublic(row, noEnv && idx === 0));
   }
   throw new Error('Chưa cấu hình kết nối database phía máy chủ.');
 }
@@ -496,6 +755,11 @@ function extractAdminToken(req: AuthRequestLike): string | null {
   return null;
 }
 
+/**
+ * Synchronous HMAC token verification (< 1ms).
+ * For legacy tokens issued before RBAC rollout (missing `own`/`perms`), grants full owner rights
+ * only when source is 'env' or 'claimed' (or missing source from old single-admin setup).
+ */
 export function verifyAdminToken(req: AuthRequestLike): VerifiedAdminSession | null {
   if (!isAdminConfigured()) return null;
 
@@ -523,6 +787,9 @@ export function verifyAdminToken(req: AuthRequestLike): VerifiedAdminSession | n
       role?: unknown;
       uid?: unknown;
       src?: unknown;
+      own?: unknown;
+      perms?: unknown;
+      tv?: unknown;
       exp?: unknown;
     };
     if (
@@ -532,13 +799,30 @@ export function verifyAdminToken(req: AuthRequestLike): VerifiedAdminSession | n
       typeof parsed.exp === 'number' &&
       parsed.exp > Date.now()
     ) {
+      const source =
+        parsed.src === 'env' || parsed.src === 'db' || parsed.src === 'claimed'
+          ? parsed.src
+          : undefined;
+      const isOwner =
+        source === 'env' || source === 'claimed'
+          ? true
+          : typeof parsed.own === 'boolean'
+          ? parsed.own
+          : false;
+      const permissions = isOwner
+        ? [...ALL_ADMIN_PERMISSIONS]
+        : sanitizePermissions(parsed.perms);
+      const tvNum = Number(parsed.tv);
+      const tokenVersion = Number.isFinite(tvNum) && tvNum >= 1 ? Math.floor(tvNum) : 1;
+
       return {
         username: parsed.sub,
         expiresAt: parsed.exp,
         ...(typeof parsed.uid === 'string' ? { uid: parsed.uid } : {}),
-        ...(parsed.src === 'env' || parsed.src === 'db' || parsed.src === 'claimed'
-          ? { source: parsed.src }
-          : {}),
+        ...(source ? { source } : {}),
+        isOwner,
+        permissions,
+        tokenVersion,
       };
     }
   } catch {
@@ -546,6 +830,52 @@ export function verifyAdminToken(req: AuthRequestLike): VerifiedAdminSession | n
   }
 
   return null;
+}
+
+/**
+ * Verifies token signature AND validates live DB permissions/active state through a 30s RAM cache.
+ * When owner updates permissions, locks, or deletes a user, cache is invalidated immediately so
+ * changes take effect right away with near-zero DB overhead.
+ */
+export async function verifyAdminSessionFresh(
+  req: AuthRequestLike
+): Promise<{ session: VerifiedAdminSession | null; code?: 'PERMISSION_CHANGED' }> {
+  const tokenSession = verifyAdminToken(req);
+  if (!tokenSession) return { session: null };
+
+  if (
+    tokenSession.source === 'env' ||
+    tokenSession.source === 'claimed' ||
+    !tokenSession.uid
+  ) {
+    return { session: tokenSession };
+  }
+
+  const live = await getCachedDbUserState(tokenSession.uid);
+  if (!live || !live.isActive) {
+    return { session: null };
+  }
+
+  if (live.tokenVersion !== tokenSession.tokenVersion) {
+    return {
+      session: {
+        ...tokenSession,
+        isOwner: live.isOwner,
+        permissions: live.isOwner ? [...ALL_ADMIN_PERMISSIONS] : live.permissions,
+        tokenVersion: live.tokenVersion,
+      },
+      code: 'PERMISSION_CHANGED',
+    };
+  }
+
+  return {
+    session: {
+      ...tokenSession,
+      isOwner: live.isOwner,
+      permissions: live.isOwner ? [...ALL_ADMIN_PERMISSIONS] : live.permissions,
+      tokenVersion: live.tokenVersion,
+    },
+  };
 }
 
 export function requireAdminAuth(
@@ -564,12 +894,86 @@ export function requireAdminAuth(
   if (!session) {
     res.status(401).json({
       error:
-        'Phiên đăng nhập Admin đã hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại tài khoản Admin.',
+        'Phiên đăng nhập đã hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại.',
       code: 'ADMIN_AUTH_REQUIRED',
     });
     return null;
   }
   return session;
+}
+
+export async function requireAdminSessionFresh(
+  req: AuthRequestLike,
+  res: AuthResponseLike
+): Promise<VerifiedAdminSession | null> {
+  if (!isAdminConfigured()) {
+    res.status(401).json({
+      error:
+        'Máy chủ chưa cấu hình ADMIN_USERNAME / ADMIN_PASSWORD hoặc phiên thiết lập tạm đã khởi động lại. Vui lòng đăng nhập Admin lại.',
+      code: 'ADMIN_NOT_CONFIGURED',
+    });
+    return null;
+  }
+  const { session } = await verifyAdminSessionFresh(req);
+  if (!session) {
+    res.status(401).json({
+      error:
+        'Phiên đăng nhập đã hết hạn, bị khóa hoặc không hợp lệ. Vui lòng đăng nhập lại.',
+      code: 'ADMIN_AUTH_REQUIRED',
+    });
+    return null;
+  }
+  return session;
+}
+
+export async function requireAdminPermission(
+  req: AuthRequestLike,
+  res: AuthResponseLike,
+  required: AdminPermission | readonly AdminPermission[]
+): Promise<VerifiedAdminSession | null> {
+  const session = await requireAdminSessionFresh(req, res);
+  if (!session) return null;
+
+  const list: AdminPermission[] = Array.isArray(required)
+    ? [...required]
+    : [required as AdminPermission];
+  if (hasAnySessionPermission(session, list)) {
+    return session;
+  }
+
+  const labelMap: Record<AdminPermission, string> = {
+    editor: 'Biên tập',
+    translator: 'Dịch thuật',
+    api: 'Cấu hình API',
+  };
+  const needed = list.map((p) => labelMap[p] || p).join(' hoặc ');
+  res.status(403).json({
+    error: `Tài khoản này chưa được cấp quyền "${needed}". Vui lòng liên hệ tài khoản Admin mặc định để bật quyền.`,
+    code: 'PERMISSION_DENIED',
+    required: list,
+    permissions: session.permissions,
+    isOwner: session.isOwner,
+  });
+  return null;
+}
+
+export async function requireAdminOwner(
+  req: AuthRequestLike,
+  res: AuthResponseLike
+): Promise<VerifiedAdminSession | null> {
+  const session = await requireAdminSessionFresh(req, res);
+  if (!session) return null;
+
+  if (session.isOwner) return session;
+
+  res.status(403).json({
+    error:
+      'Chỉ tài khoản Admin mặc định (tối cao) mới có quyền quản lý tài khoản và phân quyền.',
+    code: 'OWNER_ONLY',
+    permissions: session.permissions,
+    isOwner: false,
+  });
+  return null;
 }
 
 export async function handleAdminStatusRequest(
@@ -585,7 +989,7 @@ export async function handleAdminStatusRequest(
   const dbHasUsers = await hasAnyDbAdminUsers();
   const claimed = !envConfigured && !dbHasUsers && Boolean(getClaimedCredential());
   const needsSetup = !envConfigured && !dbHasUsers && !claimed;
-  const session = verifyAdminToken(req);
+  const { session, code } = await verifyAdminSessionFresh(req);
 
   res.status(200).json({
     needsSetup,
@@ -593,7 +997,14 @@ export async function handleAdminStatusRequest(
     dbUsersConfigured: dbHasUsers,
     authenticated: Boolean(session),
     username: session?.username ?? null,
+    isOwner: session?.isOwner ?? false,
+    permissions: session
+      ? session.isOwner
+        ? [...ALL_ADMIN_PERMISSIONS]
+        : session.permissions
+      : [],
     expiresAt: session?.expiresAt ?? null,
+    ...(code ? { permissionChanged: true } : {}),
   });
 }
 
@@ -627,17 +1038,25 @@ export async function handleAdminSetupRequest(
     return;
   }
 
-  // Prefer persisting the first admin account permanently inside public.admin_users if available
+  // First admin created during setup is permanently the immutable owner
   if (hasAdminDbBackend()) {
     try {
-      const created = await createDbAdminUser(username, password, 'Quản trị viên');
+      const created = await createDbAdminUser(username, password, 'Admin mặc định', {
+        isOwner: true,
+        permissions: [...ALL_ADMIN_PERMISSIONS],
+      });
       const { token, expiresAt } = issueAdminToken(created.username, {
         uid: created.id,
         source: 'db',
+        isOwner: true,
+        permissions: [...ALL_ADMIN_PERMISSIONS],
+        tokenVersion: 1,
       });
       res.status(201).json({
         token,
         username: created.username,
+        isOwner: true,
+        permissions: [...ALL_ADMIN_PERMISSIONS],
         expiresAt,
         needsSetup: false,
       });
@@ -662,10 +1081,17 @@ export async function handleAdminSetupRequest(
     createdAt: Date.now(),
   });
 
-  const { token, expiresAt } = issueAdminToken(username, { source: 'claimed' });
+  const { token, expiresAt } = issueAdminToken(username, {
+    source: 'claimed',
+    isOwner: true,
+    permissions: [...ALL_ADMIN_PERMISSIONS],
+    tokenVersion: 1,
+  });
   res.status(201).json({
     token,
     username,
+    isOwner: true,
+    permissions: [...ALL_ADMIN_PERMISSIONS],
     expiresAt,
     needsSetup: false,
   });
@@ -685,52 +1111,81 @@ export async function handleAdminLoginRequest(
   const password = typeof body.password === 'string' ? body.password : '';
 
   if (!username || !password) {
-    res.status(400).json({ error: 'Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu Admin.' });
+    res.status(400).json({ error: 'Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.' });
     return;
   }
 
-  // 1. Check master env account first (never locks out owner)
+  // 1. Master env account always holds immutable full owner permissions
   const envCreds = getEnvAdminCredentials();
   if (envCreds) {
     const userOk = timingSafeStringEqual(username, envCreds.username);
     const passOk = timingSafeStringEqual(password, envCreds.password);
     if (userOk && passOk) {
-      const { token, expiresAt } = issueAdminToken(envCreds.username, { source: 'env' });
-      res.status(200).json({ token, username: envCreds.username, expiresAt });
+      const { token, expiresAt } = issueAdminToken(envCreds.username, {
+        source: 'env',
+        isOwner: true,
+        permissions: [...ALL_ADMIN_PERMISSIONS],
+        tokenVersion: 1,
+      });
+      res.status(200).json({
+        token,
+        username: envCreds.username,
+        isOwner: true,
+        permissions: [...ALL_ADMIN_PERMISSIONS],
+        expiresAt,
+      });
       return;
     }
   }
 
-  // 2. Check multi-admin accounts stored in Supabase (`public.admin_users`)
+  // 2. DB accounts stored in Supabase (`public.admin_users`)
   if (hasAdminDbBackend()) {
     try {
       const dbUser = await findDbAdminByUsername(username);
       if (dbUser) {
         if (!dbUser.is_active) {
-          res.status(403).json({ error: 'Tài khoản Admin này hiện đang bị tạm khóa.' });
+          res.status(403).json({ error: 'Tài khoản này hiện đang bị tạm khóa.' });
           return;
         }
         const passOk = verifyPasswordScrypt(password, dbUser.password_salt, dbUser.password_hash);
         if (!passOk) {
-          res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu Admin không chính xác.' });
+          res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu không chính xác.' });
           return;
         }
+        const fallbackOwner = rbacColumnsSupportedInSupabase === false && !envCreds;
+        const norm = normalizeDbRowPermissions(dbUser, fallbackOwner);
         void touchDbAdminLastLogin(dbUser.id);
+        userStateCache.set(dbUser.id, {
+          isActive: true,
+          isOwner: norm.isOwner,
+          permissions: norm.permissions,
+          tokenVersion: norm.tokenVersion,
+          checkedAt: Date.now(),
+        });
         const { token, expiresAt } = issueAdminToken(dbUser.username, {
           uid: dbUser.id,
           source: 'db',
+          isOwner: norm.isOwner,
+          permissions: norm.permissions,
+          tokenVersion: norm.tokenVersion,
         });
-        res.status(200).json({ token, username: dbUser.username, expiresAt });
+        res.status(200).json({
+          token,
+          username: dbUser.username,
+          isOwner: norm.isOwner,
+          permissions: norm.permissions,
+          expiresAt,
+        });
         return;
       }
       if (envCreds || (await hasAnyDbAdminUsers())) {
-        res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu Admin không chính xác.' });
+        res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu không chính xác.' });
         return;
       }
     } catch (err) {
       if (!isMissingAdminUsersTableError(err)) {
         res.status(500).json({
-          error: err instanceof Error ? err.message : 'Lỗi kiểm tra tài khoản Admin.',
+          error: err instanceof Error ? err.message : 'Lỗi kiểm tra tài khoản.',
         });
         return;
       }
@@ -738,7 +1193,7 @@ export async function handleAdminLoginRequest(
   }
 
   if (envCreds) {
-    res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu Admin không chính xác.' });
+    res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu không chính xác.' });
     return;
   }
 
@@ -755,20 +1210,38 @@ export async function handleAdminLoginRequest(
   const userOk = timingSafeStringEqual(username, claimed.username);
   const passOk = verifyPasswordScrypt(password, claimed.salt, claimed.hashHex);
   if (!userOk || !passOk) {
-    res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu Admin không chính xác.' });
+    res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu không chính xác.' });
     return;
   }
 
-  const { token, expiresAt } = issueAdminToken(claimed.username, { source: 'claimed' });
-  res.status(200).json({ token, username: claimed.username, expiresAt });
+  const { token, expiresAt } = issueAdminToken(claimed.username, {
+    source: 'claimed',
+    isOwner: true,
+    permissions: [...ALL_ADMIN_PERMISSIONS],
+    tokenVersion: 1,
+  });
+  res.status(200).json({
+    token,
+    username: claimed.username,
+    isOwner: true,
+    permissions: [...ALL_ADMIN_PERMISSIONS],
+    expiresAt,
+  });
 }
 
 type AdminUsersActionBody = {
-  action?: 'list' | 'create' | 'reset_password' | 'toggle_active' | 'delete';
+  action?:
+    | 'list'
+    | 'create'
+    | 'update_permissions'
+    | 'reset_password'
+    | 'toggle_active'
+    | 'delete';
   id?: string;
   username?: string;
   displayName?: string;
   password?: string;
+  permissions?: unknown;
   isActive?: boolean;
 };
 
@@ -781,14 +1254,15 @@ export async function handleAdminUsersRequest(
     return;
   }
 
-  const session = requireAdminAuth(req, res);
+  // Strictly immutable owner only — even users with 'api' permission cannot manage roles/users
+  const session = await requireAdminOwner(req, res);
   if (!session) return;
 
   const envCreds = getEnvAdminCredentials();
   if (!hasAdminDbBackend()) {
     res.status(501).json({
       error:
-        'Máy chủ chưa cấu hình DATABASE_URL hoặc SUPABASE_SERVICE_ROLE_KEY để quản lý nhiều tài khoản Admin.',
+        'Máy chủ chưa cấu hình DATABASE_URL hoặc SUPABASE_SERVICE_ROLE_KEY để quản lý nhiều tài khoản.',
       code: 'ADMIN_DB_UNAVAILABLE',
     });
     return;
@@ -802,6 +1276,7 @@ export async function handleAdminUsersRequest(
       const users = await listDbAdminUsers();
       res.status(200).json({
         schemaMissing: false,
+        rbacColumnsMissing: rbacColumnsSupportedInSupabase === false,
         envMasterUsername: envCreds?.username ?? null,
         currentUsername: session.username,
         currentUid: session.uid ?? null,
@@ -815,6 +1290,7 @@ export async function handleAdminUsersRequest(
       const displayName =
         typeof body.displayName === 'string' ? body.displayName.trim().slice(0, 80) : '';
       const password = typeof body.password === 'string' ? body.password : '';
+      const permissions = sanitizePermissions(body.permissions);
 
       if (!USERNAME_RE.test(username)) {
         res.status(400).json({
@@ -834,19 +1310,100 @@ export async function handleAdminUsersRequest(
         return;
       }
 
-      const created = await createDbAdminUser(username, password, displayName);
+      const created = await createDbAdminUser(username, password, displayName, {
+        isOwner: false,
+        permissions,
+      });
       res.status(201).json({ user: created });
       return;
     }
 
     const targetId = typeof body.id === 'string' ? body.id.trim() : '';
     if (!targetId) {
-      res.status(400).json({ error: 'Thiếu id tài khoản Admin.' });
+      res.status(400).json({ error: 'Thiếu id tài khoản.' });
+      return;
+    }
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetId)) {
+      res.status(400).json({ error: 'Id tài khoản không hợp lệ.' });
       return;
     }
 
+    const targetRow = await findDbAdminById(targetId);
+    if (!targetRow) {
+      res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
+      return;
+    }
+
+    const targetIsOwner = Boolean(targetRow.is_owner);
     const pgPool = getAuthPgPool();
     const adminClient = getAuthServiceRoleClient();
+
+    if (action === 'update_permissions') {
+      if (targetIsOwner) {
+        res.status(403).json({
+          error:
+            'Tài khoản Admin mặc định (tối cao) luôn có toàn bộ quyền và không thể chỉnh sửa hoặc loại bỏ quyền.',
+        });
+        return;
+      }
+      const nextPermissions = sanitizePermissions(body.permissions);
+      const nextTv = Math.max(1, Number(targetRow.token_version) || 1) + 1;
+      const now = Date.now();
+
+      if (pgPool) {
+        await ensureAdminUsersColumnsPg(pgPool);
+        const result = await pgPool.query<DbAdminUserRow>(
+          `update public.admin_users
+             set permissions = $2::text[],
+                 token_version = $3,
+                 updated_at = $4
+           where id = $1::uuid and is_owner = false
+           returning id, username, display_name, password_salt, password_hash, is_active, permissions, is_owner, token_version, last_login_at, created_at, updated_at`,
+          [targetId, nextPermissions, nextTv, now]
+        );
+        if (result.rows.length === 0) {
+          res.status(403).json({ error: 'Không thể chỉnh sửa quyền tài khoản Admin mặc định.' });
+          return;
+        }
+        invalidateAdminUserCache(targetId);
+        res.status(200).json({ user: mapAdminUserPublic(result.rows[0]) });
+        return;
+      }
+
+      if (adminClient) {
+        const { data, error } = await adminClient
+          .from('admin_users')
+          .update({
+            permissions: nextPermissions,
+            token_version: nextTv,
+            updated_at: now,
+          })
+          .eq('id', targetId)
+          .eq('is_owner', false)
+          .select(
+            'id, username, display_name, password_salt, password_hash, is_active, permissions, is_owner, token_version, last_login_at, created_at, updated_at'
+          )
+          .maybeSingle();
+        if (error) {
+          if (isMissingRbacColumnError(error)) {
+            res.status(409).json({
+              error:
+                'Bảng public.admin_users thiếu cột phân quyền. Hãy chạy lại file supabase/shared_schema.sql trong SQL Editor.',
+              code: 'SCHEMA_MISSING',
+            });
+            return;
+          }
+          throw error;
+        }
+        if (!data) {
+          res.status(403).json({ error: 'Không thể chỉnh sửa quyền tài khoản Admin mặc định.' });
+          return;
+        }
+        invalidateAdminUserCache(targetId);
+        res.status(200).json({ user: mapAdminUserPublic(data as DbAdminUserRow) });
+        return;
+      }
+    }
 
     if (action === 'reset_password') {
       const password = typeof body.password === 'string' ? body.password : '';
@@ -855,34 +1412,40 @@ export async function handleAdminUsersRequest(
         return;
       }
       const { salt, hashHex } = hashPasswordScrypt(password);
+      const nextTv = Math.max(1, Number(targetRow.token_version) || 1) + 1;
       const now = Date.now();
       if (pgPool) {
-        const result = await pgPool.query(
-          `update public.admin_users set password_salt = $2, password_hash = $3, updated_at = $4 where id = $1::uuid`,
-          [targetId, salt, hashHex, now]
+        await ensureAdminUsersColumnsPg(pgPool);
+        await pgPool.query(
+          `update public.admin_users set password_salt = $2, password_hash = $3, token_version = $4, updated_at = $5 where id = $1::uuid`,
+          [targetId, salt, hashHex, nextTv, now]
         );
-        if ((result.rowCount || 0) === 0) {
-          res.status(404).json({ error: 'Không tìm thấy tài khoản Admin.' });
-          return;
-        }
       } else if (adminClient) {
-        const { data, error } = await adminClient
+        const updatePayload: Record<string, unknown> = {
+          password_salt: salt,
+          password_hash: hashHex,
+          updated_at: now,
+          ...(rbacColumnsSupportedInSupabase !== false ? { token_version: nextTv } : {}),
+        };
+        const { error } = await adminClient
           .from('admin_users')
-          .update({ password_salt: salt, password_hash: hashHex, updated_at: now })
-          .eq('id', targetId)
-          .select('id');
+          .update(updatePayload)
+          .eq('id', targetId);
         if (error) throw error;
-        if (!data || data.length === 0) {
-          res.status(404).json({ error: 'Không tìm thấy tài khoản Admin.' });
-          return;
-        }
       }
+      invalidateAdminUserCache(targetId);
       res.status(200).json({ updated: true });
       return;
     }
 
     if (action === 'toggle_active') {
       const nextActive = Boolean(body.isActive);
+      if (!nextActive && targetIsOwner) {
+        res.status(403).json({
+          error: 'Không thể tạm khóa tài khoản Admin mặc định (tối cao).',
+        });
+        return;
+      }
       if (!nextActive && session.uid === targetId) {
         res.status(400).json({ error: 'Không thể tự khóa tài khoản đang đăng nhập.' });
         return;
@@ -892,30 +1455,44 @@ export async function handleAdminUsersRequest(
         const remainingActive = allUsers.filter((u) => u.isActive && u.id !== targetId);
         if (remainingActive.length === 0) {
           res.status(400).json({
-            error: 'Phải giữ lại ít nhất 1 tài khoản Admin đang hoạt động.',
+            error: 'Phải giữ lại ít nhất 1 tài khoản đang hoạt động.',
           });
           return;
         }
       }
+      const nextTv = Math.max(1, Number(targetRow.token_version) || 1) + 1;
       const now = Date.now();
       if (pgPool) {
+        await ensureAdminUsersColumnsPg(pgPool);
         await pgPool.query(
-          `update public.admin_users set is_active = $2, updated_at = $3 where id = $1::uuid`,
-          [targetId, nextActive, now]
+          `update public.admin_users set is_active = $2, token_version = $3, updated_at = $4 where id = $1::uuid`,
+          [targetId, nextActive, nextTv, now]
         );
       } else if (adminClient) {
+        const updatePayload: Record<string, unknown> = {
+          is_active: nextActive,
+          updated_at: now,
+          ...(rbacColumnsSupportedInSupabase !== false ? { token_version: nextTv } : {}),
+        };
         const { error } = await adminClient
           .from('admin_users')
-          .update({ is_active: nextActive, updated_at: now })
+          .update(updatePayload)
           .eq('id', targetId);
         if (error) throw error;
       }
+      invalidateAdminUserCache(targetId);
       cachedHasDbUsers = null;
       res.status(200).json({ updated: true, isActive: nextActive });
       return;
     }
 
     if (action === 'delete') {
+      if (targetIsOwner) {
+        res.status(403).json({
+          error: 'Không thể xóa tài khoản Admin mặc định (tối cao).',
+        });
+        return;
+      }
       if (session.uid === targetId) {
         res.status(400).json({ error: 'Không thể tự xóa tài khoản đang đăng nhập.' });
         return;
@@ -925,17 +1502,24 @@ export async function handleAdminUsersRequest(
         const remainingActive = allUsers.filter((u) => u.isActive && u.id !== targetId);
         if (remainingActive.length === 0) {
           res.status(400).json({
-            error: 'Phải giữ lại ít nhất 1 tài khoản Admin đang hoạt động.',
+            error: 'Phải giữ lại ít nhất 1 tài khoản đang hoạt động.',
           });
           return;
         }
       }
       if (pgPool) {
-        await pgPool.query(`delete from public.admin_users where id = $1::uuid`, [targetId]);
+        await pgPool.query(`delete from public.admin_users where id = $1::uuid and is_owner = false`, [
+          targetId,
+        ]);
       } else if (adminClient) {
-        const { error } = await adminClient.from('admin_users').delete().eq('id', targetId);
+        const { error } = await adminClient
+          .from('admin_users')
+          .delete()
+          .eq('id', targetId)
+          .eq('is_owner', false);
         if (error) throw error;
       }
+      invalidateAdminUserCache(targetId);
       cachedHasDbUsers = null;
       res.status(200).json({ deleted: true });
       return;

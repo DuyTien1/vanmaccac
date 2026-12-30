@@ -121,3 +121,29 @@ export async function removeCustomFont(id: string): Promise<void> {
     // ignore
   }
 }
+
+const OPTIONAL_FONT_URLS: Record<string, string> = {
+  lora: 'https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap',
+  merriweather: 'https://fonts.googleapis.com/css2?family=Merriweather:ital,wght@0,400;0,700;1,400&display=swap',
+  'eb-garamond': 'https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap',
+  'source-serif': 'https://fonts.googleapis.com/css2?family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&display=swap',
+  jakarta: 'https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap',
+};
+
+const injectedBuiltinFonts = new Set<string>();
+
+export function ensureBuiltinFontLoaded(fontId: string): void {
+  if (typeof document === 'undefined' || !fontId) return;
+  if (injectedBuiltinFonts.has(fontId)) return;
+  const href = OPTIONAL_FONT_URLS[fontId];
+  if (!href) return;
+  injectedBuiltinFonts.add(fontId);
+  const existing = document.querySelector(`link[data-vmc-font="${fontId}"]`);
+  if (existing) return;
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = href;
+  link.setAttribute('data-vmc-font', fontId);
+  document.head.appendChild(link);
+}
+

@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import type { Chapter, Novel } from '../types/xianxia';
 import { normalizeCjkPunctuation, stripParentheticalHanziNotes } from './hanziScanner';
 
@@ -196,6 +195,7 @@ export async function exportAsEpub(novel: Novel, opts: ExportOptions): Promise<n
     readyChapters.push({ chapter: ch, body });
   }
 
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   // OCF spec: mimetype MUST be first and MUST be stored uncompressed
   zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });

@@ -3,7 +3,7 @@ import type { Chapter } from '../types/xianxia';
 const CACHE_DB_NAME = 'vanmaccac_chapter_cache_v1';
 const CACHE_STORE_NAME = 'chapters';
 const CACHE_DB_VERSION = 1;
-const MAX_CACHED_CHAPTERS = 800;
+const MAX_CACHED_CHAPTERS = 1200;
 
 export interface CachedChapterRecord {
   key: string;
@@ -19,6 +19,7 @@ export interface CachedChapterRecord {
   hasTranslated: boolean;
   rawChapterId?: number;
   sourceUrl?: string;
+  pinned?: boolean;
   updatedAt: number;
   cachedAt: number;
 }
@@ -49,7 +50,14 @@ function openCacheDb(): Promise<IDBDatabase> {
         store.createIndex('by_cached_at', 'cachedAt', { unique: false });
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      resolve(db);
+    };
     req.onerror = () => {
       dbPromise = null;
       reject(req.error ?? new Error('Failed to open chapter cache DB'));
@@ -78,7 +86,8 @@ export async function getCachedChapter(
 
 export async function putCachedChapters(
   novelId: string,
-  chapters: Chapter[]
+  chapters: Chapter[],
+  options?: { pinned?: boolean }
 ): Promise<void> {
   if (!isIdbAvailable() || !novelId || chapters.length === 0) return;
   try {
@@ -108,6 +117,7 @@ export async function putCachedChapters(
           hasTranslated: ch.hasTranslated ?? hasTransText,
           ...(typeof ch.rawChapterId === 'number' ? { rawChapterId: ch.rawChapterId } : {}),
           ...(ch.sourceUrl ? { sourceUrl: ch.sourceUrl } : {}),
+          ...(options?.pinned ? { pinned: true } : {}),
           updatedAt: ch.updatedAt || now,
           cachedAt: now,
         };
@@ -118,7 +128,6 @@ export async function putCachedChapters(
       tx.onabort = () => resolve();
     });
 
-    // Opportunistically prune oldest entries if cache grows beyond limit
     void pruneOldestCachedChapters(db);
   } catch {
     // Cache is best-effort
@@ -127,9 +136,39 @@ export async function putCachedChapters(
 
 export async function putCachedChapter(
   novelId: string,
-  chapter: Chapter
+  chapter: Chapter,
+  options?: { pinned?: boolean }
 ): Promise<void> {
-  await putCachedChapters(novelId, [chapter]);
+  await putCachedChapters(novelId, [chapter], options);
+}
+
+export async function pinCachedChapter(novelId: string, chapterId: string): Promise<void> {
+  if (!isIdbAvailable() || !novelId || !chapterId) return;
+  try {
+    const existing = await getCachedChapter(novelId, chapterId);
+    if (!existing || existing.pinned) return;
+    const db = await openCacheDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(CACHE_STORE_NAME, 'readwrite');
+      tx.objectStore(CACHE_STORE_NAME).put({ ...existing, pinned: true, cachedAt: Date.now() });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // ignore
+  }
+}
+
+export async function getStorageUsageSummary(): Promise<{ usedMB: number; quotaMB: number } | null> {
+  if (typeof navigator === 'undefined' || !navigator.storage?.estimate) return null;
+  try {
+    const est = await navigator.storage.estimate();
+    const usedMB = Math.round(((est.usage || 0) / (1024 * 1024)) * 10) / 10;
+    const quotaMB = Math.round((est.quota || 0) / (1024 * 1024));
+    return { usedMB, quotaMB };
+  } catch {
+    return null;
+  }
 }
 
 async function pruneOldestCachedChapters(db: IDBDatabase): Promise<void> {
@@ -153,8 +192,12 @@ async function pruneOldestCachedChapters(db: IDBDatabase): Promise<void> {
             resolve();
             return;
           }
-          cursor.delete();
-          deleted += 1;
+          const rec = cursor.value as CachedChapterRecord | undefined;
+          // Preserve explicitly pinned offline chapters
+          if (!rec?.pinned) {
+            cursor.delete();
+            deleted += 1;
+          }
           cursor.continue();
         };
         cursorReq.onerror = () => resolve();

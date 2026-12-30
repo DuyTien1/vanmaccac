@@ -275,6 +275,8 @@ export type ReaderTextAlign = 'left' | 'justify';
 
 export type BilingualLayout = 'side-by-side' | 'interleaved';
 
+export type ReaderPageMode = 'scroll' | 'single' | 'double';
+
 export interface ReaderSettings {
   theme: ReaderThemeId;
   fontFamily: ReaderFontId;
@@ -288,11 +290,13 @@ export interface ReaderSettings {
   textIndent: boolean;
   dropCap: boolean;
   bilingualLayout: BilingualLayout;
+  pageMode: ReaderPageMode;
   highlightHanzi: boolean;
   showProgressBar: boolean;
   zenMode: boolean;
   autoScrollSpeed: number;
   autoScrollAutoNextChapter: boolean;
+  keepScreenAwake?: boolean;
 }
 
 export interface CustomFontMeta {

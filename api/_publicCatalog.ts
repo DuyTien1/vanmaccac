@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createHash } from 'crypto';
 import { Pool } from 'pg';
 import { verifyAdminToken } from './_adminAuth.ts';
 import type { ApiRequestLike, ApiResponseLike } from './_aiHandlers.ts';
@@ -121,6 +122,28 @@ function isSafeId(value: string, maxLen = 160): boolean {
   return value.length > 0 && value.length <= maxLen;
 }
 
+function sendJsonWithEtag(
+  req: ApiRequestLike,
+  res: ApiResponseLike,
+  payload: unknown,
+  cacheControl: string
+): void {
+  const json = JSON.stringify(payload);
+  const hash = createHash('sha1').update(json).digest('base64url').slice(0, 18);
+  const etag = `W/"${hash}"`;
+  res.setHeader?.('Cache-Control', cacheControl);
+  res.setHeader?.('ETag', etag);
+
+  const rawIfNoneMatch = req.headers?.['if-none-match'];
+  const ifNoneMatch = Array.isArray(rawIfNoneMatch) ? rawIfNoneMatch.join(',') : String(rawIfNoneMatch || '');
+  if (ifNoneMatch && ifNoneMatch.split(',').some((tag) => tag.trim() === etag || tag.trim() === '*')) {
+    res.status(304).json(undefined);
+    return;
+  }
+
+  res.status(200).json(payload);
+}
+
 function isMissingColumnError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const e = err as { code?: unknown; message?: unknown };
@@ -193,6 +216,7 @@ function mergeCatalogDuplicates(list: CatalogNovelDto[]): CatalogNovelDto[] {
 }
 
 async function handleCatalogPg(
+  req: ApiRequestLike,
   pool: Pool,
   res: ApiResponseLike
 ): Promise<void> {
@@ -297,8 +321,12 @@ async function handleCatalogPg(
     };
   });
 
-  res.setHeader?.('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=300');
-  res.status(200).json({ novels: mergeCatalogDuplicates(novels) });
+  sendJsonWithEtag(
+    req,
+    res,
+    { novels: mergeCatalogDuplicates(novels) },
+    'public, s-maxage=30, stale-while-revalidate=300'
+  );
 }
 
 async function resolveNovelAccessPg(
@@ -322,6 +350,7 @@ async function resolveNovelAccessPg(
 }
 
 async function handleTocPg(
+  req: ApiRequestLike,
   pool: Pool,
   novelId: string,
   isAdmin: boolean,
@@ -367,16 +396,20 @@ async function handleTocPg(
     });
   }
 
-  res.setHeader?.(
-    'Cache-Control',
+  const cacheControl =
     access.isPublished && !isAdmin
       ? 'public, s-maxage=30, stale-while-revalidate=180'
-      : 'private, no-store'
-  );
-  res.status(200).json({ novelId, chapters });
+      : 'private, no-store';
+  if (cacheControl.startsWith('public')) {
+    sendJsonWithEtag(req, res, { novelId, chapters }, cacheControl);
+  } else {
+    res.setHeader?.('Cache-Control', cacheControl);
+    res.status(200).json({ novelId, chapters });
+  }
 }
 
 async function handleSingleChapterPg(
+  req: ApiRequestLike,
   pool: Pool,
   novelId: string,
   chapterId: string,
@@ -431,13 +464,16 @@ async function handleSingleChapterPg(
     updatedAt: Number(r.updated_at) || Date.now(),
   };
 
-  res.setHeader?.(
-    'Cache-Control',
+  const cacheControl =
     access.isPublished && !isAdmin
       ? 'public, s-maxage=60, stale-while-revalidate=600'
-      : 'private, no-store'
-  );
-  res.status(200).json({ novelId, chapter });
+      : 'private, no-store';
+  if (cacheControl.startsWith('public')) {
+    sendJsonWithEtag(req, res, { novelId, chapter }, cacheControl);
+  } else {
+    res.setHeader?.('Cache-Control', cacheControl);
+    res.status(200).json({ novelId, chapter });
+  }
 }
 
 async function handleNovelFullPg(
@@ -512,6 +548,7 @@ async function handleNovelFullPg(
 }
 
 async function handleCatalogSupabaseFallback(
+  req: ApiRequestLike,
   client: SupabaseClient,
   res: ApiResponseLike
 ): Promise<void> {
@@ -625,8 +662,12 @@ async function handleCatalogSupabaseFallback(
     };
   });
 
-  res.setHeader?.('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=300');
-  res.status(200).json({ novels: mergeCatalogDuplicates(novels) });
+  sendJsonWithEtag(
+    req,
+    res,
+    { novels: mergeCatalogDuplicates(novels) },
+    'public, s-maxage=30, stale-while-revalidate=300'
+  );
 }
 
 export async function handlePublicCatalogRequest(
@@ -654,7 +695,7 @@ export async function handlePublicCatalogRequest(
   try {
     if (pool) {
       if (action === 'catalog') {
-        await handleCatalogPg(pool, res);
+        await handleCatalogPg(req, pool, res);
         return;
       }
       if (action === 'toc') {
@@ -662,7 +703,7 @@ export async function handlePublicCatalogRequest(
           res.status(400).json({ error: 'Thiếu hoặc sai mã truyện.' });
           return;
         }
-        await handleTocPg(pool, novelId, isAdmin, res);
+        await handleTocPg(req, pool, novelId, isAdmin, res);
         return;
       }
       if (action === 'chapter') {
@@ -670,7 +711,7 @@ export async function handlePublicCatalogRequest(
           res.status(400).json({ error: 'Thiếu hoặc sai mã truyện/chương.' });
           return;
         }
-        await handleSingleChapterPg(pool, novelId, chapterId, includeRaw, isAdmin, res);
+        await handleSingleChapterPg(req, pool, novelId, chapterId, includeRaw, isAdmin, res);
         return;
       }
       if (action === 'novel_full') {
@@ -687,7 +728,7 @@ export async function handlePublicCatalogRequest(
 
     const sb = getServiceRoleClient();
     if (sb && action === 'catalog') {
-      await handleCatalogSupabaseFallback(sb, res);
+      await handleCatalogSupabaseFallback(req, sb, res);
       return;
     }
 

@@ -1,7 +1,7 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { Pool } from 'pg';
 import type { ApiRequestLike, ApiResponseLike } from './_aiHandlers.ts';
-import { requireAdminAuth } from './_adminAuth.ts';
+import { requireAdminPermission } from './_adminAuth.ts';
 import { DEFAULT_WORKSPACE_USER_ID } from './_novelSync.ts';
 
 type JobStatus = 'pending' | 'locked' | 'done' | 'failed' | 'cancelled';
@@ -158,7 +158,7 @@ export async function handleJobQueueRequest(
     return;
   }
 
-  const session = requireAdminAuth(req, res);
+  const session = await requireAdminPermission(req, res, 'translator');
   if (!session) return;
 
   const body = parseBody(req);

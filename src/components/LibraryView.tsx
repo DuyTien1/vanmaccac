@@ -138,6 +138,8 @@ interface LibraryViewProps {
   isActive?: boolean;
   progressRevision?: number;
   isAdmin: boolean;
+  canTranslate?: boolean;
+  canConfigApi?: boolean;
   onOpenAdminLogin: () => void;
   novels: Novel[];
   catalogNovels?: Novel[];
@@ -189,6 +191,8 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
   isActive = true,
   progressRevision = 0,
   isAdmin,
+  canTranslate,
+  canConfigApi,
   onOpenAdminLogin,
   novels,
   catalogNovels = [],
@@ -229,6 +233,8 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
   onUpdateNovelTitle,
   onUpdateChapterTitles,
 }) => {
+  const hasTranslatePerm = canTranslate ?? isAdmin;
+  const hasConfigApiPerm = canConfigApi ?? isAdmin;
   const [confirmNovelId, setConfirmNovelId] = useState<string | null>(null);
   const [confirmChapterKey, setConfirmChapterKey] = useState<string | null>(null);
   const [selectModeNovelId, setSelectModeNovelId] = useState<string | null>(null);
@@ -1175,7 +1181,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
           </div>
         </div>
 
-        {isAdmin ? (
+        {hasTranslatePerm ? (
           <button
             type="button"
             onClick={() => onNavigateView('auditor')}
@@ -1307,7 +1313,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
               <img
                 src={
                   activeNovel?.coverImage ||
-                  '/src/assets/images/xianxia_mist_peaks_hero_1797084422081.jpg'
+                  '/src/assets/images/xianxia_mist_peaks_hero_1797084422081.webp'
                 }
                 alt={activeNovel?.title || 'Thủy mặc sơn thủy tiên hiệp'}
                 decoding="async"
@@ -1374,7 +1380,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                   <BookOpen className="w-4 h-4" />
                   <span>Đọc tiếp chương {activeChapter.number}</span>
                 </button>
-                {isAdmin && (
+                {hasTranslatePerm && (
                   <button
                     type="button"
                     onClick={() => onSelectChapter(activeNovel.id, activeChapter.id, 'auditor')}
@@ -1400,12 +1406,12 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
 
         {/* Right 2 Stacked Tendly Feature Cards (5 cols) */}
         <div className="lg:col-span-5 flex flex-col gap-5">
-          {isAdmin ? (
+          {hasTranslatePerm ? (
             <>
               <div className="tendly-card p-5 flex gap-4 items-center flex-1 group">
                 <div className="w-24 h-24 rounded-[14px] overflow-hidden border border-[var(--line)] bg-[var(--card-2)] shrink-0">
                   <img
-                    src="/src/assets/images/xianxia_pavilion_scrolls_1797084423509.jpg"
+                    src="/src/assets/images/xianxia_pavilion_scrolls_1797084423509.webp"
                     alt="Bàn thư phòng cổ điển"
                     loading="lazy"
                     decoding="async"
@@ -1440,7 +1446,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
               <div className="tendly-card p-5 flex gap-4 items-center flex-1 group">
                 <div className="w-24 h-24 rounded-[14px] overflow-hidden border border-[var(--line)] bg-[var(--card-2)] shrink-0">
                   <img
-                    src="/src/assets/images/xianxia_crane_clouds_1797084423224.jpg"
+                    src="/src/assets/images/xianxia_crane_clouds_1797084423224.webp"
                     alt="Tiên hạc bay giữa mây trắng"
                     loading="lazy"
                     decoding="async"
@@ -1483,7 +1489,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
               <div className="tendly-card p-5 flex gap-4 items-center flex-1">
                 <div className="w-24 h-24 rounded-[14px] overflow-hidden border border-[var(--line)] bg-[var(--card-2)] shrink-0">
                   <img
-                    src="/src/assets/images/xianxia_pavilion_scrolls_1797084423509.jpg"
+                    src="/src/assets/images/xianxia_pavilion_scrolls_1797084423509.webp"
                     alt="Không gian đọc truyện"
                     loading="lazy"
                     decoding="async"
@@ -1718,12 +1724,12 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                                   onSelectChapter(
                                     row.novel.id,
                                     row.novel.chapters[0].id,
-                                    row.leftoverChapters > 0 && isAdmin ? 'auditor' : 'reader'
+                                    row.leftoverChapters > 0 && hasTranslatePerm ? 'auditor' : 'reader'
                                   )
                                 }
                                 className="px-2.5 py-1 rounded-full border border-[var(--line-2)] text-[11px] font-semibold text-[var(--ink)] hover:bg-[var(--card)] cursor-pointer"
                               >
-                                {row.leftoverChapters > 0 && isAdmin ? 'Rà soát' : 'Mở truyện'}
+                                {row.leftoverChapters > 0 && hasTranslatePerm ? 'Rà soát' : 'Mở truyện'}
                               </button>
                             )}
                           </td>
@@ -2292,9 +2298,9 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                           </select>
                         </div>
 
-                        {isAdmin && (
+                        {(isAdmin || hasTranslatePerm) && (
                           <div className="flex flex-wrap items-center gap-1">
-                            {onOpenBatchNovel && (
+                            {hasTranslatePerm && onOpenBatchNovel && (
                               <button
                                 type="button"
                                 onClick={() => onOpenBatchNovel(novel.id)}
@@ -2305,7 +2311,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                                 <span>Dịch</span>
                               </button>
                             )}
-                            {firstChapter && (
+                            {hasTranslatePerm && firstChapter && (
                               <button
                                 type="button"
                                 onClick={() => onSelectChapter(novel.id, firstChapter.id, 'auditor')}
@@ -2688,7 +2694,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                                 <span>Đọc ngay</span>
                               </button>
                             )}
-                            {isAdmin && onOpenBatchNovel && (
+                            {hasTranslatePerm && onOpenBatchNovel && (
                               <button
                                 type="button"
                                 onClick={() => onOpenBatchNovel(novel.id)}
@@ -2699,7 +2705,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                                 <span>Dịch hàng loạt</span>
                               </button>
                             )}
-                            {isAdmin && novel.chapters[0] && (
+                            {hasTranslatePerm && novel.chapters[0] && (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -3364,7 +3370,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                                             </div>
                                           ) : (
                                             <div className="flex items-center gap-3 shrink-0">
-                                              {isAdmin && (
+                                              {hasTranslatePerm && (
                                                 <button
                                                   type="button"
                                                   onClick={() =>
@@ -3540,7 +3546,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                   <BookOpen className="w-3.5 h-3.5" />
                   <span>Đọc ngay</span>
                 </button>
-                {isAdmin && (
+                {hasTranslatePerm && (
                   <button
                     type="button"
                     onClick={() => onSelectChapter(activeNovel.id, activeChapter.id, 'auditor')}
@@ -3673,24 +3679,28 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                     {glossaryCount} mục
                   </span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigateView('batch')}
-                  className="w-full py-2.5 flex items-center justify-between text-[var(--ink)] hover:text-[var(--accent-text)] cursor-pointer"
-                >
-                  <span className="font-medium">Dịch Hàng Loạt AI</span>
-                  <span className="text-xs text-[var(--muted)] tabular-nums">
-                    {novelMetrics.grandTotalUntranslated} chương chờ
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigateView('settings')}
-                  className="w-full py-2.5 flex items-center justify-between gap-3 text-[var(--ink)] hover:text-[var(--accent-text)] cursor-pointer"
-                >
-                  <span className="font-medium shrink-0">Cấu Hình Nguồn AI</span>
-                  <span className="text-xs text-[var(--muted)] truncate">{aiSummary}</span>
-                </button>
+                {hasTranslatePerm && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateView('batch')}
+                    className="w-full py-2.5 flex items-center justify-between text-[var(--ink)] hover:text-[var(--accent-text)] cursor-pointer"
+                  >
+                    <span className="font-medium">Dịch Hàng Loạt AI</span>
+                    <span className="text-xs text-[var(--muted)] tabular-nums">
+                      {novelMetrics.grandTotalUntranslated} chương chờ
+                    </span>
+                  </button>
+                )}
+                {hasConfigApiPerm && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateView('settings')}
+                    className="w-full py-2.5 flex items-center justify-between gap-3 text-[var(--ink)] hover:text-[var(--accent-text)] cursor-pointer"
+                  >
+                    <span className="font-medium shrink-0">Cấu Hình Nguồn AI</span>
+                    <span className="text-xs text-[var(--muted)] truncate">{aiSummary}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={onOpenCloudSync}

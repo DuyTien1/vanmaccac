@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 
 export type ChapterPresetId =
   | 'auto'
@@ -781,6 +780,7 @@ export async function parseEpubFile(file: File): Promise<{
   chapters: ImportedChapterDraft[];
 }> {
   const buffer = await file.arrayBuffer();
+  const { default: JSZip } = await import('jszip');
   const zip = await JSZip.loadAsync(buffer);
 
   // Locate container.xml

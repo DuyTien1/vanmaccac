@@ -2,13 +2,18 @@ import React, { useRef, useState } from 'react';
 import {
   AlignJustify,
   AlignLeft,
+  BookOpen,
+  BookOpenText,
   Check,
   Columns2,
+  HardDriveDownload,
+  Loader2,
   Maximize2,
   Minus,
   Plus,
   RotateCcw,
   Rows2,
+  ScrollText,
   SlidersHorizontal,
   Trash2,
   Type,
@@ -34,6 +39,9 @@ interface ReaderSettingsDrawerProps {
   onChange: (next: ReaderSettings) => void;
   customFonts: CustomFontMeta[];
   onCustomFontsChange: (fonts: CustomFontMeta[]) => void;
+  onDownloadOfflinePack?: (count: number) => void;
+  offlinePackProgress?: { done: number; total: number; running: boolean; message?: string } | null;
+  remainingChaptersAhead?: number;
 }
 
 export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
@@ -43,6 +51,9 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
   onChange,
   customFonts,
   onCustomFontsChange,
+  onDownloadOfflinePack,
+  offlinePackProgress,
+  remainingChaptersAhead = 0,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [fontError, setFontError] = useState<string | null>(null);
@@ -443,6 +454,69 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
               Dàn trang &amp; hiển thị hỗ trợ
             </div>
 
+            {/* Page Mode: Scroll / 1 Page / 2 Pages (Book Spread Flip) */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-[#6B655E] dark:text-[#9D978E]">
+                  Kiểu đọc &amp; lật trang
+                </span>
+                <span className="text-[11px] text-[#2C5E4F] dark:text-[#6EE7B7] font-medium">
+                  {settings.pageMode === 'double'
+                    ? 'Sách mở 2 trang'
+                    : settings.pageMode === 'single'
+                    ? 'Lật 1 trang'
+                    : 'Cuộn dọc'}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#EFEAE0] dark:bg-[#191E1C]">
+                {(
+                  [
+                    {
+                      id: 'scroll',
+                      label: 'Cuộn dọc',
+                      Icon: ScrollText,
+                    },
+                    {
+                      id: 'single',
+                      label: '1 trang',
+                      Icon: BookOpen,
+                    },
+                    {
+                      id: 'double',
+                      label: '2 trang',
+                      Icon: BookOpenText,
+                    },
+                  ] as const
+                ).map(({ id, label, Icon }) => {
+                  const active = (settings.pageMode ?? 'scroll') === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => update('pageMode', id)}
+                      className={`inline-flex flex-col items-center justify-center gap-1 py-2 px-1 text-xs rounded-lg transition-all cursor-pointer ${
+                        active
+                          ? 'bg-[#FBF9F5] dark:bg-[#262B29] text-[#2C5E4F] dark:text-[#6EE7B7] font-semibold shadow-xs'
+                          : 'text-[#6B655E] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF]'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                      <span className="whitespace-nowrap">{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {settings.pageMode && settings.pageMode !== 'scroll' && (
+                <p className="text-[11px] leading-relaxed text-[#6B655E] dark:text-[#9D978E]">
+                  Nhấn mép trái/phải, phím mũi tên ← / →, lăn chuột hoặc vuốt ngang để lật nguyên
+                  trang sang phải.
+                  {settings.pageMode === 'double'
+                    ? ' Trên điện thoại nhỏ sẽ tự chuyển 1 trang để dễ đọc.'
+                    : ''}
+                </p>
+              )}
+            </div>
+
             {/* Text Align & Font Weight */}
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
@@ -561,9 +635,14 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                     label: 'Hiển thị thanh tiến trình cuộn chương',
                     desc: 'Thanh mảnh ở mép trên theo dõi % đã đọc',
                   },
+                  {
+                    key: 'keepScreenAwake',
+                    label: 'Giữ sáng màn hình khi đọc',
+                    desc: 'Ngăn điện thoại tự tắt màn hình khi đọc lâu hoặc nghe giọng đọc',
+                  },
                 ] as const
               ).map((item) => {
-                const checked = settings[item.key];
+                const checked = Boolean(settings[item.key]);
                 return (
                   <label
                     key={item.key}
@@ -585,6 +664,65 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
             </div>
           </section>
 
+          {onDownloadOfflinePack && (
+            <section className="space-y-3 pt-5 border-t border-[#E5DFD3] dark:border-[#242826]">
+              <div>
+                <div className="text-xs font-medium text-[#6B655E] dark:text-[#9D978E]">
+                  Đọc ngoại tuyến (Ghim bộ nhớ máy)
+                </div>
+                <p className="text-xs text-[#6B655E] dark:text-[#9D978E] mt-1">
+                  Tải sẵn các chương kế tiếp vào thiết bị để đọc mượt ngay cả khi mất mạng. Các chương tải theo gói sẽ được ưu tiên giữ lại.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={Boolean(offlinePackProgress?.running) || remainingChaptersAhead <= 0}
+                  onClick={() => onDownloadOfflinePack(50)}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border border-[#D6CFC2] dark:border-[#2B302E] text-xs font-semibold hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] disabled:opacity-50 cursor-pointer"
+                >
+                  {offlinePackProgress?.running ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <HardDriveDownload className="w-3.5 h-3.5" />
+                  )}
+                  <span>Tải 50 chương tiếp</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(offlinePackProgress?.running) || remainingChaptersAhead <= 0}
+                  onClick={() => onDownloadOfflinePack(100)}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border border-[#D6CFC2] dark:border-[#2B302E] text-xs font-semibold hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] disabled:opacity-50 cursor-pointer"
+                >
+                  <HardDriveDownload className="w-3.5 h-3.5" />
+                  <span>Tải 100 chương tiếp</span>
+                </button>
+              </div>
+              {offlinePackProgress && (
+                <div className="space-y-1.5">
+                  {offlinePackProgress.total > 0 && (
+                    <div className="h-1.5 w-full rounded-full bg-[#E5DFD3] dark:bg-[#242826] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[#2C5E4F] dark:bg-[#4D8B76] transition-all duration-200"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round((offlinePackProgress.done / offlinePackProgress.total) * 100)
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+                  <div className="text-[11px] text-[#6B655E] dark:text-[#9D978E] tabular-nums">
+                    {offlinePackProgress.running
+                      ? `Đang lưu ${offlinePackProgress.done}/${offlinePackProgress.total} chương…`
+                      : offlinePackProgress.message || `Đã lưu ${offlinePackProgress.done} chương để đọc offline.`}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
           {/* Keyboard Shortcuts Reference */}
           <section className="space-y-2.5 pt-5 border-t border-[#E5DFD3] dark:border-[#242826]">
             <div className="text-xs font-medium text-[#6B655E] dark:text-[#9D978E]">
@@ -592,7 +730,7 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
             </div>
             <div className="grid grid-cols-2 gap-2 text-xs text-[#57524C] dark:text-[#A8A29B]">
               <div className="flex items-center justify-between py-1">
-                <span>Chương trước / sau</span>
+                <span>Lật trang / Chương</span>
                 <span className="font-mono-code text-[11px]">← / →</span>
               </div>
               <div className="flex items-center justify-between py-1">

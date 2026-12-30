@@ -62,6 +62,8 @@ interface AISettingsViewProps {
   dbVaultLoading?: boolean;
   onRefreshDbVault?: () => Promise<void>;
   isActive?: boolean;
+  canConfigApi?: boolean;
+  canManageUsers?: boolean;
 }
 
 const GEMINI_MODELS = [
@@ -81,8 +83,19 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
   dbVaultError = null,
   dbVaultLoading = false,
   onRefreshDbVault,
+  canConfigApi = true,
+  canManageUsers = true,
 }) => {
-  const [activeTab, setActiveTab] = useState<AIProviderType | 'admins'>(aiConfig.activeProvider);
+  const [activeTab, setActiveTab] = useState<AIProviderType | 'admins'>(
+    canConfigApi ? aiConfig.activeProvider : 'admins'
+  );
+  useEffect(() => {
+    if (!canConfigApi && activeTab !== 'admins') {
+      setActiveTab('admins');
+    } else if (!canManageUsers && activeTab === 'admins') {
+      setActiveTab(aiConfig.activeProvider);
+    }
+  }, [canConfigApi, canManageUsers, activeTab, aiConfig.activeProvider]);
   const [bulkKeysInput, setBulkKeysInput] = useState('');
   const [xingchiBulkKeysInput, setXingchiBulkKeysInput] = useState('');
   const [quickXingchiToken, setQuickXingchiToken] = useState('');
@@ -1049,7 +1062,9 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
 
   return (
     <div className="mx-auto max-w-[1440px] px-4 sm:px-7 py-6 sm:py-8 space-y-7">
-      <div className="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-[var(--line)]">
+      {canConfigApi ? (
+        <>
+          <div className="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-[var(--line)]">
         <div className="space-y-1.5">
           <div className="flex items-center gap-2 text-xs font-medium text-[var(--muted)]">
             <span className="font-semibold uppercase tracking-[0.06em] text-[var(--accent-text)]">
@@ -1715,6 +1730,22 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
           </label>
         </div>
       </div>
+        </>
+      ) : (
+        <div className="space-y-1.5 pb-5 border-b border-[var(--line)]">
+          <div className="flex items-center gap-2 text-xs font-medium text-[var(--muted)]">
+            <span className="font-semibold uppercase tracking-[0.06em] text-[var(--accent-text)]">
+              Quản Trị Hệ Thống
+            </span>
+          </div>
+          <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[var(--ink)]">
+            Tài khoản &amp; Phân quyền
+          </h1>
+          <p className="text-sm text-[var(--muted)]">
+            Quản lý tài khoản quản trị và cấp từng quyền độc lập: Biên tập, Dịch thuật, Cấu hình API.
+          </p>
+        </div>
+      )}
 
       {statusMsg && (
         <div className="px-4 py-2.5 text-xs rounded-lg border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-[#2C5E4F] dark:text-[#6EE7B7]">
@@ -1735,24 +1766,32 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
         <div className="inline-flex flex-wrap items-center p-1 gap-0.5 rounded-lg bg-[#EFEAE0] dark:bg-[#1C201E]">
           {(
             [
-              { id: 'gemini', label: `Kho Key Gemini (${aiConfig.geminiKeys.length})` },
-              {
-                id: 'xingchi',
-                label: `Kho Key XingchiAPI (${(aiConfig.xingchi.apiKeys || []).length})`,
-              },
-              {
-                id: 'index_translate',
-                label: 'Index-Translate (Miễn phí)',
-              },
-              {
-                id: 'free_openai',
-                label: `API Miễn Phí (${getFreeOpenAIPreset(aiConfig.freeOpenAI?.presetId).shortName})`,
-              },
-              {
-                id: 'admins',
-                label: 'Tài khoản Admin',
-              },
-            ] as const
+              ...(canConfigApi
+                ? [
+                    { id: 'gemini' as const, label: `Kho Key Gemini (${aiConfig.geminiKeys.length})` },
+                    {
+                      id: 'xingchi' as const,
+                      label: `Kho Key XingchiAPI (${(aiConfig.xingchi.apiKeys || []).length})`,
+                    },
+                    {
+                      id: 'index_translate' as const,
+                      label: 'Index-Translate (Miễn phí)',
+                    },
+                    {
+                      id: 'free_openai' as const,
+                      label: `API Miễn Phí (${getFreeOpenAIPreset(aiConfig.freeOpenAI?.presetId).shortName})`,
+                    },
+                  ]
+                : []),
+              ...(canManageUsers
+                ? [
+                    {
+                      id: 'admins' as const,
+                      label: 'Tài khoản & Phân quyền',
+                    },
+                  ]
+                : []),
+            ]
           ).map((tab) => (
             <button
               key={tab.id}
@@ -2711,8 +2750,8 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
         />
       )}
 
-      {/* TAB 5: MULTI-ADMIN ACCOUNTS */}
-      {activeTab === 'admins' && <AdminUsersPanel />}
+      {/* TAB 5: MULTI-ADMIN ACCOUNTS & PERMISSIONS (OWNER ONLY) */}
+      {activeTab === 'admins' && canManageUsers && <AdminUsersPanel />}
     </div>
   );
 };
