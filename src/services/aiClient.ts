@@ -1604,7 +1604,7 @@ async function callIndexTranslateWithModel(
   let slotOutcome: 'ok' | 'backpressure' | 'error' = 'error';
   const controller = new AbortController();
   let timedOut = false;
-  const timeoutMs = 45000;
+  const timeoutMs = 50000;
   const timer = globalThis.setTimeout(() => {
     timedOut = true;
     controller.abort();

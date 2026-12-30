@@ -323,7 +323,8 @@ function singleHttpsRequest(
   method: 'GET' | 'POST',
   headers: Record<string, string>,
   body: string | undefined,
-  timeoutMs: number
+  timeoutMs: number,
+  headerTimeoutMs?: number
 ): Promise<UpstreamHttpResponse> {
   return new Promise((resolve, reject) => {
     const reqHeaders: Record<string, string> = { ...headers };
@@ -335,10 +336,20 @@ function singleHttpsRequest(
     }
 
     const idleTimeoutMs = Math.min(timeoutMs, 22000);
+    const effectiveHeaderTimeoutMs =
+      typeof headerTimeoutMs === 'number' && headerTimeoutMs > 0
+        ? Math.min(timeoutMs, headerTimeoutMs)
+        : timeoutMs;
     let settled = false;
+    let gotResponse = false;
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let headerTimer: ReturnType<typeof setTimeout> | null = null;
     const clearTimers = () => {
       clearTimeout(hardTimer);
+      if (headerTimer) {
+        clearTimeout(headerTimer);
+        headerTimer = null;
+      }
       if (idleTimer) {
         clearTimeout(idleTimer);
         idleTimer = null;
@@ -348,6 +359,7 @@ function singleHttpsRequest(
       if (settled) return;
       settled = true;
       clearTimers();
+      (err as Error & { gotResponse?: boolean }).gotResponse = gotResponse;
       reject(err);
     };
 
@@ -360,9 +372,14 @@ function singleHttpsRequest(
         headers: reqHeaders,
         family: resolvedIp ? undefined : 4,
         servername: targetUrl.hostname,
-        timeout: idleTimeoutMs,
+        timeout: effectiveHeaderTimeoutMs,
       },
       (res) => {
+        gotResponse = true;
+        if (headerTimer) {
+          clearTimeout(headerTimer);
+          headerTimer = null;
+        }
         const resetIdleTimer = () => {
           if (idleTimer) clearTimeout(idleTimer);
           idleTimer = setTimeout(() => {
@@ -400,6 +417,19 @@ function singleHttpsRequest(
       }
     );
 
+    if (effectiveHeaderTimeoutMs < timeoutMs) {
+      headerTimer = setTimeout(() => {
+        if (!gotResponse) {
+          req.destroy(
+            Object.assign(
+              new Error(`Connect/TTFB timeout sau ${Math.round(effectiveHeaderTimeoutMs / 1000)}s`),
+              { code: 'ETIMEDOUT' }
+            )
+          );
+        }
+      }, effectiveHeaderTimeoutMs);
+    }
+
     const hardTimer = setTimeout(() => {
       req.destroy(
         Object.assign(new Error(`Request timeout sau ${Math.round(timeoutMs / 1000)}s`), {
@@ -409,11 +439,14 @@ function singleHttpsRequest(
     }, timeoutMs);
 
     req.on('timeout', () => {
-      req.destroy(
-        Object.assign(new Error(`Socket timeout khi kết nối ${resolvedIp || targetUrl.hostname}`), {
-          code: 'ETIMEDOUT',
-        })
-      );
+      // Only abort on socket timeout before headers arrive; active streams are governed by idleTimer/hardTimer
+      if (!gotResponse) {
+        req.destroy(
+          Object.assign(new Error(`Socket timeout khi kết nối ${resolvedIp || targetUrl.hostname}`), {
+            code: 'ETIMEDOUT',
+          })
+        );
+      }
     });
     req.on('error', (err) => finishError(err));
 
@@ -434,6 +467,7 @@ async function xingchiHttpRequest(
   }
 ): Promise<UpstreamHttpResponse> {
   const timeoutMs = options.timeoutMs ?? 45000;
+  const deadline = Date.now() + timeoutMs;
   const parsed = new URL(targetUrl);
 
   let ipv4List: string[] = [];
@@ -445,14 +479,30 @@ async function xingchiHttpRequest(
   }
 
   let lastErr: unknown;
-  const attempts: Array<string | undefined> = ipv4List.length > 0 ? ipv4List : [undefined];
-  const perIpTimeout = attempts.length > 1 ? Math.min(timeoutMs, 15000) : timeoutMs;
+  const attempts: Array<string | undefined> =
+    ipv4List.length > 0 ? ipv4List.slice(0, 3) : [undefined];
 
   for (const ip of attempts) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs < 2000) break;
+    // Fast failover (8s) ONLY before response headers arrive; once streaming starts, grant full remaining budget
+    const headerTimeoutMs = attempts.length > 1 ? Math.min(remainingMs, 8000) : remainingMs;
     try {
-      return await singleHttpsRequest(parsed, ip, options.method, options.headers, options.body, perIpTimeout);
+      return await singleHttpsRequest(
+        parsed,
+        ip,
+        options.method,
+        options.headers,
+        options.body,
+        remainingMs,
+        headerTimeoutMs
+      );
     } catch (err) {
       lastErr = err;
+      // If upstream already responded and timed out mid-stream, do NOT retry the same generation on another CDN IP
+      if ((err as { gotResponse?: boolean } | null)?.gotResponse) {
+        break;
+      }
     }
   }
 
@@ -1333,8 +1383,8 @@ export async function handleIndexTranslateRequest(
       headers['Authorization'] = 'Bearer not-needed';
     }
 
-    // Keep total budget under Vercel Hobby's 60s hard ceiling; fail fast on public endpoint
-    const deadline = Date.now() + (isBilibiliPublic ? 40000 : 50000);
+    // Keep total budget under Vercel Hobby's 60s hard ceiling; grant full decode window once connected
+    const deadline = Date.now() + (isBilibiliPublic ? 42000 : 50000);
     const maxAttempts = isBilibiliPublic ? 1 : 2;
     let lastStatus = 502;
     let lastErrorText = 'Index-Translate không phản hồi.';
@@ -1348,7 +1398,7 @@ export async function handleIndexTranslateRequest(
         break;
       }
 
-      const timeoutMs = Math.min(isBilibiliPublic ? 35000 : 42000, Math.max(8000, remainingMs - 1500));
+      const timeoutMs = Math.min(isBilibiliPublic ? 38000 : 42000, Math.max(8000, remainingMs - 1500));
       const attemptStartedAt = Date.now();
       try {
         const upstream = await xingchiHttpRequest(endpointUrl, {
