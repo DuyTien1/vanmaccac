@@ -45,6 +45,7 @@ import {
   DEFAULT_XINGCHI_MODELS,
   fetchDbKeyVault,
   type KeyAttemptLog,
+  normalizeIndexTranslateConfig,
   saveDbAiSettings,
   setAdminAuthToken,
   setAdminPermissionChangedHandler,
@@ -207,13 +208,13 @@ const DEFAULT_AI_CONFIG: AIConfig = {
     },
     discoveredModels: [...DEFAULT_XINGCHI_MODELS],
   },
-  indexTranslate: {
+  indexTranslate: normalizeIndexTranslateConfig({
     baseUrl: 'https://index-translate.bilibili.com/v1',
     model: 'Index-Translate-35B-A3B',
     apiKey: '',
     temperature: 0.25,
     chunkChars: DEFAULT_INDEX_TRANSLATE_CHUNK_CHARS,
-  },
+  }),
   freeOpenAI: createDefaultFreeOpenAIConfig(),
 };
 
@@ -293,26 +294,10 @@ function mergeSavedAIConfig(saved: Partial<AIConfig> | null | undefined): AIConf
         ])
       ),
     },
-    indexTranslate: {
+    indexTranslate: normalizeIndexTranslateConfig({
       ...DEFAULT_AI_CONFIG.indexTranslate,
       ...(saved.indexTranslate || {}),
-      baseUrl:
-        typeof saved.indexTranslate?.baseUrl === 'string' && saved.indexTranslate.baseUrl.trim()
-          ? saved.indexTranslate.baseUrl.trim()
-          : DEFAULT_AI_CONFIG.indexTranslate.baseUrl,
-      model:
-        typeof saved.indexTranslate?.model === 'string' && saved.indexTranslate.model.trim()
-          ? saved.indexTranslate.model.trim()
-          : DEFAULT_AI_CONFIG.indexTranslate.model,
-      apiKey:
-        typeof saved.indexTranslate?.apiKey === 'string' ? saved.indexTranslate.apiKey : '',
-      temperature: Number.isFinite(Number(saved.indexTranslate?.temperature))
-        ? Math.min(1.2, Math.max(0, Number(saved.indexTranslate?.temperature)))
-        : DEFAULT_AI_CONFIG.indexTranslate.temperature,
-      chunkChars: Number.isFinite(Number(saved.indexTranslate?.chunkChars))
-        ? Math.min(6000, Math.max(180, Math.round(Number(saved.indexTranslate?.chunkChars))))
-        : DEFAULT_AI_CONFIG.indexTranslate.chunkChars,
-    },
+    }),
     freeOpenAI: (() => {
       const def = createDefaultFreeOpenAIConfig();
       const raw = saved.freeOpenAI;
@@ -633,12 +618,7 @@ export default function App() {
         httpHeaders: cfg.xingchi.httpHeaders,
         discoveredModels: cfg.xingchi.discoveredModels,
       },
-      indexTranslate: {
-        baseUrl: cfg.indexTranslate.baseUrl,
-        model: cfg.indexTranslate.model,
-        temperature: cfg.indexTranslate.temperature,
-        chunkChars: cfg.indexTranslate.chunkChars,
-      },
+      indexTranslate: normalizeIndexTranslateConfig(cfg.indexTranslate),
       freeOpenAI: buildNonSecretFreeOpenAISettings(cfg.freeOpenAI),
     });
 
@@ -691,12 +671,12 @@ export default function App() {
               ])
             ),
           },
-          indexTranslate: {
+          indexTranslate: normalizeIndexTranslateConfig({
             ...prev.indexTranslate,
             ...(mergedSettings?.indexTranslate || {}),
             // Keep any optional self-hosted apiKey entered locally; never pulled from ai_settings
             apiKey: prev.indexTranslate?.apiKey || '',
-          },
+          }),
           freeOpenAI: (() => {
             const remote = mergedSettings?.freeOpenAI;
             if (!remote) return prev.freeOpenAI;

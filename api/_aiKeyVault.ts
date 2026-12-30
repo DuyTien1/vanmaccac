@@ -66,6 +66,18 @@ export interface VaultSettingsPayload {
     model: string;
     temperature: number;
     chunkChars: number;
+    unlockSafetyCap?: boolean;
+    maxLeftoverHanzi?: number;
+    contextChars?: number;
+    promptFormat?: 'standard' | 'inst_trans';
+    maxConcurrency?: number;
+    adaptiveThrottle?: boolean;
+    timeoutSec?: number;
+    maxSplitDepth?: 0 | 1 | 2;
+    maxTokensFactor?: number;
+    topP?: number;
+    repetitionPenalty?: number;
+    disableThinking?: boolean;
   };
   freeOpenAI: {
     presetId: string;
@@ -560,20 +572,42 @@ function sanitizeSettingsPayload(raw: unknown): VaultSettingsPayload | null {
       httpHeaders: safeHeaders,
       discoveredModels,
     },
-    indexTranslate: {
-      baseUrl:
-        typeof rawIndex.baseUrl === 'string' && rawIndex.baseUrl.trim()
-          ? rawIndex.baseUrl.trim()
-          : 'https://index-translate.bilibili.com/v1',
-      model:
-        typeof rawIndex.model === 'string' && rawIndex.model.trim()
-          ? rawIndex.model.trim()
-          : 'Index-Translate-35B-A3B',
-      temperature: Number.isFinite(rawTemp) ? Math.min(1.2, Math.max(0, rawTemp)) : 0.25,
-      chunkChars: Number.isFinite(rawChunk)
-        ? Math.min(6000, Math.max(400, Math.round(rawChunk)))
-        : 1000,
-    },
+    indexTranslate: (() => {
+      const clampNum = (val: unknown, min: number, max: number, fallback: number): number => {
+        const n = Number(val);
+        return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+      };
+      const rawSplit = Number(rawIndex.maxSplitDepth);
+      const maxSplitDepth: 0 | 1 | 2 = rawSplit === 0 ? 0 : rawSplit === 2 ? 2 : 1;
+      return {
+        baseUrl:
+          typeof rawIndex.baseUrl === 'string' && rawIndex.baseUrl.trim()
+            ? rawIndex.baseUrl.trim()
+            : 'https://index-translate.bilibili.com/v1',
+        model:
+          typeof rawIndex.model === 'string' && rawIndex.model.trim()
+            ? rawIndex.model.trim()
+            : 'Index-Translate-35B-A3B',
+        temperature: Number.isFinite(rawTemp) ? Math.min(1.2, Math.max(0, rawTemp)) : 0.25,
+        chunkChars: Number.isFinite(rawChunk)
+          ? Math.min(6000, Math.max(180, Math.round(rawChunk)))
+          : 350,
+        unlockSafetyCap: Boolean(rawIndex.unlockSafetyCap),
+        maxLeftoverHanzi: Math.round(clampNum(rawIndex.maxLeftoverHanzi, 0, 50, 0)),
+        contextChars: Math.round(clampNum(rawIndex.contextChars, 0, 800, 320)),
+        promptFormat: rawIndex.promptFormat === 'inst_trans' ? 'inst_trans' : 'standard',
+        maxConcurrency: Math.round(clampNum(rawIndex.maxConcurrency, 1, 8, 3)),
+        adaptiveThrottle:
+          typeof rawIndex.adaptiveThrottle === 'boolean' ? rawIndex.adaptiveThrottle : true,
+        timeoutSec: Math.round(clampNum(rawIndex.timeoutSec, 15, 55, 38)),
+        maxSplitDepth,
+        maxTokensFactor: Number(clampNum(rawIndex.maxTokensFactor, 1.2, 3.0, 1.8).toFixed(2)),
+        topP: Number(clampNum(rawIndex.topP, 0.5, 1.0, 0.9).toFixed(2)),
+        repetitionPenalty: Number(clampNum(rawIndex.repetitionPenalty, 1.0, 1.3, 1.05).toFixed(2)),
+        disableThinking:
+          typeof rawIndex.disableThinking === 'boolean' ? rawIndex.disableThinking : true,
+      };
+    })(),
     freeOpenAI: {
       presetId: freePresetId,
       baseUrl:
@@ -1080,6 +1114,8 @@ export async function handleAiKeysRequest(
                 model: result.settings.indexTranslate?.model,
                 temperature: result.settings.indexTranslate?.temperature,
                 chunkChars: result.settings.indexTranslate?.chunkChars,
+                maxConcurrency: result.settings.indexTranslate?.maxConcurrency,
+                promptFormat: result.settings.indexTranslate?.promptFormat,
               },
               freeOpenAI: result.settings.freeOpenAI
                 ? {

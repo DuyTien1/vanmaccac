@@ -61,12 +61,14 @@ import {
   buildChapterTitleTranslationPrompt,
   buildContextualParagraphRepairPrompt,
   buildInlinePolishPrompt,
+  buildInstTransTranslationPrompt,
   buildNovelTitleTranslationPrompt,
   buildXianxiaTranslationPrompt,
   type InlinePolishTone,
   isAbortError,
   isTimeoutError,
   type KeyAttemptLog,
+  normalizeIndexTranslateConfig,
   resolveEffectiveIndexTranslateChunkChars,
   runAICompletion,
   splitRawIntoChunks,
@@ -2309,10 +2311,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
       const activeProvider = aiConfig.primarySlot?.provider || aiConfig.activeProvider;
       const isIndexTranslate = activeProvider === 'index_translate';
-      const maxSplitDepth = isIndexTranslate ? 1 : 2;
+      const idxCfg = normalizeIndexTranslateConfig(aiConfig.indexTranslate);
+      const maxSplitDepth = isIndexTranslate ? (idxCfg.maxSplitDepth ?? 1) : 2;
+      const indexContextChars = idxCfg.contextChars ?? 320;
+      const indexConcurrency = Math.max(1, Math.min(8, idxCfg.maxConcurrency ?? 3));
       const indexChunkSize = resolveEffectiveIndexTranslateChunkChars(
-        aiConfig.indexTranslate?.baseUrl,
-        aiConfig.indexTranslate?.chunkChars
+        idxCfg.baseUrl,
+        idxCfg.chunkChars,
+        idxCfg.unlockSafetyCap
       );
       const chunks = isIndexTranslate
         ? splitRawIntoChunks(chapter.rawText, indexChunkSize)
@@ -2328,26 +2334,34 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           throw new DOMException('Đã hủy dịch.', 'AbortError');
         }
         const useCompact = isIndexTranslate || depth > 0;
-        const { systemInstruction, prompt } = buildXianxiaTranslationPrompt(
-          chunkText,
-          scopedGlossary,
-          style,
-          {
-            chapterTitle: isFirstChunk ? chapter.title : undefined,
-            chapterNumber: isFirstChunk ? chapter.number : undefined,
-            translateChapterTitle: isFirstChunk && shouldTranslateTitle,
-            previousContext: contextTail || undefined,
-            pronounMode: currentProfile.pronounMode,
-            hanVietLevel: currentProfile.hanVietLevel,
-            pacingMode: currentProfile.pacingMode,
-            characterVoices: currentProfile.characterVoices,
-            customRules: currentProfile.customRules,
-            referenceNovelTitle: refSample?.novelTitle,
-            referenceTranslatedSample: refSample?.translatedSample,
-            referenceRawSample: refSample?.rawSample,
-            compactMode: useCompact,
-          }
-        );
+        const { systemInstruction, prompt } =
+          isIndexTranslate && idxCfg.promptFormat === 'inst_trans'
+            ? buildInstTransTranslationPrompt({
+                rawText: chunkText,
+                glossary: scopedGlossary,
+                previousContext: contextTail || undefined,
+                chapterTitle: isFirstChunk ? chapter.title : undefined,
+                chapterNumber: isFirstChunk ? chapter.number : undefined,
+                translateChapterTitle: isFirstChunk && shouldTranslateTitle,
+                hanVietLevel: currentProfile.hanVietLevel,
+                pronounMode: currentProfile.pronounMode,
+                maxLeftoverHanzi: idxCfg.maxLeftoverHanzi ?? 0,
+              })
+            : buildXianxiaTranslationPrompt(chunkText, scopedGlossary, style, {
+                chapterTitle: isFirstChunk ? chapter.title : undefined,
+                chapterNumber: isFirstChunk ? chapter.number : undefined,
+                translateChapterTitle: isFirstChunk && shouldTranslateTitle,
+                previousContext: contextTail || undefined,
+                pronounMode: currentProfile.pronounMode,
+                hanVietLevel: currentProfile.hanVietLevel,
+                pacingMode: currentProfile.pacingMode,
+                characterVoices: currentProfile.characterVoices,
+                customRules: currentProfile.customRules,
+                referenceNovelTitle: refSample?.novelTitle,
+                referenceTranslatedSample: refSample?.translatedSample,
+                referenceRawSample: refSample?.rawSample,
+                compactMode: useCompact,
+              });
 
         try {
           const chunkRes = await runAICompletion(
@@ -2422,7 +2436,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       let usedModel = aiConfig.primarySlot?.model || '';
 
       if (isIndexTranslate && chunks.length > 1) {
-        const laneCount = Math.min(3, chunks.length);
+        const laneCount = Math.min(indexConcurrency, chunks.length);
         let cursor = 0;
         let completedChunks = 0;
         setStatusMsg(`Đang dịch song song (0/${chunks.length} đoạn · ${laneCount} luồng)...`);
@@ -2432,8 +2446,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             const cIdx = cursor++;
             if (cIdx >= chunks.length) break;
             const rawPrevContext =
-              cIdx > 0
-                ? `[Cuối đoạn trước để nối mạch câu]:\n${chunks[cIdx - 1].slice(-320)}`
+              cIdx > 0 && indexContextChars > 0
+                ? `[Cuối đoạn trước để nối mạch câu]:\n${chunks[cIdx - 1].slice(-indexContextChars)}`
                 : '';
             const chunkOut = await translateReaderChunk(chunks[cIdx], rawPrevContext, cIdx === 0);
             if (cIdx === 0 && chunkOut.title) {
@@ -2545,9 +2559,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         const notes: string[] = [];
         if (nextNovelTitle) notes.push(`tên truyện: "${nextNovelTitle}"`);
         if (translatedChapterTitle) notes.push(`tiêu đề: "${translatedChapterTitle}"`);
+        const leftoverInfo = isIndexTranslate
+          ? scanLeftoverHanzi(nextText, false).stats.hanziOccurrences
+          : 0;
+        const maxLeftover = idxCfg.maxLeftoverHanzi ?? 0;
+        if (isIndexTranslate && leftoverInfo > maxLeftover) {
+          notes.push(`còn ${leftoverInfo} Hán tự sót (> ngưỡng ${maxLeftover})`);
+        }
         setStatusMsg(
           `Đã dịch xong bằng ${usedProvider.toUpperCase()} (${usedModel})${
-            notes.length > 0 ? ` · Đã dịch ${notes.join(', ')}.` : '.'
+            notes.length > 0 ? ` · ${notes.join(', ')}.` : '.'
           }`
         );
       }

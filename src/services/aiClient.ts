@@ -78,24 +78,244 @@ export const INDEX_TRANSLATE_PRESET_MODELS = [
   { id: 'Index-Translate-9B', label: 'Index-Translate-9B (Cân bằng / Tự host)' },
 ] as const;
 
+export type IndexTranslatePresetId = 'balanced' | 'speed' | 'literary' | 'self_host';
+
+export interface IndexTranslatePreset {
+  id: IndexTranslatePresetId;
+  label: string;
+  badge: string;
+  description: string;
+  config: Partial<IndexTranslateConfig>;
+}
+
+export const INDEX_TRANSLATE_PRESETS: IndexTranslatePreset[] = [
+  {
+    id: 'balanced',
+    label: 'Cân bằng',
+    badge: 'Khuyên dùng',
+    description: '350 chữ · 3 luồng · temp 0.20 · tự hạ luồng khi nghẽn. Ổn định nhất cho Bilibili public.',
+    config: {
+      model: 'Index-Translate-35B-A3B',
+      chunkChars: 350,
+      unlockSafetyCap: false,
+      maxLeftoverHanzi: 0,
+      contextChars: 320,
+      promptFormat: 'standard',
+      maxConcurrency: 3,
+      adaptiveThrottle: true,
+      timeoutSec: 38,
+      maxSplitDepth: 1,
+      temperature: 0.2,
+      topP: 0.9,
+      repetitionPenalty: 1.05,
+      maxTokensFactor: 1.8,
+      disableThinking: true,
+    },
+  },
+  {
+    id: 'speed',
+    label: 'Siêu tốc',
+    badge: '2B nhanh',
+    description: '300 chữ · 4 luồng · Index-Translate-2B + phạt lặp 1.08 để chặn lặp chữ.',
+    config: {
+      model: 'Index-Translate-2B',
+      chunkChars: 300,
+      unlockSafetyCap: false,
+      maxLeftoverHanzi: 3,
+      contextChars: 160,
+      promptFormat: 'inst_trans',
+      maxConcurrency: 4,
+      adaptiveThrottle: true,
+      timeoutSec: 30,
+      maxSplitDepth: 1,
+      temperature: 0.15,
+      topP: 0.88,
+      repetitionPenalty: 1.08,
+      maxTokensFactor: 1.65,
+      disableThinking: true,
+    },
+  },
+  {
+    id: 'literary',
+    label: 'Văn phong mượt',
+    badge: 'Chất lượng',
+    description: '400 chữ · 2 luồng · temp 0.30 · nối ngữ cảnh 450 chữ giúp xưng hô liền mạch.',
+    config: {
+      model: 'Index-Translate-35B-A3B',
+      chunkChars: 400,
+      unlockSafetyCap: false,
+      maxLeftoverHanzi: 0,
+      contextChars: 450,
+      promptFormat: 'standard',
+      maxConcurrency: 2,
+      adaptiveThrottle: true,
+      timeoutSec: 42,
+      maxSplitDepth: 1,
+      temperature: 0.3,
+      topP: 0.92,
+      repetitionPenalty: 1.04,
+      maxTokensFactor: 2.0,
+      disableThinking: true,
+    },
+  },
+  {
+    id: 'self_host',
+    label: 'Tự host GPU',
+    badge: 'Mở khóa',
+    description: '1.800 chữ · 6 luồng · bỏ giới hạn Bilibili public khi dùng vLLM/SGLang riêng.',
+    config: {
+      model: 'Index-Translate-35B-A3B',
+      chunkChars: 1800,
+      unlockSafetyCap: true,
+      maxLeftoverHanzi: 0,
+      contextChars: 500,
+      promptFormat: 'inst_trans',
+      maxConcurrency: 6,
+      adaptiveThrottle: true,
+      timeoutSec: 48,
+      maxSplitDepth: 2,
+      temperature: 0.2,
+      topP: 0.9,
+      repetitionPenalty: 1.04,
+      maxTokensFactor: 2.0,
+      disableThinking: true,
+    },
+  },
+];
+
 export function isBilibiliPublicIndexTranslate(baseUrl?: string): boolean {
   const clean = (baseUrl || DEFAULT_INDEX_TRANSLATE_BASE_URL).trim().toLowerCase();
   return clean.includes('index-translate.bilibili.com');
 }
 
+export function normalizeIndexTranslateConfig(
+  raw?: Partial<IndexTranslateConfig> | null
+): IndexTranslateConfig {
+  const src = raw || {};
+  const clampNum = (val: unknown, min: number, max: number, fallback: number): number => {
+    const n = Number(val);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+  };
+  const rawSplit = Number(src.maxSplitDepth);
+  const maxSplitDepth: 0 | 1 | 2 = rawSplit === 0 ? 0 : rawSplit === 2 ? 2 : 1;
+  return {
+    baseUrl:
+      typeof src.baseUrl === 'string' && src.baseUrl.trim()
+        ? src.baseUrl.trim()
+        : DEFAULT_INDEX_TRANSLATE_BASE_URL,
+    model:
+      typeof src.model === 'string' && src.model.trim()
+        ? src.model.trim()
+        : DEFAULT_INDEX_TRANSLATE_MODEL,
+    apiKey: typeof src.apiKey === 'string' ? src.apiKey : '',
+    temperature: Number(clampNum(src.temperature, 0, 1.2, 0.25).toFixed(2)),
+    chunkChars: Math.round(clampNum(src.chunkChars, 180, 6000, DEFAULT_INDEX_TRANSLATE_CHUNK_CHARS)),
+    unlockSafetyCap: Boolean(src.unlockSafetyCap),
+    maxLeftoverHanzi: Math.round(clampNum(src.maxLeftoverHanzi, 0, 50, 0)),
+    contextChars: Math.round(clampNum(src.contextChars, 0, 800, 320)),
+    promptFormat: src.promptFormat === 'inst_trans' ? 'inst_trans' : 'standard',
+    maxConcurrency: Math.round(clampNum(src.maxConcurrency, 1, 8, 3)),
+    adaptiveThrottle: typeof src.adaptiveThrottle === 'boolean' ? src.adaptiveThrottle : true,
+    timeoutSec: Math.round(clampNum(src.timeoutSec, 15, 55, 38)),
+    maxSplitDepth,
+    maxTokensFactor: Number(clampNum(src.maxTokensFactor, 1.2, 3.0, 1.8).toFixed(2)),
+    topP: Number(clampNum(src.topP, 0.5, 1.0, 0.9).toFixed(2)),
+    repetitionPenalty: Number(clampNum(src.repetitionPenalty, 1.0, 1.3, 1.05).toFixed(2)),
+    disableThinking: typeof src.disableThinking === 'boolean' ? src.disableThinking : true,
+  };
+}
+
 export function resolveEffectiveIndexTranslateChunkChars(
   baseUrl?: string,
-  configuredChunkChars?: number
+  configuredChunkChars?: number,
+  unlockSafetyCap?: boolean
 ): number {
   const raw =
     typeof configuredChunkChars === 'number' && Number.isFinite(configuredChunkChars)
       ? Math.round(configuredChunkChars)
       : DEFAULT_INDEX_TRANSLATE_CHUNK_CHARS;
   const clampedMin = Math.max(180, raw);
-  if (isBilibiliPublicIndexTranslate(baseUrl)) {
+  if (isBilibiliPublicIndexTranslate(baseUrl) && !unlockSafetyCap) {
     return Math.min(INDEX_TRANSLATE_PUBLIC_MAX_CHUNK_CHARS, clampedMin);
   }
   return Math.min(6000, clampedMin);
+}
+
+/**
+ * Wraps the Chinese source + glossary + constraints in Bilibili's official instTrans
+ * slot template (【源文】 / 【约束要求】) which Index-Translate models are specifically tuned for.
+ */
+export function buildInstTransTranslationPrompt(params: {
+  rawText: string;
+  glossary: GlossaryEntry[];
+  previousContext?: string;
+  chapterTitle?: string;
+  chapterNumber?: number;
+  translateChapterTitle?: boolean;
+  hanVietLevel?: HanVietLevel;
+  pronounMode?: PronounMode;
+  maxLeftoverHanzi?: number;
+}): { systemInstruction: string; prompt: string } {
+  const glossaryLines: string[] = [];
+  for (const g of params.glossary) {
+    const h = g.hanzi.trim();
+    const v = g.vietnamese.trim();
+    if (!h || !v) continue;
+    if (params.rawText.includes(h)) {
+      glossaryLines.push(`- ${h} => ${v}`);
+    }
+  }
+
+  const constraints: string[] = [
+    '1. 【硬性要求】将全部内容完整翻译为自然流畅的越南语（纯越南语小说文风，避免生硬直译），保留原有分段。',
+    params.maxLeftoverHanzi === 0
+      ? '2. 【硬性要求】严禁残留任何汉字，严禁添加括号汉字注释或任何解释说明。'
+      : `2. 【硬性要求】尽量不残留汉字（最多允许 ${params.maxLeftoverHanzi ?? 0} 字），不添加任何解释。`,
+    `3. 【硬性要求】人名、宗门、境界、法宝统一使用标准汉越音；${
+      params.hanVietLevel === 'dam_han_viet'
+        ? '保持较浓厚的古风汉越词韵味。'
+        : params.hanVietLevel === 'thuan_viet'
+        ? '除专有名词外尽量意译为现代易懂越南语。'
+        : '平衡古风汉越词与自然越南语表达。'
+    }`,
+    `4. 【硬性要求】${
+      params.pronounMode === 'co_trang'
+        ? '使用古风仙侠称谓（ta/ngươi, hắn/nàng, sư huynh/đệ, tiền bối/vãn bối）。'
+        : params.pronounMode === 'kiem_hiep'
+        ? '使用古典武侠称谓（tại hạ/các hạ, huynh/đệ, tiền bối/vãn bối）。'
+        : params.pronounMode === 'do_thi'
+        ? '使用自然现代都市称谓（tôi/cậu, anh/em, ông/bà）。'
+        : '根据上下文角色关系保持称谓前后一致。'
+    }`,
+    '5. 【硬性要求】将中文标点（。、「」『』《》：；！？）转换为标准越南语标点。',
+  ];
+
+  if (params.translateChapterTitle && params.chapterTitle?.trim()) {
+    constraints.push(
+      `6. 【硬性要求】第一行必须输出翻译后的章节标题，格式严格为：[TIÊU ĐỀ]: Chương ${params.chapterNumber ?? ''}: <越南语标题>，空一行后再输出正文译文。`
+    );
+  }
+  if (glossaryLines.length > 0) {
+    constraints.push(`【术语表（必须严格遵守）】\n${glossaryLines.slice(0, 60).join('\n')}`);
+  }
+  if (params.previousContext?.trim()) {
+    constraints.push(
+      `【上文参考（仅用于保持人称与语气一致，不要重复翻译）】\n${params.previousContext.trim()}`
+    );
+  }
+
+  const titleLine =
+    params.translateChapterTitle && params.chapterTitle?.trim()
+      ? `${params.chapterTitle.trim()}\n\n`
+      : '';
+
+  const prompt = `请将以下中文仙侠小说翻译成越南语，并且严格遵循所有约束要求，只输出译文。\n【源文】\n${titleLine}${params.rawText}\n【约束要求】\n${constraints.join('\n')}`;
+
+  return {
+    systemInstruction:
+      '你是专业的中文—越南语仙侠小说翻译引擎。严格遵循【约束要求】与【术语表】，只输出越南语译文。',
+    prompt,
+  };
 }
 
 const ADMIN_TOKEN_STORAGE_KEY = 'vanmaccac_admin_token_v1';
@@ -532,12 +752,7 @@ export async function saveDbAiSettings(config: AIConfig): Promise<void> {
           httpHeaders: config.xingchi.httpHeaders,
           discoveredModels: config.xingchi.discoveredModels,
         },
-        indexTranslate: {
-          baseUrl: config.indexTranslate.baseUrl,
-          model: config.indexTranslate.model,
-          temperature: config.indexTranslate.temperature,
-          chunkChars: config.indexTranslate.chunkChars,
-        },
+        indexTranslate: normalizeIndexTranslateConfig(config.indexTranslate),
         freeOpenAI: buildNonSecretFreeOpenAISettings(config.freeOpenAI),
       },
     }),
@@ -1521,15 +1736,27 @@ async function callXingchiWithModel(
   };
 }
 
-// Bilibili public vLLM uses continuous batching: 3 small parallel chunks finish ~3x faster than 1 large chunk.
-// AIMD backoff in releaseIndexTranslateSlot drops limit to 2 -> 1 automatically on 429/504/timeout.
-const INDEX_TRANSLATE_MAX_CONCURRENCY = 3;
 const indexTranslateLimiter = {
   active: 0,
-  limit: INDEX_TRANSLATE_MAX_CONCURRENCY,
+  limit: 3,
+  configuredMax: 3,
+  adaptive: true,
   consecutiveOk: 0,
   queue: [] as Array<() => void>,
 };
+
+function configureIndexTranslateLimiter(cfg: IndexTranslateConfig): void {
+  const desired = Math.min(8, Math.max(1, Math.round(cfg.maxConcurrency ?? 3)));
+  const adaptive = cfg.adaptiveThrottle !== false;
+  if (desired !== indexTranslateLimiter.configuredMax || adaptive !== indexTranslateLimiter.adaptive) {
+    indexTranslateLimiter.configuredMax = desired;
+    indexTranslateLimiter.adaptive = adaptive;
+    indexTranslateLimiter.limit = desired;
+    indexTranslateLimiter.consecutiveOk = 0;
+  } else if (!adaptive) {
+    indexTranslateLimiter.limit = desired;
+  }
+}
 
 function acquireIndexTranslateSlot(signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) {
@@ -1569,20 +1796,24 @@ function drainIndexTranslateQueue(): void {
 
 function releaseIndexTranslateSlot(outcome: 'ok' | 'backpressure' | 'error'): void {
   indexTranslateLimiter.active = Math.max(0, indexTranslateLimiter.active - 1);
-  if (outcome === 'backpressure') {
-    indexTranslateLimiter.consecutiveOk = 0;
-    if (indexTranslateLimiter.limit > 1) {
-      indexTranslateLimiter.limit -= 1;
-    }
-  } else if (outcome === 'ok') {
-    indexTranslateLimiter.consecutiveOk += 1;
-    if (
-      indexTranslateLimiter.consecutiveOk >= 4 &&
-      indexTranslateLimiter.limit < INDEX_TRANSLATE_MAX_CONCURRENCY
-    ) {
-      indexTranslateLimiter.limit += 1;
+  if (indexTranslateLimiter.adaptive) {
+    if (outcome === 'backpressure') {
       indexTranslateLimiter.consecutiveOk = 0;
+      if (indexTranslateLimiter.limit > 1) {
+        indexTranslateLimiter.limit -= 1;
+      }
+    } else if (outcome === 'ok') {
+      indexTranslateLimiter.consecutiveOk += 1;
+      if (
+        indexTranslateLimiter.consecutiveOk >= 4 &&
+        indexTranslateLimiter.limit < indexTranslateLimiter.configuredMax
+      ) {
+        indexTranslateLimiter.limit += 1;
+        indexTranslateLimiter.consecutiveOk = 0;
+      }
     }
+  } else {
+    indexTranslateLimiter.limit = indexTranslateLimiter.configuredMax;
   }
   drainIndexTranslateQueue();
 }
@@ -1593,6 +1824,124 @@ export function isAbortError(err: unknown): boolean {
   return false;
 }
 
+export interface IndexTranslateBenchmarkResult {
+  testedAt: number;
+  model: string;
+  singleLatencyMs: number;
+  singleTokPerSec: number;
+  parallelWallMs: number;
+  parallelOkCount: number;
+  parallelTotal: number;
+  speedupRatio: number;
+  recommendedPresetId: IndexTranslatePresetId;
+  summary: string;
+}
+
+export async function runIndexTranslateBenchmark(
+  config: AIConfig
+): Promise<IndexTranslateBenchmarkResult> {
+  const norm = normalizeIndexTranslateConfig(config.indexTranslate);
+  const sampleText =
+    '林玄回到洞府後，立刻取出方才從執事堂領取的靈石。只見十塊晶瑩剔透的玉石靜靜躺在掌心之中，內部靈光流轉，隱隱透出一股精純至極的靈氣。他輕聲自語，眼中閃過一抹喜色。一塊中品靈石相當於一百塊下品靈石，對於如今剛突破至煉氣九層的他而言，簡直是雪中送炭。他盤膝坐下，雙手各握一塊靈石，緩緩運轉體內功法，靈氣湧入丹田，修為穩步攀升。';
+  const prompt = `[NỘI DUNG CẦN DỊCH SANG TIẾNG VIỆT]:\n${sampleText}`;
+  const sys = 'Dịch giả tiểu thuyết Trung–Việt chuyên nghiệp. Chỉ xuất bản dịch tiếng Việt mượt mà.';
+
+  const singleStart = Date.now();
+  const singleRes = await fetch('/api/ai/index-translate', {
+    method: 'POST',
+    headers: buildAdminJsonHeaders(),
+    body: JSON.stringify({
+      prompt,
+      systemInstruction: sys,
+      baseUrl: norm.baseUrl,
+      model: norm.model,
+      apiKey: norm.apiKey.trim(),
+      temperature: norm.temperature,
+      maxTokensFactor: norm.maxTokensFactor,
+      topP: norm.topP,
+      repetitionPenalty: norm.repetitionPenalty,
+      disableThinking: norm.disableThinking,
+      timeoutSec: norm.timeoutSec,
+    }),
+  });
+  const singleData = await safeReadJson<{
+    text?: string;
+    error?: string;
+    latencyMs?: number;
+    estimatedTokPerSec?: number;
+  }>(singleRes, 'Benchmark Index-Translate');
+  if (!singleRes.ok) {
+    throw new Error(singleData.error || `Lỗi benchmark HTTP ${singleRes.status}`);
+  }
+  const singleLatencyMs =
+    typeof singleData.latencyMs === 'number' ? singleData.latencyMs : Date.now() - singleStart;
+  const approxTok = Math.max(1, Math.round((singleData.text || '').length / 3.6));
+  const singleTokPerSec =
+    typeof singleData.estimatedTokPerSec === 'number' && singleData.estimatedTokPerSec > 0
+      ? singleData.estimatedTokPerSec
+      : Number(((approxTok * 1000) / Math.max(1, singleLatencyMs)).toFixed(1));
+
+  // Run 3 parallel samples to check real vLLM batching headroom
+  const parallelTotal = 3;
+  const pStart = Date.now();
+  const pResults = await Promise.allSettled(
+    Array.from({ length: parallelTotal }, () =>
+      fetch('/api/ai/index-translate', {
+        method: 'POST',
+        headers: buildAdminJsonHeaders(),
+        body: JSON.stringify({
+          prompt,
+          systemInstruction: sys,
+          baseUrl: norm.baseUrl,
+          model: norm.model,
+          apiKey: norm.apiKey.trim(),
+          temperature: norm.temperature,
+          maxTokensFactor: norm.maxTokensFactor,
+          topP: norm.topP,
+          repetitionPenalty: norm.repetitionPenalty,
+          disableThinking: norm.disableThinking,
+          timeoutSec: norm.timeoutSec,
+        }),
+      }).then((r) => r.ok)
+    )
+  );
+  const parallelWallMs = Date.now() - pStart;
+  const parallelOkCount = pResults.filter((r) => r.status === 'fulfilled' && r.value).length;
+  const speedupRatio = Number(
+    ((singleLatencyMs * Math.max(1, parallelOkCount)) / Math.max(1, parallelWallMs)).toFixed(2)
+  );
+
+  const isPublic = isBilibiliPublicIndexTranslate(norm.baseUrl);
+  let recommendedPresetId: IndexTranslatePresetId = 'balanced';
+  let summary = '';
+  if (!isPublic) {
+    recommendedPresetId = 'self_host';
+    summary = `Server tự host phản hồi ${(singleLatencyMs / 1000).toFixed(1)}s (~${singleTokPerSec} tok/s), batch song song ${parallelOkCount}/${parallelTotal} thành công — khuyên dùng preset "Tự host GPU".`;
+  } else if (parallelOkCount === parallelTotal && singleLatencyMs <= 9000) {
+    recommendedPresetId = 'literary';
+    summary = `Server Bilibili đang rất thoáng (${(singleLatencyMs / 1000).toFixed(1)}s/mảnh, ~${singleTokPerSec} tok/s, tăng tốc batch ${speedupRatio}×) — có thể dùng "Văn phong mượt" hoặc "Cân bằng".`;
+  } else if (parallelOkCount === parallelTotal && singleLatencyMs <= 19000) {
+    recommendedPresetId = 'balanced';
+    summary = `Tốc độ ổn định (${(singleLatencyMs / 1000).toFixed(1)}s/mảnh, ~${singleTokPerSec} tok/s, tăng tốc song song ${speedupRatio}×) — khuyên dùng preset "Cân bằng" (350 chữ · 3 luồng).`;
+  } else {
+    recommendedPresetId = 'speed';
+    summary = `Server đang hơi chậm/nghẽn (${(singleLatencyMs / 1000).toFixed(1)}s/mảnh, song song ${parallelOkCount}/${parallelTotal} OK) — nên chuyển sang "Siêu tốc" (Index-Translate-2B, 300 chữ) hoặc bật Model Phụ Gemini.`;
+  }
+
+  return {
+    testedAt: Date.now(),
+    model: norm.model,
+    singleLatencyMs,
+    singleTokPerSec,
+    parallelWallMs,
+    parallelOkCount,
+    parallelTotal,
+    speedupRatio,
+    recommendedPresetId,
+    summary,
+  };
+}
+
 async function callIndexTranslateWithModel(
   prompt: string,
   systemInstruction: string,
@@ -1600,11 +1949,14 @@ async function callIndexTranslateWithModel(
   modelName: string,
   signal?: AbortSignal
 ): Promise<AICompletionResult> {
+  const norm = normalizeIndexTranslateConfig(config.indexTranslate);
+  configureIndexTranslateLimiter(norm);
   await acquireIndexTranslateSlot(signal);
   let slotOutcome: 'ok' | 'backpressure' | 'error' = 'error';
   const controller = new AbortController();
   let timedOut = false;
-  const timeoutMs = 50000;
+  const serverTimeoutSec = norm.timeoutSec ?? 38;
+  const timeoutMs = Math.min(56000, (serverTimeoutSec + 12) * 1000);
   const timer = globalThis.setTimeout(() => {
     timedOut = true;
     controller.abort();
@@ -1627,13 +1979,15 @@ async function callIndexTranslateWithModel(
       body: JSON.stringify({
         prompt,
         systemInstruction,
-        baseUrl: config.indexTranslate?.baseUrl || DEFAULT_INDEX_TRANSLATE_BASE_URL,
-        model: modelName || DEFAULT_INDEX_TRANSLATE_MODEL,
-        apiKey: config.indexTranslate?.apiKey?.trim() || '',
-        temperature:
-          typeof config.indexTranslate?.temperature === 'number'
-            ? config.indexTranslate.temperature
-            : 0.25,
+        baseUrl: norm.baseUrl,
+        model: modelName || norm.model || DEFAULT_INDEX_TRANSLATE_MODEL,
+        apiKey: norm.apiKey.trim(),
+        temperature: norm.temperature,
+        maxTokensFactor: norm.maxTokensFactor,
+        topP: norm.topP,
+        repetitionPenalty: norm.repetitionPenalty,
+        disableThinking: norm.disableThinking,
+        timeoutSec: serverTimeoutSec,
       }),
     });
 

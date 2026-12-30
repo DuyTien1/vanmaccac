@@ -166,6 +166,30 @@ export interface IndexTranslateConfig {
   apiKey: string;
   temperature: number;
   chunkChars: number;
+  /** Mở khóa trần an toàn 450 chữ/mảnh trên endpoint công khai Bilibili */
+  unlockSafetyCap?: boolean;
+  /** Số Hán tự sót tối đa chấp nhận được mỗi chương (0 = yêu cầu sạch tuyệt đối) */
+  maxLeftoverHanzi?: number;
+  /** Số ký tự ngữ cảnh nối giữa các mảnh liên tiếp (0..800) */
+  contextChars?: number;
+  /** Định dạng prompt: standard (tiếng Việt) hoặc inst_trans (cấu trúc gốc Bilibili) */
+  promptFormat?: 'standard' | 'inst_trans';
+  /** Số luồng dịch song song tối đa (1..8; khuyên dùng 3 trên Bilibili public) */
+  maxConcurrency?: number;
+  /** Tự động hạ luồng khi gặp 429/504/timeout (AIMD) */
+  adaptiveThrottle?: boolean;
+  /** Timeout mỗi mảnh tính bằng giây (15..55) */
+  timeoutSec?: number;
+  /** Số cấp tự chia đôi khi timeout (0 = không chia, 1 = tối đa 2 mảnh con, 2 = tối đa 4) */
+  maxSplitDepth?: 0 | 1 | 2;
+  /** Hệ số giới hạn max_tokens đầu ra theo số ký tự mảnh gốc (1.2..3.0; trần 4096) */
+  maxTokensFactor?: number;
+  /** Tham số lấy mẫu top_p (0.5..1.0) */
+  topP?: number;
+  /** Hệ số phạt lặp từ repetition_penalty (1.0..1.3; hữu ích với model 2B) */
+  repetitionPenalty?: number;
+  /** Gửi chat_template_kwargs.enable_thinking = false cho model Qwen/vLLM */
+  disableThinking?: boolean;
 }
 
 export type FreeOpenAIPresetId =

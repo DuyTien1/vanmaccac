@@ -1316,6 +1316,11 @@ export async function handleIndexTranslateRequest(
       model?: string;
       apiKey?: string;
       temperature?: number;
+      maxTokensFactor?: number;
+      topP?: number;
+      repetitionPenalty?: number;
+      disableThinking?: boolean;
+      timeoutSec?: number;
     }>(req);
 
     const prompt = typeof body.prompt === 'string' ? body.prompt : '';
@@ -1334,6 +1339,19 @@ export async function handleIndexTranslateRequest(
     const temperature = Number.isFinite(rawTemp)
       ? Math.min(1.2, Math.max(0, rawTemp))
       : 0.25;
+    const rawFactor = Number(body.maxTokensFactor);
+    const maxTokensFactor = Number.isFinite(rawFactor)
+      ? Math.min(3.0, Math.max(1.2, rawFactor))
+      : 1.8;
+    const rawTopP = Number(body.topP);
+    const topP = Number.isFinite(rawTopP) ? Math.min(1.0, Math.max(0.5, rawTopP)) : undefined;
+    const rawRepPenalty = Number(body.repetitionPenalty);
+    const repetitionPenalty = Number.isFinite(rawRepPenalty)
+      ? Math.min(1.3, Math.max(1.0, rawRepPenalty))
+      : undefined;
+    const disableThinking =
+      typeof body.disableThinking === 'boolean' ? body.disableThinking : true;
+    const rawTimeoutSec = Number(body.timeoutSec);
 
     if (!prompt.trim()) {
       res.status(400).json({ error: 'Thiếu nội dung prompt gửi tới Index-Translate.' });
@@ -1359,17 +1377,28 @@ export async function handleIndexTranslateRequest(
     const isBilibiliPublic = endpointUrl.includes('index-translate.bilibili.com');
     const estimatedMaxTokens = Math.min(
       4096,
-      Math.max(1024, Math.ceil(prompt.length * 1.8))
+      Math.max(512, Math.ceil(prompt.length * maxTokensFactor))
     );
 
-    const payload = JSON.stringify({
+    const requestBodyObj: Record<string, unknown> = {
       model,
       messages,
       temperature,
       max_tokens: estimatedMaxTokens,
       // Stream SSE so upstream starts emitting tokens quickly and resets idle socket timer
       stream: true,
-    });
+    };
+    if (topP !== undefined && topP < 1.0) {
+      requestBodyObj.top_p = Number(topP.toFixed(2));
+    }
+    if (repetitionPenalty !== undefined && repetitionPenalty > 1.0) {
+      requestBodyObj.repetition_penalty = Number(repetitionPenalty.toFixed(2));
+    }
+    if (disableThinking) {
+      requestBodyObj.chat_template_kwargs = { enable_thinking: false };
+    }
+
+    const payload = JSON.stringify(requestBodyObj);
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -1383,8 +1412,14 @@ export async function handleIndexTranslateRequest(
       headers['Authorization'] = 'Bearer not-needed';
     }
 
+    const requestedTimeoutMs = Number.isFinite(rawTimeoutSec)
+      ? Math.round(Math.min(52, Math.max(15, rawTimeoutSec)) * 1000)
+      : isBilibiliPublic
+      ? 38000
+      : 42000;
+
     // Keep total budget under Vercel Hobby's 60s hard ceiling; grant full decode window once connected
-    const deadline = Date.now() + (isBilibiliPublic ? 42000 : 50000);
+    const deadline = Date.now() + Math.min(53000, requestedTimeoutMs + (isBilibiliPublic ? 4000 : 8000));
     const maxAttempts = isBilibiliPublic ? 1 : 2;
     let lastStatus = 502;
     let lastErrorText = 'Index-Translate không phản hồi.';
@@ -1398,7 +1433,7 @@ export async function handleIndexTranslateRequest(
         break;
       }
 
-      const timeoutMs = Math.min(isBilibiliPublic ? 38000 : 42000, Math.max(8000, remainingMs - 1500));
+      const timeoutMs = Math.min(requestedTimeoutMs, Math.max(8000, remainingMs - 1500));
       const attemptStartedAt = Date.now();
       try {
         const upstream = await xingchiHttpRequest(endpointUrl, {
@@ -1473,11 +1508,19 @@ export async function handleIndexTranslateRequest(
           break;
         }
 
+        const latencyMs = Date.now() - startedAt;
+        // Approximate Vietnamese output tokens (~3.6 chars/token) for live benchmark readout
+        const approxOutputTokens = Math.max(1, Math.round(text.length / 3.6));
+        const estimatedTokPerSec =
+          latencyMs > 0 ? Number(((approxOutputTokens * 1000) / latencyMs).toFixed(1)) : 0;
+
         res.status(200).json({
           text,
           provider: 'index_translate',
           model,
-          latencyMs: Date.now() - startedAt,
+          latencyMs,
+          completionChars: text.length,
+          estimatedTokPerSec,
         });
         return;
       } catch (err) {

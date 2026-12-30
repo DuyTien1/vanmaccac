@@ -41,6 +41,7 @@ import type {
 import {
   buildChapterTitleTranslationPrompt,
   buildContextualParagraphRepairPrompt,
+  buildInstTransTranslationPrompt,
   buildNovelTitleTranslationPrompt,
   buildRawTermExtractionPrompt,
   buildStoryBibleUpdatePrompt,
@@ -50,6 +51,7 @@ import {
   DEFAULT_XIANXIA_MASTER_RULES,
   type KeyAttemptLog,
   isTimeoutError,
+  normalizeIndexTranslateConfig,
   parseRawTermExtractionResponse,
   type RawExtractedTerm,
   resolveEffectiveIndexTranslateChunkChars,
@@ -1718,10 +1720,12 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
               }).cleanedText || ch.rawText
             : ch.rawText;
           const activeProviderForChunk = workerSlot?.provider || aiConfig.primarySlot.provider;
+          const idxCfg = normalizeIndexTranslateConfig(aiConfig.indexTranslate);
           const rawChunkLimit = currentProfile.chunkMaxChars || 3200;
           const effectiveIndexChunkChars = resolveEffectiveIndexTranslateChunkChars(
-            aiConfig.indexTranslate?.baseUrl,
-            aiConfig.indexTranslate?.chunkChars
+            idxCfg.baseUrl,
+            idxCfg.chunkChars,
+            idxCfg.unlockSafetyCap
           );
           const chunkSize =
             activeProviderForChunk === 'index_translate'
@@ -1821,35 +1825,56 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
           } | null> => {
             const depth = params.depth ?? 0;
             const useCompact = activeProviderForChunk === 'index_translate' || depth > 0;
-            const maxAdaptiveDepth = activeProviderForChunk === 'index_translate' ? 1 : 2;
+            const maxAdaptiveDepth =
+              activeProviderForChunk === 'index_translate' ? (idxCfg.maxSplitDepth ?? 1) : 2;
             const halvesCandidate =
               depth < maxAdaptiveDepth ? splitTextForAdaptiveRetry(params.text) : null;
+            const indexCtxLimit = idxCfg.contextChars ?? 320;
             const effectiveContext =
-              useCompact && params.context.length > 320
+              activeProviderForChunk === 'index_translate'
+                ? indexCtxLimit <= 0
+                  ? ''
+                  : params.context.length > indexCtxLimit
+                  ? params.context.slice(-indexCtxLimit)
+                  : params.context
+                : useCompact && params.context.length > 320
                 ? params.context.slice(-320)
                 : params.context;
-            const { systemInstruction, prompt } = buildXianxiaTranslationPrompt(
-              params.text,
-              batchGlossary,
-              currentProfile.style,
-              {
-                customRules: currentProfile.customRules,
-                characterVoices: currentProfile.characterVoices,
-                characterPairs: currentProfile.characterPairs,
-                storyBible: rollingBibleRef.current || currentProfile.storyBible,
-                pronounMode: currentProfile.pronounMode,
-                hanVietLevel: currentProfile.hanVietLevel,
-                pacingMode: currentProfile.pacingMode,
-                previousContext: useContinuity ? effectiveContext : undefined,
-                chapterTitle: params.isFirstChunk ? ch.title : undefined,
-                chapterNumber: params.isFirstChunk ? ch.number : undefined,
-                translateChapterTitle: params.isFirstChunk && shouldTranslateChapterTitle,
-                referenceNovelTitle: activeRefSample?.novelTitle,
-                referenceTranslatedSample: activeRefSample?.translatedSample,
-                referenceRawSample: activeRefSample?.rawSample,
-                compactMode: useCompact,
-              }
-            );
+            const { systemInstruction, prompt } =
+              activeProviderForChunk === 'index_translate' && idxCfg.promptFormat === 'inst_trans'
+                ? buildInstTransTranslationPrompt({
+                    rawText: params.text,
+                    glossary: batchGlossary,
+                    previousContext: useContinuity ? effectiveContext : undefined,
+                    chapterTitle: params.isFirstChunk ? ch.title : undefined,
+                    chapterNumber: params.isFirstChunk ? ch.number : undefined,
+                    translateChapterTitle: params.isFirstChunk && shouldTranslateChapterTitle,
+                    hanVietLevel: currentProfile.hanVietLevel,
+                    pronounMode: currentProfile.pronounMode,
+                    maxLeftoverHanzi: idxCfg.maxLeftoverHanzi ?? 0,
+                  })
+                : buildXianxiaTranslationPrompt(
+                    params.text,
+                    batchGlossary,
+                    currentProfile.style,
+                    {
+                      customRules: currentProfile.customRules,
+                      characterVoices: currentProfile.characterVoices,
+                      characterPairs: currentProfile.characterPairs,
+                      storyBible: rollingBibleRef.current || currentProfile.storyBible,
+                      pronounMode: currentProfile.pronounMode,
+                      hanVietLevel: currentProfile.hanVietLevel,
+                      pacingMode: currentProfile.pacingMode,
+                      previousContext: useContinuity ? effectiveContext : undefined,
+                      chapterTitle: params.isFirstChunk ? ch.title : undefined,
+                      chapterNumber: params.isFirstChunk ? ch.number : undefined,
+                      translateChapterTitle: params.isFirstChunk && shouldTranslateChapterTitle,
+                      referenceNovelTitle: activeRefSample?.novelTitle,
+                      referenceTranslatedSample: activeRefSample?.translatedSample,
+                      referenceRawSample: activeRefSample?.rawSample,
+                      compactMode: useCompact,
+                    }
+                  );
 
             try {
               const res = await callWithRetry(
@@ -1958,7 +1983,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
           if (allowParallelChunks) {
             let chunkCursor = 0;
             let doneChunks = 0;
-            const chunkLaneCount = Math.min(3, chunks.length, Math.max(2, effectiveWorkerLimit));
+            const chunkLaneCount =
+              activeProviderForChunk === 'index_translate'
+                ? Math.min(chunks.length, Math.max(1, idxCfg.maxConcurrency ?? 3))
+                : Math.min(3, chunks.length, Math.max(2, effectiveWorkerLimit));
             const runChunkLane = async (laneIdx: number) => {
               while (!cancelRef.current) {
                 const cIdx = chunkCursor++;
@@ -2107,8 +2135,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
           const initialLeftover = currentProfile.autoRepairLeftover
             ? scanLeftoverHanzi(fullTranslated, false).stats.hanziOccurrences
             : 0;
+          const leftoverThreshold =
+            activeProviderForChunk === 'index_translate' ? (idxCfg.maxLeftoverHanzi ?? 0) : 0;
 
-          if (currentProfile.autoRepairLeftover && initialLeftover > 0) {
+          if (currentProfile.autoRepairLeftover && initialLeftover > leftoverThreshold) {
             if (useAsyncRepair) {
               // Save draft immediately and hand leftover repair to background queue so worker grabs next chapter!
               onUpdateChapterTranslation(novel.id, ch.id, fullTranslated, translatedChapterTitle);
