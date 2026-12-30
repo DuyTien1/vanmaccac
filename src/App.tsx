@@ -120,38 +120,39 @@ import { AdminLoginModal, type AdminSession } from './components/AdminLoginModal
 import { BrandMark } from './components/BrandMark';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { lazyWithRetry } from './utils/lazyWithRetry';
 
-const BatchTranslateView = React.lazy(() =>
+const BatchTranslateView = lazyWithRetry(() =>
   import('./components/BatchTranslateView').then((m) => ({ default: m.BatchTranslateView }))
 );
-const HanziAuditorView = React.lazy(() =>
+const HanziAuditorView = lazyWithRetry(() =>
   import('./components/HanziAuditorView').then((m) => ({ default: m.HanziAuditorView }))
 );
-const GlossaryView = React.lazy(() =>
+const GlossaryView = lazyWithRetry(() =>
   import('./components/GlossaryView').then((m) => ({ default: m.GlossaryView }))
 );
-const AISettingsView = React.lazy(() =>
+const AISettingsView = lazyWithRetry(() =>
   import('./components/AISettingsView').then((m) => ({ default: m.AISettingsView }))
 );
-const NewStoryModal = React.lazy(() =>
+const NewStoryModal = lazyWithRetry(() =>
   import('./components/NewStoryModal').then((m) => ({ default: m.NewStoryModal }))
 );
-const ChapterRawSourceModal = React.lazy(() =>
+const ChapterRawSourceModal = lazyWithRetry(() =>
   import('./components/ChapterRawSourceModal').then((m) => ({ default: m.ChapterRawSourceModal }))
 );
-const ExportModal = React.lazy(() =>
+const ExportModal = lazyWithRetry(() =>
   import('./components/ExportModal').then((m) => ({ default: m.ExportModal }))
 );
-const WorkspaceBackupModal = React.lazy(() =>
+const WorkspaceBackupModal = lazyWithRetry(() =>
   import('./components/WorkspaceBackupModal').then((m) => ({ default: m.WorkspaceBackupModal }))
 );
-const CloudSyncModal = React.lazy(() =>
+const CloudSyncModal = lazyWithRetry(() =>
   import('./components/CloudSyncModal').then((m) => ({ default: m.CloudSyncModal }))
 );
-const NovelSyncConfirmModal = React.lazy(() =>
+const NovelSyncConfirmModal = lazyWithRetry(() =>
   import('./components/NovelSyncConfirmModal').then((m) => ({ default: m.NovelSyncConfirmModal }))
 );
-const NovelMediaModal = React.lazy(() =>
+const NovelMediaModal = lazyWithRetry(() =>
   import('./components/NovelMediaModal').then((m) => ({ default: m.NovelMediaModal }))
 );
 
