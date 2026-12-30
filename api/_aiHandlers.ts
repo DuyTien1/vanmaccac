@@ -1306,10 +1306,17 @@ export async function handleIndexTranslateRequest(
     }
     messages.push({ role: 'user', content: prompt });
 
+    const isBilibiliPublic = endpointUrl.includes('index-translate.bilibili.com');
+    const estimatedMaxTokens = Math.min(
+      4096,
+      Math.max(1024, Math.ceil(prompt.length * 1.8))
+    );
+
     const payload = JSON.stringify({
       model,
       messages,
       temperature,
+      max_tokens: estimatedMaxTokens,
       // Stream SSE so upstream starts emitting tokens quickly and resets idle socket timer
       stream: true,
     });
@@ -1322,13 +1329,13 @@ export async function handleIndexTranslateRequest(
     };
     if (rawApiKey) {
       headers['Authorization'] = `Bearer ${rawApiKey}`;
-    } else if (endpointUrl.includes('index-translate.bilibili.com')) {
+    } else if (isBilibiliPublic) {
       headers['Authorization'] = 'Bearer not-needed';
     }
 
-    // Keep total budget under Vercel Hobby's 60s hard ceiling
-    const deadline = Date.now() + 50000;
-    const maxAttempts = 2;
+    // Keep total budget under Vercel Hobby's 60s hard ceiling; fail fast on public endpoint
+    const deadline = Date.now() + (isBilibiliPublic ? 40000 : 50000);
+    const maxAttempts = isBilibiliPublic ? 1 : 2;
     let lastStatus = 502;
     let lastErrorText = 'Index-Translate không phản hồi.';
     const startedAt = Date.now();
@@ -1341,7 +1348,7 @@ export async function handleIndexTranslateRequest(
         break;
       }
 
-      const timeoutMs = Math.min(42000, Math.max(8000, remainingMs - 1500));
+      const timeoutMs = Math.min(isBilibiliPublic ? 35000 : 42000, Math.max(8000, remainingMs - 1500));
       const attemptStartedAt = Date.now();
       try {
         const upstream = await xingchiHttpRequest(endpointUrl, {
@@ -1426,11 +1433,14 @@ export async function handleIndexTranslateRequest(
       } catch (err) {
         const attemptElapsed = Date.now() - attemptStartedAt;
         lastStatus = 504;
-        lastErrorText = sanitizeErrorDetail(
+        const rawErr = sanitizeErrorDetail(
           err instanceof Error ? err.message : 'Lỗi kết nối tới Index-Translate.'
         );
+        lastErrorText = isBilibiliPublic
+          ? `${rawErr} (Server công khai Bilibili thường chậm ~12–27 tok/s. Hãy giảm "Ký tự tối đa / mảnh" xuống 250–350 hoặc chuyển sang Index-Translate-2B / model dự phòng.)`
+          : rawErr;
         // Fail fast on slow timeouts so client adaptive splitter can halve the chunk immediately
-        if (attemptElapsed >= 16000) {
+        if (attemptElapsed >= 10000) {
           break;
         }
         if (attempt < maxAttempts && deadline - Date.now() > 10000) {

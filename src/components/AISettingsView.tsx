@@ -29,6 +29,7 @@ import {
   clearLocalKeyCache,
   type DbKeyVaultState,
   DEFAULT_INDEX_TRANSLATE_BASE_URL,
+  DEFAULT_INDEX_TRANSLATE_CHUNK_CHARS,
   DEFAULT_INDEX_TRANSLATE_MODEL,
   DEFAULT_XINGCHI_MODELS,
   deleteDbKeys,
@@ -2528,11 +2529,8 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
 
             <div className="p-3.5 rounded-lg border border-amber-600/25 bg-amber-500/5 text-xs leading-relaxed text-[#57524C] dark:text-[#A8A29B]">
               <strong className="text-[#1C1917] dark:text-[#EAE6DF]">Gợi ý vận hành ổn định:</strong>{' '}
-              Đây là dịch vụ preview miễn phí nên không có SLA cố định và có thể chậm khi dịch dày.
-              Nên đặt <strong>Index-Translate</strong> làm <strong>Model Chính</strong> và chọn{' '}
-              <strong>Gemini</strong> (ví dụ <code className="font-mono-code">gemini-helium</code> hoặc{' '}
-              <code className="font-mono-code">gemini-3.5-flash-lite</code>) làm <strong>Model Phụ</strong>{' '}
-              để tự động đỡ lỗi khi bị quá tải.
+              Server công khai Bilibili chạy vLLM continuous batching nên <strong>chia mảnh nhỏ 350–400 ký tự Hán và chạy song song 3 luồng</strong> nhanh hơn gấp ~3× so với gửi 1 mảnh dài (hệ thống tự giới hạn tối đa <strong>450 ký tự/mảnh</strong> và tự giảm luồng nếu gặp 429/504).
+              Khuyên dùng <code className="font-mono-code">Index-Translate-35B-A3B</code> (<code className="font-mono-code">2B</code> nhanh hơn nhưng dễ lặp nếu mảnh dài &gt;500 chữ). Nên đặt thêm <strong>Gemini</strong> làm <strong>Model Phụ</strong> để đỡ lỗi khi quá tải.
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -2664,10 +2662,10 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                 </label>
                 <input
                   type="number"
-                  min={400}
+                  min={180}
                   max={6000}
-                  step={100}
-                  value={aiConfig.indexTranslate?.chunkChars ?? 1000}
+                  step={20}
+                  value={aiConfig.indexTranslate?.chunkChars ?? DEFAULT_INDEX_TRANSLATE_CHUNK_CHARS}
                   onChange={(e) => {
                     const nextVal = Number(e.target.value);
                     onChangeConfig((prev) => ({
@@ -2675,8 +2673,8 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                       indexTranslate: {
                         ...prev.indexTranslate,
                         chunkChars: Number.isFinite(nextVal)
-                          ? Math.min(6000, Math.max(400, Math.round(nextVal)))
-                          : 1000,
+                          ? Math.min(6000, Math.max(180, Math.round(nextVal)))
+                          : DEFAULT_INDEX_TRANSLATE_CHUNK_CHARS,
                       },
                     }));
                   }}
@@ -2720,11 +2718,13 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                       model: DEFAULT_INDEX_TRANSLATE_MODEL,
                       apiKey: '',
                       temperature: 0.25,
-                      chunkChars: 1000,
+                      chunkChars: DEFAULT_INDEX_TRANSLATE_CHUNK_CHARS,
                     },
                   }));
                   setErrorMsg(null);
-                  setStatusMsg('Đã khôi phục cấu hình tối ưu Index-Translate (1.000 ký tự/mảnh · streaming).');
+                  setStatusMsg(
+                    `Đã khôi phục cấu hình tối ưu Index-Translate (${DEFAULT_INDEX_TRANSLATE_CHUNK_CHARS} ký tự/mảnh · song song 3 luồng).`
+                  );
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
               >

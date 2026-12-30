@@ -64,8 +64,10 @@ import {
   buildNovelTitleTranslationPrompt,
   buildXianxiaTranslationPrompt,
   type InlinePolishTone,
+  isAbortError,
   isTimeoutError,
   type KeyAttemptLog,
+  resolveEffectiveIndexTranslateChunkChars,
   runAICompletion,
   splitRawIntoChunks,
   splitTextForAdaptiveRetry,
@@ -944,8 +946,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     return initial === 'literary' ? 'chinh_van' : initial;
   });
   const [translating, setTranslating] = useState(false);
+  const translateAbortRef = useRef<AbortController | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      translateAbortRef.current?.abort();
+    };
+  }, []);
 
   const [scrollPercent, setScrollPercent] = useState(0);
   const [resumePromptPct, setResumePromptPct] = useState<number | null>(null);
@@ -2223,12 +2232,21 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setNovelProfile(updated);
   };
 
+  const handleCancelTranslateChapter = () => {
+    translateAbortRef.current?.abort();
+    translateAbortRef.current = null;
+    setStatusMsg('Đã hủy dịch chương.');
+  };
+
   const handleTranslateChapter = async () => {
     if (!hasTranslatePerm) return;
     if (!chapter.rawText.trim()) {
       setErrorMsg('Chương này chưa có văn bản tiếng Trung gốc (Raw) để dịch.');
       return;
     }
+    translateAbortRef.current?.abort();
+    const controller = new AbortController();
+    translateAbortRef.current = controller;
     setTranslating(true);
     setErrorMsg(null);
     setStatusMsg(null);
@@ -2265,7 +2283,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 ntPrompt.prompt,
                 ntPrompt.systemInstruction,
                 aiConfig,
-                onKeyAttempts
+                onKeyAttempts,
+                { signal: controller.signal }
               );
               const cleanedNovelTitle = normalizeTranslatedNovelTitle(ntRes.text);
               if (
@@ -2290,8 +2309,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
       const activeProvider = aiConfig.primarySlot?.provider || aiConfig.activeProvider;
       const isIndexTranslate = activeProvider === 'index_translate';
+      const maxSplitDepth = isIndexTranslate ? 1 : 2;
+      const indexChunkSize = resolveEffectiveIndexTranslateChunkChars(
+        aiConfig.indexTranslate?.baseUrl,
+        aiConfig.indexTranslate?.chunkChars
+      );
       const chunks = isIndexTranslate
-        ? splitRawIntoChunks(chapter.rawText, aiConfig.indexTranslate?.chunkChars || 1000)
+        ? splitRawIntoChunks(chapter.rawText, indexChunkSize)
         : [chapter.rawText.trim()];
 
       const translateReaderChunk = async (
@@ -2300,6 +2324,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         isFirstChunk: boolean,
         depth = 0
       ): Promise<{ body: string; title?: string; provider: string; model: string }> => {
+        if (controller.signal.aborted) {
+          throw new DOMException('Đã hủy dịch.', 'AbortError');
+        }
         const useCompact = isIndexTranslate || depth > 0;
         const { systemInstruction, prompt } = buildXianxiaTranslationPrompt(
           chunkText,
@@ -2323,7 +2350,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         );
 
         try {
-          const chunkRes = await runAICompletion(prompt, systemInstruction, aiConfig, onKeyAttempts);
+          const chunkRes = await runAICompletion(
+            prompt,
+            systemInstruction,
+            aiConfig,
+            onKeyAttempts,
+            { signal: controller.signal }
+          );
           let out = chunkRes.text.trim();
           let title: string | undefined;
           if (isFirstChunk && shouldTranslateTitle) {
@@ -2340,7 +2373,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             model: chunkRes.model,
           };
         } catch (err) {
-          if (depth < 2 && isTimeoutError(err)) {
+          if (controller.signal.aborted || isAbortError(err)) {
+            throw err;
+          }
+          if (depth < maxSplitDepth && isTimeoutError(err)) {
             const halves = splitTextForAdaptiveRetry(chunkText);
             if (halves) {
               setStatusMsg(
@@ -2380,34 +2416,82 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         }
       };
 
-      const translatedParts: string[] = [];
+      const translatedParts = new Array<string>(chunks.length).fill('');
       let translatedChapterTitle: string | undefined;
       let usedProvider: string = activeProvider;
       let usedModel = aiConfig.primarySlot?.model || '';
-      let contextTail = '';
 
-      for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
-        if (chunks.length > 1) {
-          setStatusMsg(`Đang dịch đoạn ${cIdx + 1}/${chunks.length}...`);
+      if (isIndexTranslate && chunks.length > 1) {
+        const laneCount = Math.min(3, chunks.length);
+        let cursor = 0;
+        let completedChunks = 0;
+        setStatusMsg(`Đang dịch song song (0/${chunks.length} đoạn · ${laneCount} luồng)...`);
+
+        const runParallelLane = async () => {
+          while (!controller.signal.aborted) {
+            const cIdx = cursor++;
+            if (cIdx >= chunks.length) break;
+            const rawPrevContext =
+              cIdx > 0
+                ? `[Cuối đoạn trước để nối mạch câu]:\n${chunks[cIdx - 1].slice(-320)}`
+                : '';
+            const chunkOut = await translateReaderChunk(chunks[cIdx], rawPrevContext, cIdx === 0);
+            if (cIdx === 0 && chunkOut.title) {
+              translatedChapterTitle = chunkOut.title;
+            }
+            if (chunkOut.body.trim()) {
+              translatedParts[cIdx] = chunkOut.body.trim();
+            }
+            usedProvider = chunkOut.provider;
+            usedModel = chunkOut.model;
+            completedChunks += 1;
+            if (!controller.signal.aborted) {
+              setStatusMsg(
+                `Đang dịch song song (${completedChunks}/${chunks.length} đoạn · ${laneCount} luồng)...`
+              );
+            }
+          }
+        };
+
+        try {
+          await Promise.all(Array.from({ length: laneCount }, () => runParallelLane()));
+        } catch (laneErr) {
+          if (!controller.signal.aborted) {
+            controller.abort();
+            throw laneErr;
+          }
         }
-        const chunkOut = await translateReaderChunk(chunks[cIdx], contextTail, cIdx === 0);
-        if (cIdx === 0 && chunkOut.title) {
-          translatedChapterTitle = chunkOut.title;
+        if (controller.signal.aborted) {
+          throw new DOMException('Đã hủy dịch.', 'AbortError');
         }
-        if (chunkOut.body.trim()) {
-          translatedParts.push(chunkOut.body.trim());
-          contextTail = chunkOut.body.trim().slice(-320);
+      } else {
+        let contextTail = '';
+        for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
+          if (controller.signal.aborted) {
+            throw new DOMException('Đã hủy dịch.', 'AbortError');
+          }
+          if (chunks.length > 1) {
+            setStatusMsg(`Đang dịch đoạn ${cIdx + 1}/${chunks.length}...`);
+          }
+          const chunkOut = await translateReaderChunk(chunks[cIdx], contextTail, cIdx === 0);
+          if (cIdx === 0 && chunkOut.title) {
+            translatedChapterTitle = chunkOut.title;
+          }
+          if (chunkOut.body.trim()) {
+            translatedParts[cIdx] = chunkOut.body.trim();
+            contextTail = chunkOut.body.trim().slice(-320);
+          }
+          usedProvider = chunkOut.provider;
+          usedModel = chunkOut.model;
         }
-        usedProvider = chunkOut.provider;
-        usedModel = chunkOut.model;
       }
 
-      const nextText = translatedParts.join('\n\n').trim();
+      const nextText = translatedParts.filter(Boolean).join('\n\n').trim();
       if (!nextText) {
         throw new Error('Model AI trả về nội dung rỗng.');
       }
 
-      if (shouldTranslateTitle && !translatedChapterTitle) {
+      if (shouldTranslateTitle && !translatedChapterTitle && !controller.signal.aborted) {
         try {
           const ctPrompt = buildChapterTitleTranslationPrompt({
             chapterNumber: chapter.number,
@@ -2418,7 +2502,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             ctPrompt.prompt,
             ctPrompt.systemInstruction,
             aiConfig,
-            onKeyAttempts
+            onKeyAttempts,
+            { signal: controller.signal }
           );
           const fallbackTitle = normalizeTranslatedChapterTitle(ctRes.text, chapter.number);
           if (fallbackTitle && !hasCjkChars(fallbackTitle)) {
@@ -2427,6 +2512,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         } catch {
           // Non-fatal fallback
         }
+      }
+      if (controller.signal.aborted) {
+        throw new DOMException('Đã hủy dịch.', 'AbortError');
       }
       const nextNovelTitle = await novelTitleTask;
       const displayTitle = translatedChapterTitle || chapter.title;
@@ -2464,8 +2552,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         );
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Lỗi khi dịch chương.');
+      if (controller.signal.aborted || isAbortError(err)) {
+        setErrorMsg(null);
+        setStatusMsg('Đã hủy dịch chương.');
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Lỗi khi dịch chương.');
+      }
     } finally {
+      if (translateAbortRef.current === controller) {
+        translateAbortRef.current = null;
+      }
       setTranslating(false);
     }
   };
@@ -5202,6 +5298,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     </>
                   )}
                 </button>
+                {translating && (
+                  <button
+                    type="button"
+                    onClick={handleCancelTranslateChapter}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#9A3412]/40 text-[#9A3412] dark:text-[#FCA5A5] hover:bg-[#9A3412]/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Hủy</span>
+                  </button>
+                )}
               </div>
             </div>
           )}

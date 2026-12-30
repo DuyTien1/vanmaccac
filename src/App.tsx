@@ -41,6 +41,7 @@ import {
 } from './utils/freeOpenAIPresets';
 import {
   type DbKeyVaultState,
+  DEFAULT_INDEX_TRANSLATE_CHUNK_CHARS,
   DEFAULT_XINGCHI_MODELS,
   fetchDbKeyVault,
   type KeyAttemptLog,
@@ -210,7 +211,7 @@ const DEFAULT_AI_CONFIG: AIConfig = {
     model: 'Index-Translate-35B-A3B',
     apiKey: '',
     temperature: 0.25,
-    chunkChars: 1000,
+    chunkChars: DEFAULT_INDEX_TRANSLATE_CHUNK_CHARS,
   },
   freeOpenAI: createDefaultFreeOpenAIConfig(),
 };
@@ -308,7 +309,7 @@ function mergeSavedAIConfig(saved: Partial<AIConfig> | null | undefined): AIConf
         ? Math.min(1.2, Math.max(0, Number(saved.indexTranslate?.temperature)))
         : DEFAULT_AI_CONFIG.indexTranslate.temperature,
       chunkChars: Number.isFinite(Number(saved.indexTranslate?.chunkChars))
-        ? Math.min(6000, Math.max(400, Math.round(Number(saved.indexTranslate?.chunkChars))))
+        ? Math.min(6000, Math.max(180, Math.round(Number(saved.indexTranslate?.chunkChars))))
         : DEFAULT_AI_CONFIG.indexTranslate.chunkChars,
     },
     freeOpenAI: (() => {

@@ -70,11 +70,33 @@ export interface DbKeyVaultState {
 export const DEFAULT_XINGCHI_MODELS = ['gpt-6.1-sol', 'gpt-6.3-astra'] as const;
 export const DEFAULT_INDEX_TRANSLATE_BASE_URL = 'https://index-translate.bilibili.com/v1';
 export const DEFAULT_INDEX_TRANSLATE_MODEL = 'Index-Translate-35B-A3B';
+export const DEFAULT_INDEX_TRANSLATE_CHUNK_CHARS = 350;
+export const INDEX_TRANSLATE_PUBLIC_MAX_CHUNK_CHARS = 450;
 export const INDEX_TRANSLATE_PRESET_MODELS = [
-  { id: 'Index-Translate-35B-A3B', label: 'Index-Translate-35B-A3B (Bilibili Public · Miễn phí)' },
-  { id: 'Index-Translate-9B', label: 'Index-Translate-9B (Tự host)' },
-  { id: 'Index-Translate-2B', label: 'Index-Translate-2B (Tự host nhẹ)' },
+  { id: 'Index-Translate-35B-A3B', label: 'Index-Translate-35B-A3B (Khuyên dùng · Song song 3 luồng)' },
+  { id: 'Index-Translate-2B', label: 'Index-Translate-2B (Nhanh ở mảnh ngắn <500 chữ)' },
+  { id: 'Index-Translate-9B', label: 'Index-Translate-9B (Cân bằng / Tự host)' },
 ] as const;
+
+export function isBilibiliPublicIndexTranslate(baseUrl?: string): boolean {
+  const clean = (baseUrl || DEFAULT_INDEX_TRANSLATE_BASE_URL).trim().toLowerCase();
+  return clean.includes('index-translate.bilibili.com');
+}
+
+export function resolveEffectiveIndexTranslateChunkChars(
+  baseUrl?: string,
+  configuredChunkChars?: number
+): number {
+  const raw =
+    typeof configuredChunkChars === 'number' && Number.isFinite(configuredChunkChars)
+      ? Math.round(configuredChunkChars)
+      : DEFAULT_INDEX_TRANSLATE_CHUNK_CHARS;
+  const clampedMin = Math.max(180, raw);
+  if (isBilibiliPublicIndexTranslate(baseUrl)) {
+    return Math.min(INDEX_TRANSLATE_PUBLIC_MAX_CHUNK_CHARS, clampedMin);
+  }
+  return Math.min(6000, clampedMin);
+}
 
 const ADMIN_TOKEN_STORAGE_KEY = 'vanmaccac_admin_token_v1';
 
@@ -1324,6 +1346,7 @@ export interface AICompletionOptions {
   preferredSlot?: AIModelSlot;
   startIndexOffset?: number;
   skipFallback?: boolean;
+  signal?: AbortSignal;
 }
 
 async function callGeminiWithModel(
@@ -1498,6 +1521,8 @@ async function callXingchiWithModel(
   };
 }
 
+// Bilibili public vLLM uses continuous batching: 3 small parallel chunks finish ~3x faster than 1 large chunk.
+// AIMD backoff in releaseIndexTranslateSlot drops limit to 2 -> 1 automatically on 429/504/timeout.
 const INDEX_TRANSLATE_MAX_CONCURRENCY = 3;
 const indexTranslateLimiter = {
   active: 0,
@@ -1506,16 +1531,29 @@ const indexTranslateLimiter = {
   queue: [] as Array<() => void>,
 };
 
-function acquireIndexTranslateSlot(): Promise<void> {
+function acquireIndexTranslateSlot(signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException('Đã hủy dịch.', 'AbortError'));
+  }
   if (indexTranslateLimiter.active < indexTranslateLimiter.limit) {
     indexTranslateLimiter.active++;
     return Promise.resolve();
   }
-  return new Promise((resolve) => {
-    indexTranslateLimiter.queue.push(() => {
+  return new Promise((resolve, reject) => {
+    const start = () => {
+      if (signal) signal.removeEventListener('abort', onAbort);
       indexTranslateLimiter.active++;
       resolve();
-    });
+    };
+    const onAbort = () => {
+      const idx = indexTranslateLimiter.queue.indexOf(start);
+      if (idx >= 0) indexTranslateLimiter.queue.splice(idx, 1);
+      reject(new DOMException('Đã hủy dịch.', 'AbortError'));
+    };
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    indexTranslateLimiter.queue.push(start);
   });
 }
 
@@ -1549,19 +1587,43 @@ function releaseIndexTranslateSlot(outcome: 'ok' | 'backpressure' | 'error'): vo
   drainIndexTranslateQueue();
 }
 
+export function isAbortError(err: unknown): boolean {
+  if (err instanceof DOMException && err.name === 'AbortError') return true;
+  if (err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError') return true;
+  return false;
+}
+
 async function callIndexTranslateWithModel(
   prompt: string,
   systemInstruction: string,
   config: AIConfig,
-  modelName: string
+  modelName: string,
+  signal?: AbortSignal
 ): Promise<AICompletionResult> {
-  await acquireIndexTranslateSlot();
+  await acquireIndexTranslateSlot(signal);
   let slotOutcome: 'ok' | 'backpressure' | 'error' = 'error';
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeoutMs = 45000;
+  const timer = globalThis.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const onOuterAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      globalThis.clearTimeout(timer);
+      releaseIndexTranslateSlot('error');
+      throw new DOMException('Đã hủy dịch.', 'AbortError');
+    }
+    signal.addEventListener('abort', onOuterAbort, { once: true });
+  }
   try {
     const reqStart = Date.now();
     const res = await fetch('/api/ai/index-translate', {
       method: 'POST',
       headers: buildAdminJsonHeaders(),
+      signal: controller.signal,
       body: JSON.stringify({
         prompt,
         systemInstruction,
@@ -1618,11 +1680,22 @@ async function callIndexTranslateWithModel(
       model: data.model || modelName,
     };
   } catch (err) {
+    if (timedOut) {
+      slotOutcome = 'backpressure';
+      throw new Error(
+        `[INDEX_TRANSLATE · TIMEOUT] Quá thời gian chờ (${Math.round(timeoutMs / 1000)}s) khi gọi ${modelName}. Hãy giảm "Ký tự tối đa / mảnh" xuống 250–350 hoặc chuyển sang Index-Translate-2B.`
+      );
+    }
+    if (signal?.aborted || isAbortError(err)) {
+      throw new DOMException('Đã hủy dịch.', 'AbortError');
+    }
     if (slotOutcome === 'error' && isTimeoutError(err)) {
       slotOutcome = 'backpressure';
     }
     throw err;
   } finally {
+    globalThis.clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onOuterAbort);
     releaseIndexTranslateSlot(slotOutcome);
   }
 }
@@ -1885,7 +1958,8 @@ export async function runSlotCompletion(
   systemInstruction: string,
   config: AIConfig,
   onKeyAttempts?: (attempts: KeyAttemptLog[]) => void,
-  startIndexOffset?: number
+  startIndexOffset?: number,
+  signal?: AbortSignal
 ): Promise<AICompletionResult> {
   const modelName = (slot.model || getSlotDefaultModel(config, slot.provider)).trim();
   try {
@@ -1903,7 +1977,7 @@ export async function runSlotCompletion(
       return res;
     }
     if (slot.provider === 'index_translate') {
-      return await callIndexTranslateWithModel(prompt, systemInstruction, config, modelName);
+      return await callIndexTranslateWithModel(prompt, systemInstruction, config, modelName, signal);
     }
     if (slot.provider === 'free_openai') {
       const res = await callFreeOpenAIWithModel(
@@ -1971,10 +2045,11 @@ export async function runAICompletion(
       systemInstruction,
       config,
       onKeyAttempts,
-      options?.startIndexOffset
+      options?.startIndexOffset,
+      options?.signal
     );
   } catch (primaryErr) {
-    if (options?.skipFallback) {
+    if (options?.skipFallback || options?.signal?.aborted || isAbortError(primaryErr)) {
       throw primaryErr;
     }
     const primaryMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
@@ -2005,7 +2080,8 @@ export async function runAICompletion(
         systemInstruction,
         config,
         onKeyAttempts,
-        options?.startIndexOffset
+        options?.startIndexOffset,
+        options?.signal
       );
       return {
         ...fallbackRes,

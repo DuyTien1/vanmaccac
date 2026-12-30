@@ -52,6 +52,7 @@ import {
   isTimeoutError,
   parseRawTermExtractionResponse,
   type RawExtractedTerm,
+  resolveEffectiveIndexTranslateChunkChars,
   runAICompletion,
   splitRawIntoChunks,
   splitTextForAdaptiveRetry,
@@ -1508,7 +1509,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
 
     const pickWorkerSlot = (workerId: number): AIModelSlot | undefined => {
       if (!useHybridNow) return undefined;
-      // Assign up to 2 lanes to free Index-Translate and remaining lanes to Gemini multi-key
+      // Assign up to 2 lanes to Index-Translate (vLLM continuous batching handles parallel short chunks well)
       const indexCap = Math.min(2, Math.max(1, Math.floor(targetWorkerCount / 2)));
       return workerId <= indexCap ? indexSlot : geminiSlot;
     };
@@ -1718,9 +1719,13 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
             : ch.rawText;
           const activeProviderForChunk = workerSlot?.provider || aiConfig.primarySlot.provider;
           const rawChunkLimit = currentProfile.chunkMaxChars || 3200;
+          const effectiveIndexChunkChars = resolveEffectiveIndexTranslateChunkChars(
+            aiConfig.indexTranslate?.baseUrl,
+            aiConfig.indexTranslate?.chunkChars
+          );
           const chunkSize =
             activeProviderForChunk === 'index_translate'
-              ? Math.min(rawChunkLimit, aiConfig.indexTranslate?.chunkChars || 1000)
+              ? Math.min(rawChunkLimit, effectiveIndexChunkChars)
               : activeProviderForChunk === 'free_openai'
               ? Math.min(rawChunkLimit, aiConfig.freeOpenAI?.chunkChars || 2400)
               : rawChunkLimit;
@@ -1791,9 +1796,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
 
           const remainingItems = queue.length - nextCursor;
           const allowParallelChunks =
-            parallelChunksEnabled &&
-            chunks.length > 1 &&
-            (remainingItems <= 0 || targetWorkerCount === 1);
+            (activeProviderForChunk === 'index_translate' && chunks.length > 1) ||
+            (parallelChunksEnabled &&
+              chunks.length > 1 &&
+              (remainingItems <= 0 || targetWorkerCount === 1));
 
           const translatedParts = new Array<string>(chunks.length).fill('');
           const shouldTranslateChapterTitle = hasNonVietnameseChapterTitle(ch.title);
@@ -1815,7 +1821,9 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
           } | null> => {
             const depth = params.depth ?? 0;
             const useCompact = activeProviderForChunk === 'index_translate' || depth > 0;
-            const halvesCandidate = depth < 2 ? splitTextForAdaptiveRetry(params.text) : null;
+            const maxAdaptiveDepth = activeProviderForChunk === 'index_translate' ? 1 : 2;
+            const halvesCandidate =
+              depth < maxAdaptiveDepth ? splitTextForAdaptiveRetry(params.text) : null;
             const effectiveContext =
               useCompact && params.context.length > 320
                 ? params.context.slice(-320)
