@@ -43,6 +43,8 @@ export interface KeyAttempt {
   status: 'success' | 'quota_exhausted' | 'invalid' | 'error';
   message?: string;
   latencyMs?: number;
+  rateLimited?: boolean;
+  retryDelayMs?: number;
 }
 
 const SERVER_COOLDOWN_MS = 60_000;
@@ -620,6 +622,7 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
       apiKeys?: string[];
       startIndex?: number;
       skipDbVault?: boolean;
+      disableThinking?: boolean;
     }>(req);
 
     const {
@@ -629,12 +632,17 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
       apiKeys = [],
       startIndex = 0,
       skipDbVault = false,
+      disableThinking,
     } = body;
 
     if (!prompt || typeof prompt !== 'string') {
       res.status(400).json({ error: 'Thiếu nội dung prompt gửi tới Gemini.' });
       return;
     }
+
+    const isFlashLikeModel = /flash|lite/i.test(String(model));
+    let shouldDisableThinking =
+      typeof disableThinking === 'boolean' ? disableThinking : isFlashLikeModel;
 
     const deadline = Date.now() + 48000;
     const hasClientKeys =
@@ -731,7 +739,7 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
         break;
       }
 
-      const perAttemptTimeoutMs = Math.min(28000, Math.max(5000, remainingMs - 2000));
+      const perAttemptTimeoutMs = Math.min(42000, Math.max(5000, remainingMs - 2000));
       const controller = new AbortController();
       const abortTimer = setTimeout(() => controller.abort(), perAttemptTimeoutMs);
       const attemptStartedAt = Date.now();
@@ -745,18 +753,39 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
           },
         });
 
-        const response = await withTimeout(
-          ai.models.generateContent({
-            model,
-            contents: prompt,
-            config: {
-              ...(systemInstruction ? { systemInstruction } : {}),
-              abortSignal: controller.signal,
-            },
-          }),
-          perAttemptTimeoutMs + 1500,
-          `Gemini (${model}) phản hồi quá lâu (>${Math.round(perAttemptTimeoutMs / 1000)}s).`
-        );
+        const invokeGenerate = (withThinkingZero: boolean) =>
+          withTimeout(
+            ai.models.generateContent({
+              model,
+              contents: prompt,
+              config: {
+                ...(systemInstruction ? { systemInstruction } : {}),
+                ...(withThinkingZero ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+                abortSignal: controller.signal,
+              },
+            }),
+            perAttemptTimeoutMs + 1500,
+            `Gemini (${model}) phản hồi quá lâu (>${Math.round(perAttemptTimeoutMs / 1000)}s).`
+          );
+
+        let response;
+        try {
+          response = await invokeGenerate(shouldDisableThinking);
+        } catch (firstErr) {
+          const errMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+          const isThinkingUnsupported =
+            shouldDisableThinking &&
+            /thinking|thinkingconfig|thinkingbudget|invalid_argument|unknown name|unsupported/i.test(
+              errMsg
+            ) &&
+            /thinking/i.test(errMsg);
+          if (isThinkingUnsupported) {
+            shouldDisableThinking = false;
+            response = await invokeGenerate(false);
+          } else {
+            throw firstErr;
+          }
+        }
 
         const text = response.text ?? '';
         const latencyMs = Date.now() - attemptStartedAt;
@@ -791,8 +820,11 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
         lastStatus = classified.httpStatus || 502;
         lastErrorMessage = classified.rawDetail;
 
-        if (classified.attemptStatus === 'quota_exhausted') {
-          markServerKeyCooldown('gemini', candidate.key);
+        const isTempRateLimit = classified.code === 'RATE_LIMITED_RPM';
+        if (isTempRateLimit) {
+          markServerKeyCooldown('gemini', candidate.key, classified.retryDelayMs || 35_000);
+        } else if (classified.attemptStatus === 'quota_exhausted') {
+          markServerKeyCooldown('gemini', candidate.key, 6 * 3600_000);
         }
 
         const attemptMessage = classified.rawDetail
@@ -807,6 +839,9 @@ export async function handleGeminiRequest(req: ApiRequestLike, res: ApiResponseL
           status: classified.attemptStatus,
           message: attemptMessage,
           latencyMs,
+          ...(isTempRateLimit
+            ? { rateLimited: true, retryDelayMs: classified.retryDelayMs || 35_000 }
+            : {}),
         });
 
         if (classified.code === 'UPSTREAM_UNAVAILABLE') {
@@ -1060,8 +1095,11 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
           lastClassified = classified;
           lastStatus = classified.httpStatus;
           lastErrorMessage = classified.rawDetail;
-          if (classified.attemptStatus === 'quota_exhausted') {
-            markServerKeyCooldown('xingchi', candidate.key);
+          const isTempRateLimit = classified.code === 'RATE_LIMITED_RPM';
+          if (isTempRateLimit) {
+            markServerKeyCooldown('xingchi', candidate.key, classified.retryDelayMs || 35_000);
+          } else if (classified.attemptStatus === 'quota_exhausted') {
+            markServerKeyCooldown('xingchi', candidate.key, 6 * 3600_000);
           }
           attempts.push({
             keyId: candidate.keyId,
@@ -1071,6 +1109,9 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
             status: classified.attemptStatus,
             message: `${classified.shortLabel}: ${classified.rawDetail}`.slice(0, 220),
             latencyMs,
+            ...(isTempRateLimit
+              ? { rateLimited: true, retryDelayMs: classified.retryDelayMs || 35_000 }
+              : {}),
           });
           if (classified.stopRotation) break;
           continue;
@@ -1117,8 +1158,11 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
         lastClassified = classified;
         lastStatus = classified.httpStatus;
         lastErrorMessage = classified.rawDetail;
-        if (classified.attemptStatus === 'quota_exhausted') {
-          markServerKeyCooldown('xingchi', candidate.key);
+        const isTempRateLimit = classified.code === 'RATE_LIMITED_RPM';
+        if (isTempRateLimit) {
+          markServerKeyCooldown('xingchi', candidate.key, classified.retryDelayMs || 35_000);
+        } else if (classified.attemptStatus === 'quota_exhausted') {
+          markServerKeyCooldown('xingchi', candidate.key, 6 * 3600_000);
         }
         attempts.push({
           keyId: candidate.keyId,
@@ -1128,6 +1172,9 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
           status: classified.attemptStatus,
           message: `${classified.shortLabel}: ${classified.rawDetail}`.slice(0, 220),
           latencyMs,
+          ...(isTempRateLimit
+            ? { rateLimited: true, retryDelayMs: classified.retryDelayMs || 35_000 }
+            : {}),
         });
         if (classified.stopRotation) break;
         continue;
@@ -1710,6 +1757,8 @@ export async function handleFreeOpenAIRequest(
       status: 'success' | 'quota_exhausted' | 'invalid' | 'error';
       message?: string;
       latencyMs: number;
+      rateLimited?: boolean;
+      retryDelayMs?: number;
     }> = [];
 
     let lastStatus = 502;
@@ -1783,13 +1832,18 @@ export async function handleFreeOpenAIRequest(
           lastErrorText = safeDetail;
 
           if (upstream.status === 429) {
-            lastErrorCode = 'QUOTA_EXHAUSTED';
+            const classified = classifyXingchiErrorDetailed(upstream.status, safeDetail);
+            const isTempRateLimit = classified.code === 'RATE_LIMITED_RPM';
+            lastErrorCode = isTempRateLimit ? 'RATE_LIMITED_RPM' : 'QUOTA_EXHAUSTED';
             attempts.push({
               index: keyIndex,
               maskedKey: masked,
-              status: 'quota_exhausted',
-              message: safeDetail,
+              status: classified.attemptStatus,
+              message: `${classified.shortLabel}: ${classified.rawDetail}`.slice(0, 220),
               latencyMs: attemptLatency,
+              ...(isTempRateLimit
+                ? { rateLimited: true, retryDelayMs: classified.retryDelayMs || 35_000 }
+                : {}),
             });
             if (tryIdx + 1 < maxTries) continue;
             break;

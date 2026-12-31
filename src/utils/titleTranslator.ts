@@ -225,11 +225,28 @@ export function extractTranslatedChapterTitle(
 
   const firstLine = lines[firstNonEmptyIdx].trim();
   const match = firstLine.match(TITLE_MARKER_RE);
-  if (!match) {
+  let rawTitleCandidate: string | null = match ? match[1] : null;
+
+  // Safe fallback: if the model omitted `[TIÊU ĐỀ]:` and started directly with `Chương N: <tên tiếng Việt>`
+  // followed by a blank line (and no CJK chars), extract it without making an extra API call.
+  if (!rawTitleCandidate) {
+    const plainHeadingRe = new RegExp(
+      `^(?:\\*\\*|#+\\s*)?(?:chương|hồi|tiết)\\s*${chapterNumber}\\s*[:：\\-–—]\\s*([^\\n]{1,120}?)(?:\\*\\*)?$`,
+      'i'
+    );
+    const plainMatch = firstLine.match(plainHeadingRe);
+    const nextLineIsBlank =
+      firstNonEmptyIdx + 1 < lines.length && lines[firstNonEmptyIdx + 1].trim() === '';
+    if (plainMatch && nextLineIsBlank && !hasCjkChars(plainMatch[1])) {
+      rawTitleCandidate = firstLine.replace(/^(?:\*\*|#+\s*)|(?:\*\*)$/g, '').trim();
+    }
+  }
+
+  if (!rawTitleCandidate) {
     return { title: null, body: trimmed };
   }
 
-  const parsedTitle = normalizeTranslatedChapterTitle(match[1], chapterNumber);
+  const parsedTitle = normalizeTranslatedChapterTitle(rawTitleCandidate, chapterNumber);
   const restLines = lines.slice(firstNonEmptyIdx + 1);
   // Drop leading blank lines between title line and chapter body
   while (restLines.length > 0 && restLines[0].trim() === '') {

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
   BookMarked,
@@ -99,13 +99,26 @@ import {
 import { AutoSaveIndicator } from './components/AutoSaveIndicator';
 import { ReaderSyncCodeModal } from './components/ReaderSyncCodeModal';
 import {
+  clearDirtyProgressIds,
   getOrCreateReaderId,
+  getSavedProgressOwner,
   getSavedSyncCode,
+  markDirtyProgressId,
   normalizeSyncCode,
+  pullAdminAccountProgress,
   pullGuestSyncProgress,
+  pushAdminAccountProgressBatch,
   pushGuestSyncProgressBatch,
+  pushSingleAdminAccountProgress,
   pushSingleGuestSyncProgress,
+  readActiveProgressMap,
+  readDirtyProgressIds,
+  readGuestBackupProgressMap,
   saveSyncCode,
+  setSavedProgressOwner,
+  writeActiveProgressMap,
+  writeGuestBackupProgressMap,
+  type ProgressPushOptions,
 } from './utils/readerIdentity';
 import { LibraryView } from './components/LibraryView';
 import { ReaderView } from './components/ReaderView';
@@ -129,6 +142,16 @@ const BatchTranslateView = lazyWithRetry(() =>
 const HanziAuditorView = lazyWithRetry(() =>
   import('./components/HanziAuditorView').then((m) => ({ default: m.HanziAuditorView }))
 );
+import type { GlossaryEntryExtra } from './components/GlossaryView';
+import {
+  hydrateGlossaryEntries,
+  loadLocalInboxEntries,
+  removeGlossaryEntryMeta,
+  saveGlossaryBatchMeta,
+  saveGlossaryEntryMeta,
+  saveLocalInboxEntries,
+} from './utils/glossaryMeta';
+
 const GlossaryView = lazyWithRetry(() =>
   import('./components/GlossaryView').then((m) => ({ default: m.GlossaryView }))
 );
@@ -430,9 +453,17 @@ export default function App() {
       active = false;
     };
   }, [novelsHydrated]);
-  const [glossary, setGlossary] = useState<GlossaryEntry[]>(() =>
-    loadSaved<GlossaryEntry[]>(STORAGE_GLOSSARY_KEY, [])
-  );
+  const [glossary, setGlossary] = useState<GlossaryEntry[]>(() => {
+    const saved = loadSaved<GlossaryEntry[]>(STORAGE_GLOSSARY_KEY, []);
+    const hydrated = hydrateGlossaryEntries(saved);
+    const inbox = loadLocalInboxEntries();
+    if (inbox.length === 0) return hydrated;
+    const keys = new Set(hydrated.map((g) => `${g.novelId || ''}::${g.hanzi.trim()}`));
+    const missingInbox = inbox.filter((g) => !keys.has(`${g.novelId || ''}::${g.hanzi.trim()}`));
+    return [...missingInbox, ...hydrated];
+  });
+  const glossaryRef = useRef<GlossaryEntry[]>(glossary);
+  glossaryRef.current = glossary;
   const [aiConfig, setAiConfig] = useState<AIConfig>(() =>
     mergeSavedAIConfig(loadSaved<Partial<AIConfig> | null>(STORAGE_AI_CONFIG_KEY_SAFE(), null))
   );
@@ -932,26 +963,100 @@ export default function App() {
   const [readerSyncCode, setReaderSyncCode] = useState<string | null>(() => getSavedSyncCode());
   const [isSyncCodeModalOpen, setIsSyncCodeModalOpen] = useState(false);
   const progressPushTimersRef = useRef<Map<string, number>>(new Map());
+  const pendingProgressRef = useRef<Map<string, NovelReadingProgress>>(new Map());
+  const progressOwnerReadyRef = useRef<string | null>(null);
+  const prevProgressOwnerRef = useRef<string | null>(getSavedProgressOwner());
 
-  const readLocalProgressMap = (): Record<string, NovelReadingProgress> => {
-    try {
-      const raw = localStorage.getItem('vanmaccac_reading_progress_v1');
-      if (raw) {
-        return JSON.parse(raw) as Record<string, NovelReadingProgress>;
+  const readLocalProgressMap = readActiveProgressMap;
+  const writeLocalProgressMap = writeActiveProgressMap;
+
+  const currentProgressOwner = useMemo(() => {
+    if (supabaseUser?.id && isSupabaseConfigured && supabase) {
+      return {
+        kind: 'supabase' as const,
+        ownerKey: `sb:${supabaseUser.id}`,
+        userId: supabaseUser.id,
+      };
+    }
+    if (adminSession?.token) {
+      return {
+        kind: 'admin' as const,
+        ownerKey: `adm:${(adminSession.username || 'owner').trim().toLowerCase()}`,
+        token: adminSession.token,
+      };
+    }
+    if (readerSyncCode) {
+      return {
+        kind: 'code' as const,
+        ownerKey: `code:${readerSyncCode}`,
+        code: readerSyncCode,
+      };
+    }
+    return {
+      kind: 'guest' as const,
+      ownerKey: 'guest',
+    };
+  }, [supabaseUser?.id, adminSession?.token, adminSession?.username, readerSyncCode]);
+
+  const currentProgressOwnerRef = useRef(currentProgressOwner);
+  currentProgressOwnerRef.current = currentProgressOwner;
+
+  const pushProgressMapForOwner = useCallback(
+    async (
+      owner: typeof currentProgressOwner,
+      payloadMap: Record<string, NovelReadingProgress>,
+      options?: ProgressPushOptions
+    ): Promise<void> => {
+      const entries = Object.entries(payloadMap);
+      if (entries.length === 0 || owner.kind === 'guest') return;
+      if (owner.kind === 'supabase') {
+        await Promise.all(
+          entries.map(([nId, prog]) => upsertReadingProgressToCloud(owner.userId, nId, prog))
+        );
+      } else if (owner.kind === 'admin') {
+        await pushAdminAccountProgressBatch(owner.token, payloadMap, options);
+      } else if (owner.kind === 'code') {
+        await pushGuestSyncProgressBatch(owner.code, payloadMap, options);
       }
-    } catch {
-      // ignore storage errors
-    }
-    return {};
-  };
+    },
+    []
+  );
 
-  const writeLocalProgressMap = (map: Record<string, NovelReadingProgress>) => {
-    try {
-      localStorage.setItem('vanmaccac_reading_progress_v1', JSON.stringify(map));
-    } catch {
-      // ignore storage errors
-    }
-  };
+  const flushPendingProgress = useCallback(
+    (ownerOverride?: typeof currentProgressOwner, options?: ProgressPushOptions) => {
+      const owner = ownerOverride || currentProgressOwnerRef.current;
+      if (owner.kind === 'guest') return;
+      const localMap = readLocalProgressMap();
+      const dirtyIds = new Set<string>([
+        ...readDirtyProgressIds(owner.ownerKey),
+        ...Array.from(pendingProgressRef.current.keys()),
+      ]);
+      if (dirtyIds.size === 0) return;
+
+      const batch: Record<string, NovelReadingProgress> = {};
+      dirtyIds.forEach((nId) => {
+        const timerId = progressPushTimersRef.current.get(nId);
+        if (timerId) {
+          window.clearTimeout(timerId);
+          progressPushTimersRef.current.delete(nId);
+        }
+        const prog = pendingProgressRef.current.get(nId) || localMap[nId];
+        if (prog) batch[nId] = prog;
+      });
+      const pushedIds = Object.keys(batch);
+      if (pushedIds.length === 0) return;
+      pendingProgressRef.current.clear();
+
+      void pushProgressMapForOwner(owner, batch, options)
+        .then(() => {
+          clearDirtyProgressIds(owner.ownerKey, pushedIds);
+        })
+        .catch(() => {
+          pushedIds.forEach((id) => markDirtyProgressId(owner.ownerKey, id));
+        });
+    },
+    [pushProgressMapForOwner]
+  );
 
   const mergeAndSyncGuestCode = useCallback(
     async (code: string, isNew: boolean): Promise<{ mergedCount: number }> => {
@@ -961,13 +1066,14 @@ export default function App() {
       }
       const localMap = readLocalProgressMap();
       const remoteMap = isNew ? {} : await pullGuestSyncProgress(normalized);
-      const { merged, changed } = mergeReadingProgressMaps(localMap, remoteMap);
+      const { merged, changed, localNewerIds } = mergeReadingProgressMaps(localMap, remoteMap);
       if (changed) {
         writeLocalProgressMap(merged);
         setProgressSyncRevision((r) => r + 1);
       }
-      if (Object.keys(merged).length > 0) {
-        await pushGuestSyncProgressBatch(normalized, merged);
+      const pushTargets = isNew ? merged : Object.fromEntries(localNewerIds.filter((id) => merged[id]).map((id) => [id, merged[id]]));
+      if (Object.keys(pushTargets).length > 0) {
+        await pushGuestSyncProgressBatch(normalized, pushTargets);
       }
       saveSyncCode(normalized);
       setReaderSyncCode(normalized);
@@ -998,28 +1104,69 @@ export default function App() {
   }, [mergeAndSyncGuestCode]);
 
   const handleSyncReadingProgress = useCallback(
-    (novelId: string, progress: NovelReadingProgress) => {
+    (novelId: string, progress: NovelReadingProgress, options?: { immediate?: boolean; keepalive?: boolean }) => {
       if (!novelId) return;
-      // Only push to cloud if user is signed in OR explicitly linked a personal Sync Code.
-      // Default anonymous guests stay 100% isolated in localStorage (never DEFAULT_WORKSPACE_USER_ID).
-      const signedInUserId = supabaseUser?.id;
-      const guestCode = !signedInUserId ? readerSyncCode : null;
-      if ((!signedInUserId || !isSupabaseConfigured) && !guestCode) return;
+      const owner = currentProgressOwnerRef.current;
+      // Plain anonymous guests stay 100% isolated in localStorage (never DEFAULT_WORKSPACE_USER_ID).
+      if (owner.kind === 'guest') return;
+
+      pendingProgressRef.current.set(novelId, progress);
+      markDirtyProgressId(owner.ownerKey, novelId);
+
+      // Avoid overwriting cloud progress with an early incognito Ch.1 state before initial pull completes
+      if (progressOwnerReadyRef.current !== owner.ownerKey) {
+        return;
+      }
+
+      const sendNow = (useKeepalive: boolean) => {
+        const latest = pendingProgressRef.current.get(novelId) || progress;
+        pendingProgressRef.current.delete(novelId);
+        const pushPromise =
+          owner.kind === 'supabase'
+            ? upsertReadingProgressToCloud(owner.userId, novelId, latest)
+            : owner.kind === 'admin'
+              ? pushSingleAdminAccountProgress(owner.token, novelId, latest, { keepalive: useKeepalive })
+              : pushSingleGuestSyncProgress(owner.code, novelId, latest, { keepalive: useKeepalive });
+
+        void pushPromise
+          .then(() => {
+            clearDirtyProgressIds(owner.ownerKey, [novelId]);
+          })
+          .catch(() => {
+            markDirtyProgressId(owner.ownerKey, novelId);
+          });
+      };
 
       const prevTimer = progressPushTimersRef.current.get(novelId);
-      if (prevTimer) window.clearTimeout(prevTimer);
+      if (prevTimer) {
+        window.clearTimeout(prevTimer);
+        progressPushTimersRef.current.delete(novelId);
+      }
+
+      if (options?.immediate) {
+        sendNow(options.keepalive ?? true);
+        return;
+      }
+
       const timer = window.setTimeout(() => {
         progressPushTimersRef.current.delete(novelId);
-        if (signedInUserId && isSupabaseConfigured) {
-          void upsertReadingProgressToCloud(signedInUserId, novelId, progress).catch(() => {});
-        } else if (guestCode) {
-          void pushSingleGuestSyncProgress(guestCode, novelId, progress).catch(() => {});
-        }
-      }, 2200);
+        sendNow(false);
+      }, 1400);
       progressPushTimersRef.current.set(novelId, timer);
     },
-    [supabaseUser?.id, readerSyncCode]
+    []
   );
+
+  // Flush queued progress automatically when coming back online
+  useEffect(() => {
+    const onOnline = () => {
+      flushPendingProgress();
+    };
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+    };
+  }, [flushPendingProgress]);
 
   useEffect(() => {
     const timersMap = progressPushTimersRef.current;
@@ -1029,31 +1176,90 @@ export default function App() {
     };
   }, []);
 
+  // 2-way Smart Merge on login/account switch + strict guest/account isolation on logout
   useEffect(() => {
-    const signedInUserId = supabaseUser?.id;
-    const guestCode = !signedInUserId ? readerSyncCode : null;
-    if ((!signedInUserId || !isSupabaseConfigured || !supabase) && !guestCode) return;
+    const owner = currentProgressOwner;
+    const prevOwnerKey = prevProgressOwnerRef.current;
+    prevProgressOwnerRef.current = owner.ownerKey;
+
+    if (owner.kind === 'guest') {
+      progressOwnerReadyRef.current = null;
+      if (prevOwnerKey && prevOwnerKey !== 'guest') {
+        // Restore guest snapshot when logging out so account reading history never leaks
+        writeLocalProgressMap(readGuestBackupProgressMap());
+        setSavedProgressOwner(null);
+        setProgressSyncRevision((r) => r + 1);
+      }
+      return;
+    }
+
+    // Isolate switching between two different accounts or transitioning from guest -> account
+    if (!prevOwnerKey || prevOwnerKey === 'guest') {
+      writeGuestBackupProgressMap(readLocalProgressMap());
+    } else if (prevOwnerKey !== owner.ownerKey) {
+      writeLocalProgressMap({});
+      setProgressSyncRevision((r) => r + 1);
+    }
+    setSavedProgressOwner(owner.ownerKey);
+    progressOwnerReadyRef.current = null;
 
     let active = true;
     const loader =
-      signedInUserId && isSupabaseConfigured && supabase
-        ? fetchReadingProgressFromCloud(signedInUserId)
-        : pullGuestSyncProgress(guestCode!);
+      owner.kind === 'supabase'
+        ? fetchReadingProgressFromCloud(owner.userId)
+        : owner.kind === 'admin'
+          ? pullAdminAccountProgress(owner.token)
+          : pullGuestSyncProgress(owner.code);
 
     void loader
       .then((remoteMap) => {
-        if (!active || Object.keys(remoteMap).length === 0) return;
+        if (!active) return;
         const localMap = readLocalProgressMap();
-        const { merged, changed } = mergeReadingProgressMaps(localMap, remoteMap);
-        if (!changed) return;
-        writeLocalProgressMap(merged);
-        setProgressSyncRevision((r) => r + 1);
+        // Overlay any progress written locally while the pull was in flight
+        pendingProgressRef.current.forEach((prog, nId) => {
+          const prev = localMap[nId];
+          if (!prev || (Number(prog.updatedAt) || 0) >= (Number(prev.updatedAt) || 0)) {
+            localMap[nId] = prog;
+          }
+        });
+        const { merged, changed, localNewerIds } = mergeReadingProgressMaps(localMap, remoteMap);
+        if (changed) {
+          writeLocalProgressMap(merged);
+          setProgressSyncRevision((r) => r + 1);
+        }
+        progressOwnerReadyRef.current = owner.ownerKey;
+
+        const dirtySet = new Set<string>([
+          ...localNewerIds,
+          ...readDirtyProgressIds(owner.ownerKey),
+          ...Array.from(pendingProgressRef.current.keys()),
+        ]);
+        const pushBatch: Record<string, NovelReadingProgress> = {};
+        dirtySet.forEach((nId) => {
+          if (merged[nId]) pushBatch[nId] = merged[nId];
+        });
+        const pushIds = Object.keys(pushBatch);
+        pendingProgressRef.current.clear();
+
+        if (pushIds.length > 0) {
+          void pushProgressMapForOwner(owner, pushBatch)
+            .then(() => {
+              clearDirtyProgressIds(owner.ownerKey, pushIds);
+            })
+            .catch(() => {
+              pushIds.forEach((id) => markDirtyProgressId(owner.ownerKey, id));
+            });
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!active) return;
+        // Allow local writes to proceed/queue offline even if initial pull failed
+        progressOwnerReadyRef.current = owner.ownerKey;
+      });
     return () => {
       active = false;
     };
-  }, [supabaseUser?.id, readerSyncCode]);
+  }, [currentProgressOwner, pushProgressMapForOwner]);
 
   useEffect(() => {
     try {
@@ -1253,6 +1459,7 @@ export default function App() {
     } catch {
       // ignore
     }
+    saveLocalInboxEntries(glossary);
   }, [glossary]);
 
   useEffect(() => {
@@ -1434,6 +1641,16 @@ export default function App() {
   };
 
   const handleAdminLogout = () => {
+    if (adminSession?.token) {
+      flushPendingProgress(
+        {
+          kind: 'admin',
+          ownerKey: `adm:${(adminSession.username || 'owner').trim().toLowerCase()}`,
+          token: adminSession.token,
+        },
+        { keepalive: true }
+      );
+    }
     setAdminSession(null);
     setAdminAuthToken(null);
     setDbVaultInfo(null);
@@ -1782,64 +1999,75 @@ export default function App() {
       })
         .then((fetchedChapters) => {
           if (fetchedChapters.length === 0) return current?.chapters || [];
+          const targetNovel = novelsRef.current.find((n) => n.id === novelId) || current;
+          const mergeChaptersForNovel = (n: Novel): Novel => {
+            const existingById = new Map(n.chapters.map((c) => [c.id, c]));
+            const mergedMap = new Map<string, Chapter>();
+            for (const inc of fetchedChapters) {
+              const ex = existingById.get(inc.id);
+              if (ex && (ex.updatedAt || 0) > (inc.updatedAt || 0)) {
+                const keepRaw = ex.rawLoaded || (ex.rawText && ex.rawText.trim().length > 0);
+                const keepTrans =
+                  ex.translatedLoaded ||
+                  (ex.translatedText && ex.translatedText.trim().length > 0);
+                mergedMap.set(inc.id, {
+                  ...inc,
+                  title: ex.title || inc.title,
+                  rawText: keepRaw ? ex.rawText : inc.rawText,
+                  translatedText: keepTrans ? ex.translatedText : inc.translatedText,
+                  rawLoaded: true,
+                  translatedLoaded: true,
+                  hasRaw: Boolean(keepRaw ? ex.rawText.trim() : inc.rawText.trim()),
+                  hasTranslated: Boolean(
+                    keepTrans ? ex.translatedText.trim() : inc.translatedText.trim()
+                  ),
+                  updatedAt: ex.updatedAt,
+                });
+              } else {
+                mergedMap.set(inc.id, inc);
+              }
+            }
+            for (const ex of n.chapters) {
+              if (!mergedMap.has(ex.id)) mergedMap.set(ex.id, ex);
+            }
+            const nextChapters = Array.from(mergedMap.values()).sort(
+              (a, b) => a.number - b.number || a.id.localeCompare(b.id)
+            );
+            const expectedTotal = Math.max(n.chapterCount ?? 0, n.chapters.length);
+            const isFullyHydrated =
+              expectedTotal === 0 || fetchedChapters.length >= expectedTotal;
+            const translatedCount = nextChapters.reduce(
+              (acc, c) =>
+                acc + (c.translatedText && c.translatedText.trim().length > 0 ? 1 : 0),
+              0
+            );
+            const rawCount = nextChapters.reduce(
+              (acc, c) => acc + (c.rawText && c.rawText.trim().length > 0 ? 1 : 0),
+              0
+            );
+            return {
+              ...n,
+              chapters: nextChapters,
+              chapterCount: nextChapters.length,
+              translatedCount,
+              rawCount,
+              latestChapterNumber: nextChapters[nextChapters.length - 1]?.number ?? 0,
+              tocLoaded: true,
+              chaptersHydrated: isFullyHydrated,
+            };
+          };
+
+          const mergedPreview = targetNovel ? mergeChaptersForNovel(targetNovel) : null;
           setNovels((prev) =>
-            prev.map((n) => {
-              if (n.id !== novelId) return n;
-              const existingById = new Map(n.chapters.map((c) => [c.id, c]));
-              const mergedMap = new Map<string, Chapter>();
-              for (const inc of fetchedChapters) {
-                const ex = existingById.get(inc.id);
-                if (ex && (ex.updatedAt || 0) > (inc.updatedAt || 0)) {
-                  const keepRaw = ex.rawLoaded || (ex.rawText && ex.rawText.trim().length > 0);
-                  const keepTrans =
-                    ex.translatedLoaded ||
-                    (ex.translatedText && ex.translatedText.trim().length > 0);
-                  mergedMap.set(inc.id, {
-                    ...inc,
-                    title: ex.title || inc.title,
-                    rawText: keepRaw ? ex.rawText : inc.rawText,
-                    translatedText: keepTrans ? ex.translatedText : inc.translatedText,
-                    rawLoaded: true,
-                    translatedLoaded: true,
-                    hasRaw: Boolean(keepRaw ? ex.rawText.trim() : inc.rawText.trim()),
-                    hasTranslated: Boolean(
-                      keepTrans ? ex.translatedText.trim() : inc.translatedText.trim()
-                    ),
-                    updatedAt: ex.updatedAt,
-                  });
-                } else {
-                  mergedMap.set(inc.id, inc);
-                }
-              }
-              for (const ex of n.chapters) {
-                if (!mergedMap.has(ex.id)) mergedMap.set(ex.id, ex);
-              }
-              const nextChapters = Array.from(mergedMap.values()).sort(
-                (a, b) => a.number - b.number || a.id.localeCompare(b.id)
-              );
-              const translatedCount = nextChapters.reduce(
-                (acc, c) =>
-                  acc + (c.translatedText && c.translatedText.trim().length > 0 ? 1 : 0),
-                0
-              );
-              const rawCount = nextChapters.reduce(
-                (acc, c) => acc + (c.rawText && c.rawText.trim().length > 0 ? 1 : 0),
-                0
-              );
-              return {
-                ...n,
-                chapters: nextChapters,
-                chapterCount: nextChapters.length,
-                translatedCount,
-                rawCount,
-                latestChapterNumber: nextChapters[nextChapters.length - 1]?.number ?? 0,
-                tocLoaded: true,
-                chaptersHydrated: true,
-              };
-            })
+            prev.map((n) => (n.id === novelId ? mergeChaptersForNovel(n) : n))
           );
+          if (mergedPreview) {
+            novelsRef.current = novelsRef.current.map((n) =>
+              n.id === novelId ? mergedPreview : n
+            );
+          }
           void putCachedChapters(novelId, fetchedChapters);
-          return fetchedChapters;
+          return mergedPreview ? mergedPreview.chapters : fetchedChapters;
         })
         .finally(() => {
           fullNovelInFlightRef.current.delete(novelId);
@@ -2208,26 +2436,37 @@ export default function App() {
   );
 
   const handleBatchUpdateChapters = useCallback(
-    (novelId: string, target: 'translated' | 'raw', updates: Record<string, string>) => {
+    (
+      novelId: string,
+      target: 'translated' | 'raw',
+      updates: Record<string, string>,
+      baseChapters?: Chapter[]
+    ) => {
       if (!canEdit && !canTranslate) return;
       const updateIds = Object.keys(updates);
       if (updateIds.length === 0) return;
       const now = Date.now();
       const sourceNovel = novelsRef.current.find((n) => n.id === novelId);
+      const effectiveSourceChapters =
+        baseChapters && baseChapters.length > 0 ? baseChapters : sourceNovel?.chapters || [];
 
       setNovels((prev) =>
         prev.map((n) => {
           if (n.id !== novelId) return n;
           let changed = false;
-          const nextChapters = n.chapters.map((c) => {
+          const chapterBase =
+            baseChapters && baseChapters.length > 0 && n.chapters.length <= baseChapters.length
+              ? baseChapters
+              : n.chapters;
+          const nextChapters = chapterBase.map((c) => {
             if (!Object.prototype.hasOwnProperty.call(updates, c.id)) return c;
             const nextText = updates[c.id];
             const prevText = target === 'translated' ? c.translatedText : c.rawText;
             if (nextText === prevText) return c;
             changed = true;
             return target === 'translated'
-              ? { ...c, translatedText: nextText, updatedAt: now }
-              : { ...c, rawText: nextText, updatedAt: now };
+              ? { ...c, translatedText: nextText, translatedLoaded: true, updatedAt: now }
+              : { ...c, rawText: nextText, rawLoaded: true, updatedAt: now };
           });
           if (!changed) return n;
           return {
@@ -2240,7 +2479,7 @@ export default function App() {
       );
 
       if (isSupabaseConfigured && sourceNovel && sourceNovel.syncStatus !== 'local_only') {
-        const items = sourceNovel.chapters
+        const items = effectiveSourceChapters
           .filter((c) => Object.prototype.hasOwnProperty.call(updates, c.id))
           .filter((c) => updates[c.id] !== (target === 'translated' ? c.translatedText : c.rawText))
           .map((c) => ({
@@ -2357,35 +2596,68 @@ export default function App() {
     vietnamese: string,
     category: GlossaryEntry['category'] = 'Khác',
     novelId?: string,
-    mode?: GlossaryEntry['mode']
+    mode?: GlossaryEntry['mode'],
+    extra?: GlossaryEntryExtra
   ) => {
     if (!canEdit && !canTranslate) return;
     const cleanHanzi = hanzi.trim();
     const cleanViet = vietnamese.trim();
     const scope = novelId || undefined;
     if (!cleanHanzi || !cleanViet) return;
-    let syncedEntry: GlossaryEntry | null = null;
-    setGlossary((prev) => {
-      const existing = prev.find(
-        (g) => (g.novelId || undefined) === scope && g.hanzi.trim() === cleanHanzi
-      );
-      if (existing) {
-        syncedEntry = { ...existing, vietnamese: cleanViet, category, ...(mode ? { mode } : {}) };
-        return prev.map((g) => (g.id === existing.id ? syncedEntry! : g));
-      }
-      syncedEntry = {
-        id: `g-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        hanzi: cleanHanzi,
-        vietnamese: cleanViet,
-        category,
-        ...(scope ? { novelId: scope } : {}),
-        ...(mode && mode !== 'exact' ? { mode } : {}),
-      };
-      return [syncedEntry, ...prev];
-    });
+    const nextStatus = extra?.status || 'approved';
+    const existing = glossaryRef.current.find(
+      (g) => (g.novelId || undefined) === scope && g.hanzi.trim() === cleanHanzi
+    );
+    const now = Date.now();
+    const syncedEntry: GlossaryEntry = existing
+      ? {
+          ...existing,
+          vietnamese: cleanViet,
+          category,
+          ...(mode ? { mode } : {}),
+          status: nextStatus,
+          ...(extra?.gender !== undefined ? { gender: extra.gender || undefined } : {}),
+          ...(extra?.aliases !== undefined ? { aliases: extra.aliases } : {}),
+          ...(extra?.note !== undefined ? { note: extra.note.trim() || undefined } : {}),
+          ...(extra?.source ? { source: extra.source } : {}),
+          ...(typeof extra?.confidence === 'number' ? { confidence: extra.confidence } : {}),
+          ...(typeof extra?.occurrences === 'number' ? { occurrences: extra.occurrences } : {}),
+          ...(typeof extra?.chapterCount === 'number' ? { chapterCount: extra.chapterCount } : {}),
+          ...(extra?.sampleContext !== undefined ? { sampleContext: extra.sampleContext } : {}),
+          updatedAt: now,
+        }
+      : {
+          id: `g-${now}-${Math.random().toString(36).slice(2, 6)}`,
+          hanzi: cleanHanzi,
+          vietnamese: cleanViet,
+          category,
+          ...(scope ? { novelId: scope } : {}),
+          ...(mode && mode !== 'exact' ? { mode } : {}),
+          ...(nextStatus !== 'approved' ? { status: nextStatus } : {}),
+          ...(extra?.gender ? { gender: extra.gender } : {}),
+          ...(extra?.aliases && extra.aliases.length > 0 ? { aliases: extra.aliases } : {}),
+          ...(extra?.note?.trim() ? { note: extra.note.trim() } : {}),
+          ...(extra?.source ? { source: extra.source } : {}),
+          ...(typeof extra?.confidence === 'number' ? { confidence: extra.confidence } : {}),
+          ...(typeof extra?.occurrences === 'number' ? { occurrences: extra.occurrences } : {}),
+          ...(typeof extra?.chapterCount === 'number' ? { chapterCount: extra.chapterCount } : {}),
+          ...(extra?.sampleContext ? { sampleContext: extra.sampleContext } : {}),
+          updatedAt: now,
+        };
 
-    if (isSupabaseConfigured && syncedEntry) {
-      void enqueueOutboxOp('sync_glossary', { entry: syncedEntry }, { autoFlush: autoCloudSync });
+    saveGlossaryEntryMeta(syncedEntry);
+    setGlossary((prev) =>
+      existing
+        ? prev.map((g) => (g.id === existing.id ? syncedEntry : g))
+        : [syncedEntry, ...prev]
+    );
+
+    if (isSupabaseConfigured) {
+      if (nextStatus === 'approved') {
+        void enqueueOutboxOp('sync_glossary', { entry: syncedEntry }, { autoFlush: autoCloudSync });
+      } else if (existing && (existing.status || 'approved') === 'approved') {
+        void enqueueOutboxOp('delete_glossary', { entryId: existing.id }, { autoFlush: autoCloudSync });
+      }
     }
   };
 
@@ -3971,6 +4243,10 @@ export default function App() {
             loadingChapterKey={loadingChapterKey}
             onEnsureChapterContent={ensureChapterContentLoaded}
             onEnsureFullNovelLoaded={ensureFullNovelLoaded}
+            isHydratingNovel={hydratingNovelId === activeNovelId}
+            hydratingNovelProgress={
+              hydratingNovelId === activeNovelId ? hydratingNovelProgress : null
+            }
             />
           </AppErrorBoundary>
         )}
@@ -4051,35 +4327,126 @@ export default function App() {
             onKeyAttempts={handleKeyAttempts}
             onAddEntry={handleAddGlossaryEntry}
             onEnsureFullNovelLoaded={ensureFullNovelLoaded}
-            onUpdateEntry={(id, hanzi, vietnamese, category, novelId, mode) => {
-              let updatedEntry: GlossaryEntry | null = null;
-              setGlossary((prev) =>
-                prev.map((g) => {
-                  if (g.id !== id) return g;
-                  const next: GlossaryEntry = {
-                    id: g.id,
-                    hanzi,
-                    vietnamese,
-                    category,
-                  };
-                  if (novelId) next.novelId = novelId;
-                  if (mode && mode !== 'exact') next.mode = mode;
-                  updatedEntry = next;
-                  return next;
-                })
-              );
-              if (isSupabaseConfigured && updatedEntry) {
-                void enqueueOutboxOp(
-                  'sync_glossary',
-                  { entry: updatedEntry },
-                  { autoFlush: autoCloudSync }
-                );
+            onUpdateEntry={(id, hanzi, vietnamese, category, novelId, mode, extra) => {
+              const prevEntry = glossaryRef.current.find((g) => g.id === id);
+              if (!prevEntry) return;
+              const wasApproved = (prevEntry.status || 'approved') === 'approved';
+              const nextStatus = extra?.status ?? prevEntry.status ?? 'approved';
+              const next: GlossaryEntry = {
+                ...prevEntry,
+                id,
+                hanzi,
+                vietnamese,
+                category,
+                novelId: novelId || undefined,
+                mode: mode && mode !== 'exact' ? mode : undefined,
+                status: nextStatus !== 'approved' ? nextStatus : undefined,
+                ...(extra?.gender !== undefined ? { gender: extra.gender || undefined } : {}),
+                ...(extra?.aliases !== undefined ? { aliases: extra.aliases } : {}),
+                ...(extra?.note !== undefined ? { note: extra.note.trim() || undefined } : {}),
+                ...(extra?.source ? { source: extra.source } : {}),
+                ...(typeof extra?.confidence === 'number' ? { confidence: extra.confidence } : {}),
+                ...(typeof extra?.occurrences === 'number' ? { occurrences: extra.occurrences } : {}),
+                ...(typeof extra?.chapterCount === 'number' ? { chapterCount: extra.chapterCount } : {}),
+                ...(extra?.sampleContext !== undefined ? { sampleContext: extra.sampleContext } : {}),
+                updatedAt: Date.now(),
+              };
+              if (!next.novelId) delete next.novelId;
+              if (!next.mode) delete next.mode;
+              if (!next.status) delete next.status;
+              if (prevEntry.hanzi.trim() !== hanzi.trim() || (prevEntry.novelId || '') !== (novelId || '')) {
+                removeGlossaryEntryMeta(id, prevEntry.novelId, prevEntry.hanzi);
+              }
+              saveGlossaryEntryMeta(next);
+              setGlossary((prev) => prev.map((g) => (g.id === id ? next : g)));
+              if (isSupabaseConfigured) {
+                if (nextStatus === 'approved') {
+                  void enqueueOutboxOp(
+                    'sync_glossary',
+                    { entry: next },
+                    { autoFlush: autoCloudSync }
+                  );
+                } else if (wasApproved) {
+                  void enqueueOutboxOp(
+                    'delete_glossary',
+                    { entryId: id },
+                    { autoFlush: autoCloudSync }
+                  );
+                }
+              }
+            }}
+            onUpdateEntryStatus={(id, status) => {
+              const prevEntry = glossaryRef.current.find((g) => g.id === id);
+              if (!prevEntry) return;
+              const wasApproved = (prevEntry.status || 'approved') === 'approved';
+              const next: GlossaryEntry = {
+                ...prevEntry,
+                status: status !== 'approved' ? status : undefined,
+                updatedAt: Date.now(),
+              };
+              if (!next.status) delete next.status;
+              saveGlossaryEntryMeta(next);
+              setGlossary((prev) => prev.map((g) => (g.id === id ? next : g)));
+              if (isSupabaseConfigured) {
+                if (status === 'approved') {
+                  void enqueueOutboxOp(
+                    'sync_glossary',
+                    { entry: next },
+                    { autoFlush: autoCloudSync }
+                  );
+                } else if (wasApproved) {
+                  void enqueueOutboxOp(
+                    'delete_glossary',
+                    { entryId: id },
+                    { autoFlush: autoCloudSync }
+                  );
+                }
+              }
+            }}
+            onBatchUpdateEntryStatus={(ids, status) => {
+              if (ids.length === 0) return;
+              const idSet = new Set(ids);
+              const now = Date.now();
+              const touched: GlossaryEntry[] = [];
+              const deleteIds: string[] = [];
+              for (const g of glossaryRef.current) {
+                if (!idSet.has(g.id)) continue;
+                const wasApproved = (g.status || 'approved') === 'approved';
+                const next: GlossaryEntry = {
+                  ...g,
+                  status: status !== 'approved' ? status : undefined,
+                  updatedAt: now,
+                };
+                if (!next.status) delete next.status;
+                touched.push(next);
+                if (status !== 'approved' && wasApproved) {
+                  deleteIds.push(g.id);
+                }
+              }
+              if (touched.length === 0) return;
+              saveGlossaryBatchMeta(touched);
+              const touchedMap = new Map(touched.map((g) => [g.id, g]));
+              setGlossary((prev) => prev.map((g) => touchedMap.get(g.id) || g));
+              if (isSupabaseConfigured) {
+                if (status === 'approved') {
+                  void enqueueGlossaryBatchOp(touched, { autoFlush: autoCloudSync });
+                } else {
+                  deleteIds.forEach((entryId) => {
+                    void enqueueOutboxOp(
+                      'delete_glossary',
+                      { entryId },
+                      { autoFlush: autoCloudSync }
+                    );
+                  });
+                }
               }
             }}
             onBatchUpdateChapters={handleBatchUpdateChapters}
             onDeleteEntry={(id) => {
+              const target = glossaryRef.current.find((g) => g.id === id);
+              removeGlossaryEntryMeta(id, target?.novelId, target?.hanzi);
               setGlossary((prev) => prev.filter((g) => g.id !== id));
-              if (isSupabaseConfigured) {
+              if (isSupabaseConfigured && (!target || (target.status || 'approved') === 'approved')) {
                 void enqueueOutboxOp(
                   'delete_glossary',
                   { entryId: id },
@@ -4088,39 +4455,74 @@ export default function App() {
               }
             }}
             onBulkImport={(entries) => {
+              const now = Date.now();
+              const map = new Map(
+                glossaryRef.current.map((g) => [`${g.novelId || ''}::${g.hanzi.trim()}`, g])
+              );
               const touchedEntries: GlossaryEntry[] = [];
-              setGlossary((prev) => {
-                const map = new Map(
-                  prev.map((g) => [`${g.novelId || ''}::${g.hanzi.trim()}`, g])
-                );
-                entries.forEach((e, idx) => {
-                  const scope = e.novelId || '';
-                  const key = `${scope}::${e.hanzi.trim()}`;
-                  const existing = map.get(key);
-                  if (existing) {
-                    const updated: GlossaryEntry = {
-                      ...existing,
-                      vietnamese: e.vietnamese,
-                      ...(e.category ? { category: e.category } : {}),
-                    };
-                    map.set(key, updated);
-                    touchedEntries.push(updated);
-                  } else {
-                    const created: GlossaryEntry = {
-                      id: `gb-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-                      hanzi: e.hanzi.trim(),
-                      vietnamese: e.vietnamese.trim(),
-                      category: e.category || 'Khác',
-                      ...(scope ? { novelId: scope } : {}),
-                    };
-                    map.set(key, created);
-                    touchedEntries.push(created);
-                  }
-                });
-                return Array.from(map.values());
+              entries.forEach((e, idx) => {
+                const cleanHanzi = e.hanzi.trim();
+                const cleanViet = e.vietnamese.trim();
+                if (!cleanHanzi || !cleanViet) return;
+                const scope = e.novelId || '';
+                const key = `${scope}::${cleanHanzi}`;
+                const existing = map.get(key);
+                if (existing) {
+                  const nextStatus = e.status ?? existing.status ?? 'approved';
+                  const updated: GlossaryEntry = {
+                    ...existing,
+                    vietnamese: cleanViet,
+                    ...(e.category ? { category: e.category } : {}),
+                    ...(e.mode ? { mode: e.mode === 'exact' ? undefined : e.mode } : {}),
+                    status: nextStatus !== 'approved' ? nextStatus : undefined,
+                    ...(e.gender !== undefined ? { gender: e.gender || undefined } : {}),
+                    ...(e.aliases !== undefined ? { aliases: e.aliases } : {}),
+                    ...(e.note !== undefined ? { note: e.note.trim() || undefined } : {}),
+                    ...(e.source ? { source: e.source } : {}),
+                    ...(typeof e.confidence === 'number' ? { confidence: e.confidence } : {}),
+                    ...(typeof e.occurrences === 'number' ? { occurrences: e.occurrences } : {}),
+                    ...(typeof e.chapterCount === 'number' ? { chapterCount: e.chapterCount } : {}),
+                    ...(e.sampleContext !== undefined ? { sampleContext: e.sampleContext } : {}),
+                    updatedAt: now,
+                  };
+                  if (!updated.mode) delete updated.mode;
+                  if (!updated.status) delete updated.status;
+                  map.set(key, updated);
+                  touchedEntries.push(updated);
+                } else {
+                  const nextStatus = e.status || 'approved';
+                  const created: GlossaryEntry = {
+                    id: `gb-${now}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+                    hanzi: cleanHanzi,
+                    vietnamese: cleanViet,
+                    category: e.category || 'Khác',
+                    ...(scope ? { novelId: scope } : {}),
+                    ...(e.mode && e.mode !== 'exact' ? { mode: e.mode } : {}),
+                    ...(nextStatus !== 'approved' ? { status: nextStatus } : {}),
+                    ...(e.gender ? { gender: e.gender } : {}),
+                    ...(e.aliases && e.aliases.length > 0 ? { aliases: e.aliases } : {}),
+                    ...(e.note?.trim() ? { note: e.note.trim() } : {}),
+                    ...(e.source ? { source: e.source } : {}),
+                    ...(typeof e.confidence === 'number' ? { confidence: e.confidence } : {}),
+                    ...(typeof e.occurrences === 'number' ? { occurrences: e.occurrences } : {}),
+                    ...(typeof e.chapterCount === 'number' ? { chapterCount: e.chapterCount } : {}),
+                    ...(e.sampleContext ? { sampleContext: e.sampleContext } : {}),
+                    updatedAt: now,
+                  };
+                  map.set(key, created);
+                  touchedEntries.push(created);
+                }
               });
-              if (isSupabaseConfigured && touchedEntries.length > 0) {
-                void enqueueGlossaryBatchOp(touchedEntries, { autoFlush: autoCloudSync });
+              if (touchedEntries.length === 0) return;
+              saveGlossaryBatchMeta(touchedEntries);
+              setGlossary(Array.from(map.values()));
+              if (isSupabaseConfigured) {
+                const approvedOnly = touchedEntries.filter(
+                  (g) => (g.status || 'approved') === 'approved'
+                );
+                if (approvedOnly.length > 0) {
+                  void enqueueGlossaryBatchOp(approvedOnly, { autoFlush: autoCloudSync });
+                }
               }
             }}
             onBulkRenameInNovel={(targetNovelId, oldTerm, newTerm, options) => {
@@ -4476,7 +4878,16 @@ export default function App() {
             isDark={isDark}
             onRestoreWorkspace={(nextState) => {
               setNovels(nextState.novels);
-              setGlossary(nextState.glossary);
+              const hydrated = hydrateGlossaryEntries(nextState.glossary);
+              saveGlossaryBatchMeta(hydrated);
+              const localInbox = loadLocalInboxEntries();
+              const existingKeys = new Set(
+                hydrated.map((g) => `${g.novelId || ''}::${g.hanzi.trim()}`)
+              );
+              const missingInbox = localInbox.filter(
+                (g) => !existingKeys.has(`${g.novelId || ''}::${g.hanzi.trim()}`)
+              );
+              setGlossary([...missingInbox, ...hydrated]);
               setAiConfig(mergeSavedAIConfig(nextState.aiConfig));
               setIsDark(nextState.isDark);
               const stillActiveNovel = nextState.novels.find((n) => n.id === activeNovelId) || nextState.novels[0];
@@ -4509,7 +4920,15 @@ export default function App() {
             onFlushDeltaOutbox={() => runOutboxFlush({ forceAll: true })}
             onApplyWorkspace={(nextState) => {
               setNovels(nextState.novels);
-              setGlossary(nextState.glossary);
+              const hydrated = hydrateGlossaryEntries(nextState.glossary);
+              const localInbox = loadLocalInboxEntries();
+              const cloudKeys = new Set(
+                hydrated.map((g) => `${g.novelId || ''}::${g.hanzi.trim()}`)
+              );
+              const preservedInbox = localInbox.filter(
+                (g) => !cloudKeys.has(`${g.novelId || ''}::${g.hanzi.trim()}`)
+              );
+              setGlossary([...preservedInbox, ...hydrated]);
               setIsDark(nextState.isDark);
               const stillActiveNovel = nextState.novels.find((n) => n.id === activeNovelId) || nextState.novels[0];
               if (stillActiveNovel) {

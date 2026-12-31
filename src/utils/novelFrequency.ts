@@ -1,13 +1,24 @@
 import type { Chapter, GlossaryEntry, Novel } from '../types/xianxia';
 
+import { getNovelGlossaryPref } from './glossaryMeta';
+
 export function getEffectiveGlossaryForNovel(
   glossary: GlossaryEntry[],
-  novelId?: string
+  novelId?: string,
+  options?: { inheritGlobal?: boolean }
 ): GlossaryEntry[] {
-  const globalEntries = glossary.filter((g) => !g.novelId);
+  const approved = glossary.filter((g) => (g.status || 'approved') === 'approved');
+  const shouldInheritGlobal =
+    typeof options?.inheritGlobal === 'boolean'
+      ? options.inheritGlobal
+      : novelId
+      ? getNovelGlossaryPref(novelId).inheritGlobal
+      : true;
+
+  const globalEntries = shouldInheritGlobal ? approved.filter((g) => !g.novelId) : [];
   if (!novelId) return globalEntries;
 
-  const novelEntries = glossary.filter((g) => g.novelId === novelId);
+  const novelEntries = approved.filter((g) => g.novelId === novelId);
   if (novelEntries.length === 0) return globalEntries;
 
   const map = new Map<string, GlossaryEntry>();

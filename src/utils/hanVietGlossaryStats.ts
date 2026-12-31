@@ -51,7 +51,10 @@ export const GLOSSARY_CATEGORY_COLORS: Record<GlossaryEntry['category'], string>
   'Cảnh Giới': 'var(--cinnabar-accent)',
   'Nhân Vật': 'var(--jade-accent)',
   'Tông Môn': '#B45309',
+  'Địa Danh': '#0F766E',
   'Công Pháp': '#3B5B75',
+  'Pháp Bảo': '#6D28D9',
+  'Danh Xưng': '#854D0E',
   'Khác': 'var(--ink-muted)',
 };
 
@@ -59,7 +62,10 @@ const ALL_CATEGORIES: GlossaryEntry['category'][] = [
   'Cảnh Giới',
   'Nhân Vật',
   'Tông Môn',
+  'Địa Danh',
   'Công Pháp',
+  'Pháp Bảo',
+  'Danh Xưng',
   'Khác',
 ];
 
@@ -162,7 +168,10 @@ function createEmptyCategoryCounts(): Record<GlossaryEntry['category'], number> 
     'Cảnh Giới': 0,
     'Nhân Vật': 0,
     'Tông Môn': 0,
+    'Địa Danh': 0,
     'Công Pháp': 0,
+    'Pháp Bảo': 0,
+    'Danh Xưng': 0,
     'Khác': 0,
   };
 }

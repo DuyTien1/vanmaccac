@@ -25,7 +25,7 @@ export function createDefaultNovelProfile(novelId: string): NovelTranslationProf
     referenceChapterId: '',
     referenceMaxChars: 1600,
     includeReferenceRawPair: true,
-    chunkMaxChars: 3200,
+    chunkMaxChars: 6000,
     contextChars: 800,
     autoRepairLeftover: false,
   };

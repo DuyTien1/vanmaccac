@@ -2364,9 +2364,21 @@ export async function overwriteNovelViaAdminServer(
 export function mergeReadingProgressMaps(
   local: Record<string, NovelReadingProgress>,
   remote: Record<string, NovelReadingProgress>
-): { merged: Record<string, NovelReadingProgress>; changed: boolean } {
+): {
+  merged: Record<string, NovelReadingProgress>;
+  changed: boolean;
+  localNewerIds: string[];
+} {
   const merged: Record<string, NovelReadingProgress> = { ...local };
+  const localNewerIds: string[] = [];
   let changed = false;
+
+  for (const [novelId, localProg] of Object.entries(local)) {
+    if (!localProg || typeof localProg !== 'object') continue;
+    if (!remote[novelId]) {
+      localNewerIds.push(novelId);
+    }
+  }
 
   for (const [novelId, remoteProg] of Object.entries(remote)) {
     if (!remoteProg || typeof remoteProg !== 'object') continue;
@@ -2379,7 +2391,16 @@ export function mergeReadingProgressMaps(
 
     const localTs = Number(localProg.updatedAt) || 0;
     const remoteTs = Number(remoteProg.updatedAt) || 0;
-    const remoteIsNewer = remoteTs > localTs;
+    const localReadsCount = Array.isArray(localProg.readChapterIds)
+      ? localProg.readChapterIds.length
+      : 0;
+    const remoteReadsCount = Array.isArray(remoteProg.readChapterIds)
+      ? remoteProg.readChapterIds.length
+      : 0;
+    const nearTie = Math.abs(remoteTs - localTs) <= 5000;
+    const remoteIsNewer = nearTie
+      ? remoteReadsCount >= localReadsCount
+      : remoteTs > localTs;
 
     const readSet = new Set<string>([
       ...(Array.isArray(localProg.readChapterIds) ? localProg.readChapterIds : []),
@@ -2430,15 +2451,15 @@ export function mergeReadingProgressMaps(
       : localProg.lastChapterId || remoteProg.lastChapterId;
     const nextUpdatedAt = Math.max(localTs, remoteTs);
 
-    const sameMeta =
+    const sameAsLocal =
       nextLastChapterId === localProg.lastChapterId &&
       nextUpdatedAt === localTs &&
-      readChapterIds.length === (localProg.readChapterIds?.length || 0) &&
+      readChapterIds.length === localReadsCount &&
       bookmarks.length === (localProg.bookmarks?.length || 0) &&
       JSON.stringify(scrollByChapter) === JSON.stringify(localScroll) &&
       JSON.stringify(paraByChapter) === JSON.stringify(localPara);
 
-    if (!sameMeta) {
+    if (!sameAsLocal) {
       changed = true;
       merged[novelId] = {
         novelId,
@@ -2450,9 +2471,24 @@ export function mergeReadingProgressMaps(
         updatedAt: nextUpdatedAt,
       };
     }
+
+    const remoteBookmarksCount = Array.isArray(remoteProg.bookmarks)
+      ? remoteProg.bookmarks.length
+      : 0;
+    const needsPushBack =
+      nextLastChapterId !== remoteProg.lastChapterId ||
+      nextUpdatedAt > remoteTs ||
+      readChapterIds.length > remoteReadsCount ||
+      bookmarks.length > remoteBookmarksCount ||
+      JSON.stringify(scrollByChapter) !== JSON.stringify(remoteScroll) ||
+      JSON.stringify(paraByChapter) !== JSON.stringify(remotePara);
+
+    if (needsPushBack) {
+      localNewerIds.push(novelId);
+    }
   }
 
-  return { merged, changed };
+  return { merged, changed, localNewerIds };
 }
 
 export async function fetchReadingProgressFromCloud(

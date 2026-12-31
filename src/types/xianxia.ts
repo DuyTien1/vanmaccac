@@ -103,15 +103,47 @@ export interface Novel {
 
 export type GlossaryMatchMode = 'exact' | 'contextual' | 'pinned';
 
+export type GlossaryCategory =
+  | 'Cảnh Giới'
+  | 'Nhân Vật'
+  | 'Tông Môn'
+  | 'Địa Danh'
+  | 'Công Pháp'
+  | 'Pháp Bảo'
+  | 'Danh Xưng'
+  | 'Khác';
+
+export type GlossaryStatus = 'approved' | 'pending' | 'ignored';
+export type GlossaryGender = 'nam' | 'nu' | 'khac' | '';
+
 export interface GlossaryEntry {
   id: string;
   hanzi: string;
   vietnamese: string;
-  category: 'Cảnh Giới' | 'Nhân Vật' | 'Tông Môn' | 'Công Pháp' | 'Khác';
+  category: GlossaryCategory;
   /** Undefined or empty string means shared across all novels; otherwise scoped to that novelId */
   novelId?: string;
   /** 'exact' = match when raw contains hanzi (default); 'contextual' = soft context hint; 'pinned' = always include in prompt */
   mode?: GlossaryMatchMode;
+  /** Review status; undefined is treated as 'approved' for full backward compatibility */
+  status?: GlossaryStatus;
+  /** Character gender hint for accurate Vietnamese pronouns */
+  gender?: GlossaryGender;
+  /** Alternate Hanzi aliases / nicknames pointing to this entry */
+  aliases?: string[];
+  /** Short editorial / context note */
+  note?: string;
+  /** Origin of the entry */
+  source?: 'manual' | 'ai_extracted' | 'imported';
+  /** Confidence score (0–100) from extraction scanner */
+  confidence?: number;
+  /** Occurrence count seen during Raw scanning */
+  occurrences?: number;
+  /** Distinct chapters containing this term during Raw scanning */
+  chapterCount?: number;
+  /** Short sample Raw snippet showing usage context */
+  sampleContext?: string;
+  updatedAt?: number;
 }
 
 export interface BatchCheckpoint {

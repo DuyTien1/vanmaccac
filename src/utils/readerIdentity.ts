@@ -134,6 +134,124 @@ export function saveSyncCode(code: string | null): void {
   }
 }
 
+export interface ProgressPushOptions {
+  keepalive?: boolean;
+}
+
+const ACTIVE_PROGRESS_STORAGE_KEY = 'vanmaccac_reading_progress_v1';
+const PROGRESS_OWNER_STORAGE_KEY = 'vanmaccac_progress_owner_v1';
+const GUEST_PROGRESS_BACKUP_KEY = 'vanmaccac_progress_guest_backup_v1';
+const DIRTY_PROGRESS_QUEUE_KEY = 'vanmaccac_dirty_progress_v1';
+
+function readProgressRecord(key: string): Record<string, NovelReadingProgress> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, NovelReadingProgress>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeProgressRecord(key: string, map: Record<string, NovelReadingProgress>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function readActiveProgressMap(): Record<string, NovelReadingProgress> {
+  return readProgressRecord(ACTIVE_PROGRESS_STORAGE_KEY);
+}
+
+export function writeActiveProgressMap(map: Record<string, NovelReadingProgress>): void {
+  writeProgressRecord(ACTIVE_PROGRESS_STORAGE_KEY, map);
+}
+
+export function readGuestBackupProgressMap(): Record<string, NovelReadingProgress> {
+  return readProgressRecord(GUEST_PROGRESS_BACKUP_KEY);
+}
+
+export function writeGuestBackupProgressMap(map: Record<string, NovelReadingProgress>): void {
+  writeProgressRecord(GUEST_PROGRESS_BACKUP_KEY, map);
+}
+
+export function getSavedProgressOwner(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(PROGRESS_OWNER_STORAGE_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function setSavedProgressOwner(ownerKey: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!ownerKey) {
+      window.localStorage.removeItem(PROGRESS_OWNER_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(PROGRESS_OWNER_STORAGE_KEY, ownerKey);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function readDirtyProgressIds(ownerKey: string): string[] {
+  if (typeof window === 'undefined' || !ownerKey) return [];
+  try {
+    const raw = window.localStorage.getItem(DIRTY_PROGRESS_QUEUE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const list = parsed?.[ownerKey];
+    return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string' && Boolean(x)) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function markDirtyProgressId(ownerKey: string, novelId: string): void {
+  if (typeof window === 'undefined' || !ownerKey || !novelId) return;
+  try {
+    const raw = window.localStorage.getItem(DIRTY_PROGRESS_QUEUE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, string[]>) : {};
+    const existing = Array.isArray(parsed[ownerKey]) ? parsed[ownerKey] : [];
+    if (!existing.includes(novelId)) {
+      parsed[ownerKey] = [...existing, novelId].slice(-100);
+      window.localStorage.setItem(DIRTY_PROGRESS_QUEUE_KEY, JSON.stringify(parsed));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearDirtyProgressIds(ownerKey: string, novelIds: string[]): void {
+  if (typeof window === 'undefined' || !ownerKey || novelIds.length === 0) return;
+  try {
+    const raw = window.localStorage.getItem(DIRTY_PROGRESS_QUEUE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, string[]>;
+    const existing = Array.isArray(parsed[ownerKey]) ? parsed[ownerKey] : [];
+    const removeSet = new Set(novelIds);
+    const next = existing.filter((id) => !removeSet.has(id));
+    if (next.length > 0) {
+      parsed[ownerKey] = next;
+    } else {
+      delete parsed[ownerKey];
+    }
+    window.localStorage.setItem(DIRTY_PROGRESS_QUEUE_KEY, JSON.stringify(parsed));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function buildSyncShareUrl(syncCode: string): string {
   if (typeof window === 'undefined') return '';
   const url = new URL(window.location.href);
@@ -168,7 +286,8 @@ export async function pullGuestSyncProgress(
 
 export async function pushGuestSyncProgressBatch(
   syncCode: string,
-  progressMap: Record<string, NovelReadingProgress>
+  progressMap: Record<string, NovelReadingProgress>,
+  options?: ProgressPushOptions
 ): Promise<number> {
   const normalized = normalizeSyncCode(syncCode);
   if (!normalized) {
@@ -190,14 +309,17 @@ export async function pushGuestSyncProgressBatch(
   let savedTotal = 0;
   for (let i = 0; i < items.length; i += 50) {
     const chunk = items.slice(i, i + 50);
+    const bodyStr = JSON.stringify({
+      action: 'push',
+      syncCode: normalized,
+      items: chunk,
+    });
+    const useKeepalive = Boolean(options?.keepalive && bodyStr.length < 60_000);
     const res = await fetch('/api/reader/progress', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'push',
-        syncCode: normalized,
-        items: chunk,
-      }),
+      keepalive: useKeepalive,
+      body: bodyStr,
     });
     const data = (await res.json().catch(() => ({}))) as {
       saved?: number;
@@ -214,8 +336,93 @@ export async function pushGuestSyncProgressBatch(
 export async function pushSingleGuestSyncProgress(
   syncCode: string,
   novelId: string,
-  progress: NovelReadingProgress
+  progress: NovelReadingProgress,
+  options?: ProgressPushOptions
 ): Promise<void> {
   if (!novelId) return;
-  await pushGuestSyncProgressBatch(syncCode, { [novelId]: progress });
+  await pushGuestSyncProgressBatch(syncCode, { [novelId]: progress }, options);
+}
+
+export async function pullAdminAccountProgress(
+  token: string
+): Promise<Record<string, NovelReadingProgress>> {
+  if (!token) return {};
+  const res = await fetch('/api/reader/progress', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      'X-Admin-Token': token,
+    },
+    body: JSON.stringify({
+      action: 'account_pull',
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    progressMap?: Record<string, NovelReadingProgress>;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || 'Không thể tải tiến độ đọc của tài khoản.');
+  }
+  return data.progressMap && typeof data.progressMap === 'object' ? data.progressMap : {};
+}
+
+export async function pushAdminAccountProgressBatch(
+  token: string,
+  progressMap: Record<string, NovelReadingProgress>,
+  options?: ProgressPushOptions
+): Promise<number> {
+  if (!token) return 0;
+  const items = Object.entries(progressMap)
+    .filter(([novelId, prog]) => Boolean(novelId) && prog && typeof prog === 'object')
+    .map(([novelId, progress]) => ({
+      novelId,
+      progress: {
+        ...progress,
+        novelId,
+        updatedAt: Number(progress.updatedAt) || Date.now(),
+      },
+    }));
+
+  if (items.length === 0) return 0;
+
+  let savedTotal = 0;
+  for (let i = 0; i < items.length; i += 50) {
+    const chunk = items.slice(i, i + 50);
+    const bodyStr = JSON.stringify({
+      action: 'account_push',
+      items: chunk,
+    });
+    const useKeepalive = Boolean(options?.keepalive && bodyStr.length < 60_000);
+    const res = await fetch('/api/reader/progress', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'X-Admin-Token': token,
+      },
+      keepalive: useKeepalive,
+      body: bodyStr,
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      saved?: number;
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(data.error || 'Không thể lưu tiến độ đọc của tài khoản.');
+    }
+    savedTotal += Number(data.saved) || chunk.length;
+  }
+  return savedTotal;
+}
+
+export async function pushSingleAdminAccountProgress(
+  token: string,
+  novelId: string,
+  progress: NovelReadingProgress,
+  options?: ProgressPushOptions
+): Promise<void> {
+  if (!token || !novelId) return;
+  await pushAdminAccountProgressBatch(token, { [novelId]: progress }, options);
 }

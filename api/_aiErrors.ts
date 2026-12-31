@@ -8,6 +8,7 @@ export type StandardAiErrorCode =
   | 'PERMISSION_DENIED'
   | 'MODEL_UNAVAILABLE'
   | 'QUOTA_EXHAUSTED'
+  | 'RATE_LIMITED_RPM'
   | 'BALANCE_EXHAUSTED'
   | 'UPSTREAM_UNAVAILABLE'
   | 'TIMEOUT'
@@ -21,6 +22,8 @@ export interface ClassifiedAiError {
   grpcStatus?: string;
   reason?: string;
   attemptStatus: 'quota_exhausted' | 'invalid' | 'error';
+  isTemporaryRateLimit?: boolean;
+  retryDelayMs?: number;
   stopRotation: boolean;
   isKeyAuthError: boolean;
   shortLabel: string;
@@ -95,6 +98,16 @@ interface ExtractedGoogleFields {
   grpcStatus?: string;
   reason?: string;
   message: string;
+  retryDelayMs?: number;
+  quotaHints: string[];
+}
+
+function parseRetryDelayMs(raw: string): number | undefined {
+  const m = raw.match(/(\d+(?:\.\d+)?)\s*s\b/i);
+  if (!m) return undefined;
+  const secs = Number(m[1]);
+  if (!Number.isFinite(secs) || secs <= 0) return undefined;
+  return Math.min(65_000, Math.max(15_000, Math.ceil(secs * 1000)));
 }
 
 function extractGoogleErrorFields(errOrText: unknown, fallbackHttpStatus = 0): ExtractedGoogleFields {
@@ -131,15 +144,36 @@ function extractGoogleErrorFields(errOrText: unknown, fallbackHttpStatus = 0): E
         : rawText;
 
     let reason: string | undefined;
+    let retryDelayMs: number | undefined;
+    const quotaHints: string[] = [];
+
     if (Array.isArray(errObj.details)) {
       for (const detail of errObj.details) {
-        if (detail && typeof detail === 'object') {
-          const d = detail as Record<string, unknown>;
-          if (typeof d.reason === 'string' && d.reason.trim()) {
-            reason = d.reason.trim();
-            break;
+        if (!detail || typeof detail !== 'object') continue;
+        const d = detail as Record<string, unknown>;
+        if (!reason && typeof d.reason === 'string' && d.reason.trim()) {
+          reason = d.reason.trim();
+        }
+        if (typeof d.retryDelay === 'string' && d.retryDelay.trim()) {
+          const parsedDelay = parseRetryDelayMs(d.retryDelay);
+          if (parsedDelay) retryDelayMs = parsedDelay;
+        }
+        if (Array.isArray(d.violations)) {
+          for (const v of d.violations) {
+            if (!v || typeof v !== 'object') continue;
+            const vr = v as Record<string, unknown>;
+            if (typeof vr.quotaId === 'string' && vr.quotaId.trim()) quotaHints.push(vr.quotaId.trim());
+            if (typeof vr.quotaMetric === 'string' && vr.quotaMetric.trim()) quotaHints.push(vr.quotaMetric.trim());
+            if (typeof vr.description === 'string' && vr.description.trim()) quotaHints.push(vr.description.trim());
           }
         }
+      }
+    }
+
+    if (!retryDelayMs) {
+      const msgRetry = message.match(/retry\s+in\s+(\d+(?:\.\d+)?)\s*s/i);
+      if (msgRetry) {
+        retryDelayMs = parseRetryDelayMs(`${msgRetry[1]}s`);
       }
     }
 
@@ -148,12 +182,17 @@ function extractGoogleErrorFields(errOrText: unknown, fallbackHttpStatus = 0): E
       grpcStatus,
       reason,
       message: sanitizeErrorDetail(message),
+      retryDelayMs,
+      quotaHints,
     };
   }
 
+  const msgRetry = rawText.match(/retry\s+in\s+(\d+(?:\.\d+)?)\s*s/i);
   return {
     httpStatus,
     message: sanitizeErrorDetail(rawText),
+    retryDelayMs: msgRetry ? parseRetryDelayMs(`${msgRetry[1]}s`) : undefined,
+    quotaHints: [],
   };
 }
 
@@ -166,11 +205,12 @@ export function classifyGeminiError(
   errOrText: unknown,
   fallbackHttpStatus = 0
 ): ClassifiedAiError {
-  const { httpStatus, grpcStatus, reason, message } = extractGoogleErrorFields(
+  const { httpStatus, grpcStatus, reason, message, retryDelayMs, quotaHints } = extractGoogleErrorFields(
     errOrText,
     fallbackHttpStatus
   );
   const lowerMsg = message.toLowerCase();
+  const quotaHintText = quotaHints.join(' ');
   const upperReason = (reason || '').toUpperCase();
   const upperGrpc = (grpcStatus || '').toUpperCase();
   const errName =
@@ -216,24 +256,50 @@ export function classifyGeminiError(
     };
   }
 
-  // 3. Quota / Rate limit
+  // 3. Quota / Rate limit — distinguish daily RPD exhaustion from temporary RPM/TPM bursts
   if (
     httpStatus === 429 ||
     upperGrpc === 'RESOURCE_EXHAUSTED' ||
     upperReason === 'RATE_LIMIT_EXCEEDED' ||
     /quota|rate[_ ]limit|too many requests|resource_exhausted/i.test(lowerMsg)
   ) {
+    const combinedQuotaText = `${quotaHintText} ${message}`;
+    const isDailyExhausted =
+      /PerDay|per_day|per day|daily|GenerateRequestsPerDay|requests per day|tokens per day/i.test(
+        combinedQuotaText
+      ) &&
+      !/PerMinute|per_minute|per minute|RPM|TPM/i.test(quotaHintText);
+
+    if (isDailyExhausted) {
+      return {
+        code: 'QUOTA_EXHAUSTED',
+        httpStatus: httpStatus || 429,
+        grpcStatus,
+        reason,
+        attemptStatus: 'quota_exhausted',
+        isTemporaryRateLimit: false,
+        stopRotation: false,
+        isKeyAuthError: false,
+        shortLabel: `Hết quota ngày RPD (${statusTag})`,
+        rawDetail: message || 'RESOURCE_EXHAUSTED (PerDay)',
+        hint: 'Key đã chạm giới hạn lượt/ngày (RPD). Chờ qua ngày mới để reset hoặc chuyển key/model khác.',
+      };
+    }
+
+    const effectiveCooldownMs = retryDelayMs ?? 35_000;
     return {
-      code: 'QUOTA_EXHAUSTED',
+      code: 'RATE_LIMITED_RPM',
       httpStatus: httpStatus || 429,
       grpcStatus,
       reason,
-      attemptStatus: 'quota_exhausted',
+      attemptStatus: 'error',
+      isTemporaryRateLimit: true,
+      retryDelayMs: effectiveCooldownMs,
       stopRotation: false,
       isKeyAuthError: false,
-      shortLabel: `Hết quota / giới hạn tần suất (${statusTag})`,
-      rawDetail: message || 'RESOURCE_EXHAUSTED',
-      hint: 'Đợi quota reset hoặc chuyển sang key/model khác.',
+      shortLabel: `Nghỉ RPM ~${Math.ceil(effectiveCooldownMs / 1000)}s (${statusTag})`,
+      rawDetail: message || 'RESOURCE_EXHAUSTED (RPM/TPM)',
+      hint: 'Key chỉ chạm giới hạn tốc độ tạm thời theo phút; hệ thống tự cho nghỉ rồi dùng lại, không đánh dấu chết key.',
     };
   }
 
@@ -502,20 +568,43 @@ export function classifyXingchiErrorDetailed(
     };
   }
 
-  // 2. Quota / Rate limit
+  // 2. Quota / Rate limit — distinguish hard/daily quota from temporary RPM/TPM bursts
   if (
     status === 429 ||
     /quota|rate[_ ]limit|too many requests|exceeded/i.test(lower)
   ) {
+    const isHardQuotaExhausted =
+      /per[_ ]?day|daily|monthly|insufficient_quota|exceeded your current quota|out of quota|credit|billing/i.test(
+        lower
+      ) && !/per[_ ]?min|rpm|tpm|rate[_ ]limit|too many requests/i.test(lower);
+
+    if (isHardQuotaExhausted) {
+      return {
+        code: 'QUOTA_EXHAUSTED',
+        httpStatus: status || 429,
+        attemptStatus: 'quota_exhausted',
+        isTemporaryRateLimit: false,
+        stopRotation: false,
+        isKeyAuthError: false,
+        shortLabel: `Hết quota/hạn mức (${statusTag})`,
+        rawDetail: message,
+        hint: 'Key đã chạm giới hạn ngày/tháng hoặc hạn mức tài khoản. Đợi reset hoặc đổi key/model phụ.',
+      };
+    }
+
+    const msgRetry = message.match(/(?:retry|try again)\s+in\s+(\d+(?:\.\d+)?)\s*s/i);
+    const effectiveCooldownMs = (msgRetry ? parseRetryDelayMs(`${msgRetry[1]}s`) : undefined) ?? 35_000;
     return {
-      code: 'QUOTA_EXHAUSTED',
+      code: 'RATE_LIMITED_RPM',
       httpStatus: status || 429,
-      attemptStatus: 'quota_exhausted',
+      attemptStatus: 'error',
+      isTemporaryRateLimit: true,
+      retryDelayMs: effectiveCooldownMs,
       stopRotation: false,
       isKeyAuthError: false,
-      shortLabel: `Hết quota / giới hạn tần suất (${statusTag})`,
+      shortLabel: `Nghỉ RPM ~${Math.ceil(effectiveCooldownMs / 1000)}s (${statusTag})`,
       rawDetail: message,
-      hint: 'Đợi giới hạn tần suất reset hoặc chuyển sang key/model phụ.',
+      hint: 'Key chỉ chạm giới hạn tốc độ tạm thời theo phút; hệ thống tự cho nghỉ rồi dùng lại, không đánh dấu chết key.',
     };
   }
 

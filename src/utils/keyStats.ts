@@ -165,3 +165,27 @@ export function clearAllKeyCooldowns(): void {
   store.cooldowns = {};
   scheduleFlush();
 }
+
+export function countCooldownKeys(
+  provider: 'gemini' | 'xingchi' | 'free_openai',
+  maskedKeys: string[]
+): { coolingCount: number; minRemainingSec: number } {
+  if (maskedKeys.length === 0) return { coolingCount: 0, minRemainingSec: 0 };
+  const store = readStore();
+  const now = Date.now();
+  let coolingCount = 0;
+  let minUntil = Infinity;
+  for (const masked of maskedKeys) {
+    if (!masked) continue;
+    const rec = store.cooldowns[`${provider}:${masked}`];
+    if (rec && rec.cooldownUntil > now) {
+      coolingCount++;
+      if (rec.cooldownUntil < minUntil) minUntil = rec.cooldownUntil;
+    }
+  }
+  return {
+    coolingCount,
+    minRemainingSec: minUntil < Infinity ? Math.max(1, Math.ceil((minUntil - now) / 1000)) : 0,
+  };
+}
+

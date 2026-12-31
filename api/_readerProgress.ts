@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { Pool } from 'pg';
 import type { ApiRequestLike, ApiResponseLike } from './_aiHandlers.ts';
+import { verifyAdminSessionFresh, type VerifiedAdminSession } from './_adminAuth.ts';
 
 const SYNC_CODE_RE = /^VMC-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/;
 const MAX_PUSH_ITEMS = 100;
@@ -11,7 +12,7 @@ let cachedPoolUrl = '';
 let schemaInitializedForUrl = '';
 
 interface ProgressBody {
-  action?: 'pull' | 'push';
+  action?: 'pull' | 'push' | 'account_pull' | 'account_push';
   syncCode?: string;
   items?: Array<{
     novelId?: string;
@@ -98,6 +99,13 @@ function normalizeAndHashCode(raw?: string): { normalized: string; hash: string 
   return { normalized, hash };
 }
 
+function deriveAdminProgressHash(session: VerifiedAdminSession): string {
+  const ownerKey = session.uid
+    ? `admin-uid:${session.uid}`
+    : `admin-owner:${session.username.trim().toLowerCase()}`;
+  return crypto.createHash('sha256').update(`vmc-admin-progress:${ownerKey}`).digest('hex');
+}
+
 function sanitizeProgress(novelId: string, raw: Record<string, unknown>): {
   progress: Record<string, unknown>;
   updatedAt: number;
@@ -141,9 +149,11 @@ function sanitizeProgress(novelId: string, raw: Record<string, unknown>): {
 }
 
 /**
- * Anonymous multi-device reading progress sync keyed strictly by SHA-256 hash of
- * an explicit guest Sync Code (VMC-XXXX-XXXX). Never touches Admin's reading_progress
- * or DEFAULT_WORKSPACE_USER_ID, and never lists other readers' rows.
+ * Isolated reading progress cloud sync using public.reader_sync_progress:
+ * - Guest Sync Code mode (`pull` / `push`): keyed by SHA-256("vmc-reader-sync:<VMC-XXXX-XXXX>").
+ * - Authenticated Admin/RBAC mode (`account_pull` / `account_push`): keyed strictly by
+ *   server-verified session SHA-256("vmc-admin-progress:<uid|owner>").
+ * Never touches DEFAULT_WORKSPACE_USER_ID or lists other users' rows.
  */
 export async function handleReaderProgressRequest(
   req: ApiRequestLike,
@@ -155,17 +165,41 @@ export async function handleReaderProgressRequest(
   }
 
   const body = parseBody(req);
-  const parsed = normalizeAndHashCode(body.syncCode);
-  if (!parsed) {
-    res.status(400).json({ error: 'Mã đồng bộ không hợp lệ (định dạng: VMC-XXXX-XXXX).' });
+  const action = body.action;
+  const isAccountAction = action === 'account_pull' || action === 'account_push';
+  const isPull = action === 'pull' || action === 'account_pull';
+  const isPush = action === 'push' || action === 'account_push';
+
+  if (!isPull && !isPush) {
+    res.status(400).json({ error: 'Thao tác không hợp lệ.' });
     return;
+  }
+
+  let ownerHash = '';
+  if (isAccountAction) {
+    const { session } = await verifyAdminSessionFresh(req);
+    if (!session) {
+      res.status(401).json({
+        error: 'Phiên đăng nhập đã hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại.',
+        code: 'ADMIN_AUTH_REQUIRED',
+      });
+      return;
+    }
+    ownerHash = deriveAdminProgressHash(session);
+  } else {
+    const parsed = normalizeAndHashCode(body.syncCode);
+    if (!parsed) {
+      res.status(400).json({ error: 'Mã đồng bộ không hợp lệ (định dạng: VMC-XXXX-XXXX).' });
+      return;
+    }
+    ownerHash = parsed.hash;
   }
 
   const pgPool = getPgPool();
   const adminClient = pgPool ? null : getServiceRoleClient();
   if (!pgPool && !adminClient) {
     res.status(503).json({
-      error: 'Máy chủ chưa cấu hình kết nối database cho tính năng mã đồng bộ.',
+      error: 'Máy chủ chưa cấu hình kết nối database cho tính năng đồng bộ tiến độ đọc.',
     });
     return;
   }
@@ -175,7 +209,7 @@ export async function handleReaderProgressRequest(
       await ensureSchemaPg(pgPool);
     }
 
-    if (body.action === 'pull') {
+    if (isPull) {
       const progressMap: Record<string, Record<string, unknown>> = {};
       if (pgPool) {
         const result = await pgPool.query<{
@@ -186,7 +220,7 @@ export async function handleReaderProgressRequest(
           `select novel_id, progress, updated_at
            from public.reader_sync_progress
            where sync_code_hash = $1`,
-          [parsed.hash]
+          [ownerHash]
         );
         for (const row of result.rows) {
           if (!row.novel_id || !row.progress || typeof row.progress !== 'object') continue;
@@ -200,9 +234,9 @@ export async function handleReaderProgressRequest(
         const { data, error } = await adminClient
           .from('reader_sync_progress')
           .select('novel_id, progress, updated_at')
-          .eq('sync_code_hash', parsed.hash);
+          .eq('sync_code_hash', ownerHash);
         if (error) {
-          res.status(500).json({ error: 'Không thể đọc tiến độ từ mã đồng bộ.' });
+          res.status(500).json({ error: 'Không thể đọc tiến độ từ máy chủ.' });
           return;
         }
         for (const row of (data || []) as Array<{
@@ -222,7 +256,7 @@ export async function handleReaderProgressRequest(
       return;
     }
 
-    if (body.action === 'push') {
+    if (isPush) {
       const rawItems = Array.isArray(body.items) ? body.items.slice(0, MAX_PUSH_ITEMS) : [];
       if (rawItems.length === 0) {
         res.status(200).json({ saved: 0 });
@@ -262,7 +296,7 @@ export async function handleReaderProgressRequest(
                    else public.reader_sync_progress.progress
                  end,
                  updated_at = greatest(public.reader_sync_progress.updated_at, excluded.updated_at)`,
-              [parsed.hash, item.novelId, JSON.stringify(item.progress), item.updatedAt]
+              [ownerHash, item.novelId, JSON.stringify(item.progress), item.updatedAt]
             );
           }
           await client.query('commit');
@@ -273,18 +307,34 @@ export async function handleReaderProgressRequest(
           client.release();
         }
       } else if (adminClient) {
-        const rows = validItems.map((item) => ({
-          sync_code_hash: parsed.hash,
-          novel_id: item.novelId,
-          progress: item.progress,
-          updated_at: item.updatedAt,
-        }));
-        const { error } = await adminClient
+        const novelIds = validItems.map((it) => it.novelId);
+        const existingRes = await adminClient
           .from('reader_sync_progress')
-          .upsert(rows, { onConflict: 'sync_code_hash,novel_id' });
-        if (error) {
-          res.status(500).json({ error: 'Không thể lưu tiến độ vào mã đồng bộ.' });
-          return;
+          .select('novel_id, updated_at')
+          .eq('sync_code_hash', ownerHash)
+          .in('novel_id', novelIds);
+        const existingTs = new Map<string, number>();
+        if (!existingRes.error && Array.isArray(existingRes.data)) {
+          for (const row of existingRes.data as Array<{ novel_id: string; updated_at: number | string }>) {
+            existingTs.set(row.novel_id, Number(row.updated_at) || 0);
+          }
+        }
+        const rows = validItems
+          .filter((item) => item.updatedAt >= (existingTs.get(item.novelId) || 0))
+          .map((item) => ({
+            sync_code_hash: ownerHash,
+            novel_id: item.novelId,
+            progress: item.progress,
+            updated_at: item.updatedAt,
+          }));
+        if (rows.length > 0) {
+          const { error } = await adminClient
+            .from('reader_sync_progress')
+            .upsert(rows, { onConflict: 'sync_code_hash,novel_id' });
+          if (error) {
+            res.status(500).json({ error: 'Không thể lưu tiến độ đọc lên máy chủ.' });
+            return;
+          }
         }
       }
 

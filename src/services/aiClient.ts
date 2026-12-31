@@ -36,6 +36,8 @@ export interface KeyAttemptLog {
   status: 'success' | 'quota_exhausted' | 'invalid' | 'error';
   message?: string;
   latencyMs?: number;
+  rateLimited?: boolean;
+  retryDelayMs?: number;
 }
 
 export interface DbKeyVaultState {
@@ -460,8 +462,10 @@ function updateLocalCacheFromAttempts(
   for (const a of attempts) {
     if (a.status === 'success') {
       clearKeyCooldown(provider, a.maskedKey);
+    } else if (a.rateLimited) {
+      recordKeyCooldown(provider, a.maskedKey, a.retryDelayMs || 35_000);
     } else if (a.status === 'quota_exhausted') {
-      recordKeyCooldown(provider, a.maskedKey);
+      recordKeyCooldown(provider, a.maskedKey, 6 * 3600_000);
     }
   }
   const cache = getLocalKeyCache();
@@ -918,27 +922,41 @@ export function buildXianxiaTranslationPrompt(
   const contextualLines: string[] = [];
 
   for (const g of glossary) {
+    if (g.status === 'pending' || g.status === 'ignored') continue;
     const h = g.hanzi.trim();
     const v = g.vietnamese.trim();
     if (!h || !v) continue;
     const mode = g.mode || 'exact';
+    const aliases = (g.aliases || []).map((a) => a.trim()).filter(Boolean);
+    const matchesRaw =
+      !hasRaw || rawText.includes(h) || aliases.some((alias) => rawText.includes(alias));
+
+    const hintParts: string[] = [];
+    if (g.category === 'Nhân Vật' && g.gender === 'nam') hintParts.push('nam');
+    else if (g.category === 'Nhân Vật' && g.gender === 'nu') hintParts.push('nữ');
+    if (aliases.length > 0 && aliases.some((alias) => rawText.includes(alias))) {
+      hintParts.push(`bí danh: ${aliases.filter((a) => rawText.includes(a)).slice(0, 2).join('/')}`);
+    }
+    if (!isCompact && g.note?.trim()) hintParts.push(g.note.trim().slice(0, 60));
+    const suffix = hintParts.length > 0 ? ` (${hintParts.join('; ')})` : '';
+
     if (isCompact) {
-      if (hasRaw && rawText.includes(h)) {
+      if (hasRaw && matchesRaw) {
         if (mode === 'contextual') {
-          contextualLines.push(`- ${h} ≈ ${v}`);
+          contextualLines.push(`- ${h} ≈ ${v}${suffix}`);
         } else {
-          mandatoryLines.push(`- ${h} => ${v}`);
+          mandatoryLines.push(`- ${h} => ${v}${suffix}`);
         }
       }
       continue;
     }
     if (mode === 'pinned') {
-      mandatoryLines.push(`- ${h} => ${v}`);
-    } else if (!hasRaw || rawText.includes(h)) {
+      mandatoryLines.push(`- ${h} => ${v}${suffix}`);
+    } else if (matchesRaw) {
       if (mode === 'contextual') {
-        contextualLines.push(`- ${h} ≈ ${v} (linh hoạt theo ngữ cảnh)`);
+        contextualLines.push(`- ${h} ≈ ${v} (linh hoạt theo ngữ cảnh)${suffix}`);
       } else {
-        mandatoryLines.push(`- ${h} => ${v}`);
+        mandatoryLines.push(`- ${h} => ${v}${suffix}`);
       }
     }
   }
@@ -971,20 +989,20 @@ export function buildXianxiaTranslationPrompt(
   const rawVoices = options?.characterVoices?.trim() || '';
   const characterSection = rawVoices
     ? `\n\nQUY ƯỚC NHÂN VẬT & XƯNG HÔ${isCompact ? '' : ' RIÊNG CỦA TRUYỆN NÀY'}:\n${
-        isCompact ? rawVoices.slice(0, 400) : rawVoices
+        isCompact ? rawVoices.slice(0, 1200) : rawVoices
       }`
     : '';
 
   const rawBible = options?.storyBible?.trim() || '';
   const storyBibleSection = rawBible
     ? isCompact
-      ? `\n\nBỐI CẢNH NGẮN (chỉ tham khảo, KHÔNG dịch lại):\n${rawBible.slice(0, 600)}`
+      ? `\n\nBỐI CẢNH NGẮN (chỉ tham khảo, KHÔNG dịch lại):\n${rawBible.slice(0, 1000)}`
       : `\n\nSTORY BIBLE (TÓM TẮT BỐI CẢNH & DIỄN BIẾN GẦN NHẤT — dùng để giữ mạch truyện nhất quán, KHÔNG dịch lại):\n${rawBible}`
     : '';
 
   const rawCustom = options?.customRules?.trim() || '';
   const customSection = rawCustom
-    ? `\n\nYÊU CẦU BỔ SUNG:\n${isCompact ? rawCustom.slice(0, 350) : rawCustom}`
+    ? `\n\nYÊU CẦU BỔ SUNG:\n${isCompact ? rawCustom.slice(0, 1800) : rawCustom}`
     : '';
 
   const glossarySection =
@@ -1034,9 +1052,9 @@ ${DEFAULT_XIANXIA_MASTER_RULES}${storyBibleSection}${characterSection}${pairsBlo
 
   const rawPrevCtx = options?.previousContext?.trim() || '';
   const trimmedPrevCtx =
-    isCompact && rawPrevCtx.length > 320
+    isCompact && rawPrevCtx.length > 650
       ? (() => {
-          const tail = rawPrevCtx.slice(-320);
+          const tail = rawPrevCtx.slice(-650);
           const breakIdx = tail.search(/[。.!?\n]/);
           return breakIdx > 0 && breakIdx < tail.length - 40 ? tail.slice(breakIdx + 1).trim() : tail.trim();
         })()
@@ -1360,6 +1378,177 @@ ${nextParagraph || '(Không có — đây là đoạn cuối chương)'}`;
   return { systemInstruction, prompt };
 }
 
+export interface BatchedRepairItem {
+  paragraphIndex: number;
+  prevParagraph: string;
+  targetParagraph: string;
+  nextParagraph: string;
+}
+
+/**
+ * Pack all paragraphs with leftover Hanzi in a chapter into ONE AI call to avoid up to 12x RPD drain.
+ */
+export function buildBatchedParagraphRepairPrompt(params: {
+  items: BatchedRepairItem[];
+  glossary: GlossaryEntry[];
+}): { systemInstruction: string; prompt: string } {
+  const { items, glossary } = params;
+  const combinedTarget = items.map((it) => it.targetParagraph).join('\n');
+  const glossaryLines = glossary
+    .filter((g) => g.hanzi.trim() && g.vietnamese.trim() && combinedTarget.includes(g.hanzi.trim()))
+    .slice(0, 80)
+    .map((g) => `- ${g.hanzi} => ${g.vietnamese}`)
+    .join('\n');
+
+  const systemInstruction = `Bạn là tổng biên tập hiệu đính tiểu thuyết Tiên Hiệp tiếng Việt.
+Nhiệm vụ: Dịch lại & hiệu đính sạch 100% chữ Hán / dấu câu Trung Quốc (。、「」『』) cho từng đoạn [CẦN SỬA] bên dưới.
+Quy tắc bắt buộc:
+- Nếu có chữ Hán kèm ngoặc tròn giải thích phía sau, hãy bỏ ngoặc tròn và dịch mượt tự nhiên.
+- Giữ nguyên giọng văn, xưng hô theo [TRƯỚC]/[SAU] (chỉ đọc tham khảo, KHÔNG in lại).
+- BẮT BUỘC trả về đúng thẻ phân tách cho từng mục theo thứ tự:
+<<<SEG_0>>>
+(bản sửa của đoạn 0)
+<<<END_0>>>
+<<<SEG_1>>>
+...
+- KHÔNG thêm bình luận, KHÔNG bọc markdown backticks.${
+    glossaryLines ? `\n\nTừ điển ưu tiên:\n${glossaryLines}` : ''
+  }`;
+
+  const prompt = items
+    .map((it, idx) => {
+      const prevShort = it.prevParagraph ? it.prevParagraph.slice(-220) : '(đầu chương)';
+      const nextShort = it.nextParagraph ? it.nextParagraph.slice(0, 220) : '(cuối chương)';
+      return `=== MỤC ${idx} ===\n[TRƯỚC]: ${prevShort}\n[CẦN SỬA]: ${it.targetParagraph}\n[SAU]: ${nextShort}`;
+    })
+    .join('\n\n');
+
+  return { systemInstruction, prompt };
+}
+
+export function parseBatchedParagraphRepairResponse(
+  rawText: string,
+  expectedCount: number
+): Map<number, string> {
+  const out = new Map<number, string>();
+  const cleaned = (rawText || '')
+    .replace(/^```[\w]*\n?/i, '')
+    .replace(/\n?```$/i, '')
+    .trim();
+  for (let i = 0; i < expectedCount; i++) {
+    const re = new RegExp(`<<<\\s*SEG_${i}\\s*>>>([\\s\\S]*?)<<<\\s*END_${i}\\s*>>>`, 'i');
+    const m = cleaned.match(re);
+    if (m && m[1].trim()) {
+      out.set(i, m[1].replace(/^\[CẦN SỬA\]\s*:?\s*/i, '').trim());
+    }
+  }
+  return out;
+}
+
+export interface PackedChapterInput {
+  id: string;
+  number: number;
+  title: string;
+  rawText: string;
+  translateTitle: boolean;
+}
+
+/**
+ * Pack 2–3 short consecutive chapters into ONE request using explicit delimiters to cut RPD by 2–3x.
+ */
+export function buildPackedChaptersPrompt(
+  chapters: PackedChapterInput[],
+  glossary: GlossaryEntry[],
+  style: TranslationStyle,
+  options?: {
+    customRules?: string;
+    characterVoices?: string;
+    characterPairs?: CharacterPairRule[];
+    storyBible?: string;
+    pronounMode?: PronounMode;
+    hanVietLevel?: HanVietLevel;
+    pacingMode?: PacingMode;
+    previousContext?: string;
+    compactMode?: boolean;
+  }
+): { systemInstruction: string; prompt: string } {
+  const combinedRaw = chapters.map((c) => `${c.title}\n${c.rawText}`).join('\n\n');
+  const base = buildXianxiaTranslationPrompt(combinedRaw, glossary, style, {
+    ...options,
+    translateChapterTitle: false,
+    chapterTitle: undefined,
+    chapterNumber: undefined,
+    compactMode: options?.compactMode ?? true,
+  });
+
+  const formatSpec = chapters
+    .map((c, idx) => {
+      const n = idx + 1;
+      const titleLine = c.translateTitle
+        ? `[TIÊU ĐỀ]: Chương ${c.number}: <tên chương tiếng Việt không sót chữ Hán>\n\n`
+        : '';
+      return `<<<CHUONG_${n}>>>\n${titleLine}<bản dịch đầy đủ chương ${c.number}>\n<<<HET_CHUONG_${n}>>>`;
+    })
+    .join('\n\n');
+
+  const systemInstruction = `${base.systemInstruction}
+
+CHẾ ĐỘ GỘP CHƯƠNG (BATCH PACK — ${chapters.length} CHƯƠNG):
+Bạn PHẢI dịch đầy đủ 100% cả ${chapters.length} chương theo đúng thứ tự, KHÔNG rút gọn, KHÔNG bỏ sót đoạn nào.
+Giữ mạch xưng hô và bối cảnh nhất quán liền mạch từ chương đầu đến chương cuối.
+Định dạng đầu ra BẮT BUỘC đúng các thẻ phân tách sau (không thêm lời dẫn ngoài thẻ):
+${formatSpec}`;
+
+  const prevCtx = options?.previousContext?.trim()
+    ? `[NGỮ CẢNH CHƯƠNG TRƯỚC — Chỉ tham khảo, KHÔNG dịch lại]:\n${options.previousContext.trim().slice(-650)}\n\n`
+    : '';
+
+  const body = chapters
+    .map(
+      (c, idx) =>
+        `<<<CHUONG_${idx + 1}>>>\n[TIÊU ĐỀ GỐC CHƯƠNG ${c.number}]: ${c.title}\n[NỘI DUNG]:\n${c.rawText.trim()}\n<<<HET_CHUONG_${idx + 1}>>>`
+    )
+    .join('\n\n');
+
+  return { systemInstruction, prompt: `${prevCtx}${body}` };
+}
+
+export function parsePackedChaptersResponse(
+  rawText: string,
+  expectedCount: number
+): Array<string | null> {
+  const cleaned = (rawText || '')
+    .replace(/^```[\w]*\n?/i, '')
+    .replace(/\n?```$/i, '')
+    .trim();
+  const results: Array<string | null> = new Array(expectedCount).fill(null);
+
+  for (let i = 0; i < expectedCount; i++) {
+    const n = i + 1;
+    const exactRe = new RegExp(
+      `<<<\\s*(?:CHUONG|CHƯƠNG)_${n}\\s*>>>([\\s\\S]*?)<<<\\s*(?:HET|HẾT)_(?:CHUONG|CHƯƠNG)_${n}\\s*>>>`,
+      'i'
+    );
+    const match = cleaned.match(exactRe);
+    if (match && match[1].trim()) {
+      results[i] = match[1].trim();
+      continue;
+    }
+    // Slight fallback if closing tag was omitted before the next opening tag
+    if (i < expectedCount - 1) {
+      const nextRe = new RegExp(
+        `<<<\\s*(?:CHUONG|CHƯƠNG)_${n}\\s*>>>([\\s\\S]*?)<<<\\s*(?:CHUONG|CHƯƠNG)_${n + 1}\\s*>>>`,
+        'i'
+      );
+      const nextMatch = cleaned.match(nextRe);
+      if (nextMatch && nextMatch[1].trim()) {
+        results[i] = nextMatch[1].replace(/<<<\s*(?:HET|HẾT)_[^>]+>>>\s*$/i, '').trim();
+      }
+    }
+  }
+  return results;
+}
+
 export function buildGlossarySuggestionPrompt(
   terms: Array<{ term: string; hanzi?: string; groupLabel: string }>,
   novelTitle?: string
@@ -1619,7 +1808,10 @@ async function callGeminiWithModel(
       model: modelName,
       ok: false,
       latencyMs: elapsed,
-      rateLimited: res.status === 429 || data.errorCode === 'QUOTA_EXHAUSTED',
+      rateLimited:
+        res.status === 429 ||
+        data.errorCode === 'QUOTA_EXHAUSTED' ||
+        data.errorCode === 'RATE_LIMITED_RPM',
     });
     handleIfAdminAuthFailure(res.status, data);
     const err = new Error(data.error || `Gemini lỗi HTTP ${res.status}`) as Error & {
@@ -1710,7 +1902,10 @@ async function callXingchiWithModel(
       model: modelName,
       ok: false,
       latencyMs: elapsed,
-      rateLimited: res.status === 429 || data.errorCode === 'QUOTA_EXHAUSTED',
+      rateLimited:
+        res.status === 429 ||
+        data.errorCode === 'QUOTA_EXHAUSTED' ||
+        data.errorCode === 'RATE_LIMITED_RPM',
     });
     handleIfAdminAuthFailure(res.status, data);
     const err = new Error(data.error || `XingchiAPI lỗi HTTP ${res.status}`) as Error & {
@@ -2125,6 +2320,8 @@ async function callSingleFreeOpenAIPreset(
       status: 'success' | 'quota_exhausted' | 'invalid' | 'error';
       message?: string;
       latencyMs?: number;
+      rateLimited?: boolean;
+      retryDelayMs?: number;
     }>;
     latencyMs?: number;
   }>(res, `${preset.shortName} (${effectiveModel})`);
@@ -2132,10 +2329,12 @@ async function callSingleFreeOpenAIPreset(
   const elapsed = typeof data.latencyMs === 'number' ? data.latencyMs : Date.now() - reqStart;
   const mappedAttempts: KeyAttemptLog[] = (data.attempts || []).map((a) => {
     const matched = orderedKeys[a.index];
-    if (a.status === 'quota_exhausted' && a.maskedKey && a.maskedKey !== 'no-key') {
-      recordKeyCooldown('free_openai', a.maskedKey);
-    } else if (a.status === 'success' && a.maskedKey && a.maskedKey !== 'no-key') {
+    if (a.status === 'success' && a.maskedKey && a.maskedKey !== 'no-key') {
       clearKeyCooldown('free_openai', a.maskedKey);
+    } else if (a.rateLimited && a.maskedKey && a.maskedKey !== 'no-key') {
+      recordKeyCooldown('free_openai', a.maskedKey, a.retryDelayMs || 35_000);
+    } else if (a.status === 'quota_exhausted' && a.maskedKey && a.maskedKey !== 'no-key') {
+      recordKeyCooldown('free_openai', a.maskedKey, 6 * 3600_000);
     }
     return {
       keyId: matched?.id,
@@ -2146,6 +2345,8 @@ async function callSingleFreeOpenAIPreset(
       status: a.status,
       message: a.message,
       latencyMs: a.latencyMs,
+      rateLimited: a.rateLimited,
+      retryDelayMs: a.retryDelayMs,
     };
   });
 
@@ -2155,7 +2356,10 @@ async function callSingleFreeOpenAIPreset(
       model: effectiveModel,
       ok: false,
       latencyMs: elapsed,
-      rateLimited: res.status === 429 || data.errorCode === 'QUOTA_EXHAUSTED',
+      rateLimited:
+        res.status === 429 ||
+        data.errorCode === 'QUOTA_EXHAUSTED' ||
+        data.errorCode === 'RATE_LIMITED_RPM',
     });
     handleIfAdminAuthFailure(res.status, data);
     const err = new Error(data.error || `${preset.shortName} lỗi HTTP ${res.status}`) as Error & {

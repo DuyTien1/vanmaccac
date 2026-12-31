@@ -39,10 +39,12 @@ import type {
   TranslationStyle,
 } from '../types/xianxia';
 import {
+  buildBatchedParagraphRepairPrompt,
   buildChapterTitleTranslationPrompt,
   buildContextualParagraphRepairPrompt,
   buildInstTransTranslationPrompt,
   buildNovelTitleTranslationPrompt,
+  buildPackedChaptersPrompt,
   buildRawTermExtractionPrompt,
   buildStoryBibleUpdatePrompt,
   buildXianxiaTranslationPrompt,
@@ -52,6 +54,9 @@ import {
   type KeyAttemptLog,
   isTimeoutError,
   normalizeIndexTranslateConfig,
+  type PackedChapterInput,
+  parseBatchedParagraphRepairResponse,
+  parsePackedChaptersResponse,
   parseRawTermExtractionResponse,
   type RawExtractedTerm,
   resolveEffectiveIndexTranslateChunkChars,
@@ -100,6 +105,7 @@ import {
   resolveEffectiveChapterNumber,
   sortChaptersForQueue,
 } from '../utils/chapterQueue';
+import { countCooldownKeys } from '../utils/keyStats';
 
 interface BatchTranslateViewProps {
   novels: Novel[];
@@ -345,7 +351,13 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
     }
   };
   const [preScanTermsBeforeBatch, setPreScanTermsBeforeBatch] = useState<boolean>(() =>
-    readBoolPref('vanmaccac_batch_prescan_v1', true)
+    readBoolPref('vanmaccac_batch_prescan_v1', false)
+  );
+  const [smartCompactPrompt, setSmartCompactPrompt] = useState<boolean>(() =>
+    readBoolPref('vanmaccac_batch_smart_compact_v1', true)
+  );
+  const [batchPackEnabled, setBatchPackEnabled] = useState<boolean>(() =>
+    readBoolPref('vanmaccac_batch_pack_v1', true)
   );
   const [parallelChunksEnabled, setParallelChunksEnabled] = useState<boolean>(() =>
     readBoolPref('vanmaccac_batch_parallel_chunks_v1', true)
@@ -364,6 +376,15 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
       (aiConfig.geminiKeys || []).filter(
         (k) => k.status === 'active' || k.status === 'ready'
       ).length,
+    [aiConfig.geminiKeys]
+  );
+  const exhaustedGeminiKeyCount = useMemo(
+    () =>
+      (aiConfig.geminiKeys || []).filter((k) => k.status === 'quota_exhausted').length,
+    [aiConfig.geminiKeys]
+  );
+  const geminiMaskedKeys = useMemo(
+    () => (aiConfig.geminiKeys || []).map((k) => k.masked).filter(Boolean),
     [aiConfig.geminiKeys]
   );
   const healthyXingchiKeyCount = useMemo(
@@ -1104,30 +1125,87 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
 
     const affectedLines = Array.from(
       new Set(scan.matches.filter((m) => m.kind !== 'punctuation').map((m) => m.paragraphIndex))
-    ).slice(0, 12);
+    ).slice(0, 15);
+    if (affectedLines.length === 0) return translatedText;
 
     let working = translatedText;
-    for (const pIdx of affectedLines) {
+    const initialLines = working.split('\n');
+    const findNearestIn = (lines: string[], pIdx: number, dir: -1 | 1): string => {
+      let j = pIdx + dir;
+      while (j >= 0 && j < lines.length) {
+        if (lines[j].trim()) return lines[j].trim();
+        j += dir;
+      }
+      return '';
+    };
+
+    const batchItems = affectedLines
+      .map((pIdx) => {
+        const target = initialLines[pIdx] ?? '';
+        if (!target.trim()) return null;
+        if (scanLeftoverHanzi(target, false).stats.hanziOccurrences === 0) return null;
+        return {
+          paragraphIndex: pIdx,
+          prevParagraph: findNearestIn(initialLines, pIdx, -1),
+          targetParagraph: stripParentheticalHanziNotes(target),
+          nextParagraph: findNearestIn(initialLines, pIdx, 1),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+    if (batchItems.length === 0) return translatedText;
+
+    const fallbackPending: typeof batchItems = [];
+
+    // Primary path: pack ALL leftover paragraphs of this chapter into 1 single AI request!
+    if (batchItems.length >= 2 && !cancelRef.current) {
+      try {
+        const { systemInstruction, prompt } = buildBatchedParagraphRepairPrompt({
+          items: batchItems,
+          glossary: activeGlossary,
+        });
+        const res = await runAICompletion(prompt, systemInstruction, aiConfig, forwardKeyAttempts, {
+          preferredSlot: opts?.preferredSlot,
+          startIndexOffset: opts?.startIndexOffset,
+        });
+        setBatchTokenStats((prev) => ({
+          inputTokens: prev.inputTokens + estimateTokens(prompt + systemInstruction, true),
+          outputTokens: prev.outputTokens + estimateTokens(res.text, false),
+          calls: prev.calls + 1,
+        }));
+        const parsedMap = parseBatchedParagraphRepairResponse(res.text, batchItems.length);
+        batchItems.forEach((item, idx) => {
+          const rawFixed = parsedMap.get(idx);
+          if (!rawFixed) {
+            fallbackPending.push(item);
+            return;
+          }
+          const cleanedPara = normalizeCjkPunctuation(stripParentheticalHanziNotes(rawFixed));
+          if (cleanedPara) {
+            working = replaceParagraphAtLine(working, item.paragraphIndex, cleanedPara);
+          } else {
+            fallbackPending.push(item);
+          }
+        });
+      } catch {
+        fallbackPending.push(...batchItems);
+      }
+    } else {
+      fallbackPending.push(...batchItems);
+    }
+
+    // Fallback: only repair paragraphs missed by the batched request (max 6 extra calls).
+    for (const item of fallbackPending.slice(0, 6)) {
       if (cancelRef.current) break;
       const lines = working.split('\n');
-      const target = lines[pIdx] ?? '';
+      const target = lines[item.paragraphIndex] ?? '';
       if (!target.trim()) continue;
       if (scanLeftoverHanzi(target, false).stats.hanziOccurrences === 0) continue;
 
-      const findNearest = (dir: -1 | 1): string => {
-        let j = pIdx + dir;
-        while (j >= 0 && j < lines.length) {
-          if (lines[j].trim()) return lines[j].trim();
-          j += dir;
-        }
-        return '';
-      };
-
-      const preparedTarget = stripParentheticalHanziNotes(target);
       const { systemInstruction, prompt } = buildContextualParagraphRepairPrompt({
-        prevParagraph: findNearest(-1),
-        targetParagraph: preparedTarget,
-        nextParagraph: findNearest(1),
+        prevParagraph: findNearestIn(lines, item.paragraphIndex, -1),
+        targetParagraph: stripParentheticalHanziNotes(target),
+        nextParagraph: findNearestIn(lines, item.paragraphIndex, 1),
         glossary: activeGlossary,
       });
 
@@ -1148,7 +1226,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
         .trim();
       cleanedPara = normalizeCjkPunctuation(stripParentheticalHanziNotes(cleanedPara));
       if (cleanedPara) {
-        working = replaceParagraphAtLine(working, pIdx, cleanedPara);
+        working = replaceParagraphAtLine(working, item.paragraphIndex, cleanedPara);
       }
     }
 
@@ -1689,6 +1767,19 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
 
     let nextCursor = 0;
     let activeTranslationCount = 0;
+    const retrySingleQueue: Array<{ ch: Chapter; idx: number }> = [];
+    const MAX_PACK_CHAPTERS = 3;
+    const MAX_PACK_RAW_CHARS = 7500;
+    const MAX_SINGLE_PACK_CHAPTER_CHARS = 4500;
+
+    const cleanChapterRaw = (chapterItem: Chapter) =>
+      preCleanRaw
+        ? cleanRawNovelText(chapterItem.rawText, {
+            stripAds: true,
+            removeDuplicateTitle: chapterItem.title,
+            fixSpacing: true,
+          }).cleanedText || chapterItem.rawText
+        : chapterItem.rawText;
 
     const runWorker = async (workerId: number) => {
       while (true) {
@@ -1700,28 +1791,267 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
           continue;
         }
 
-        const i = nextCursor++;
-        if (i >= queue.length) break;
-
-        activeTranslationCount++;
-        const ch = queue[i];
-        const chStartedAt = Date.now();
         const workerSlot = pickWorkerSlot(workerId);
         const workerProviderLabel = workerSlot
           ? `${workerSlot.provider.toUpperCase()} (${workerSlot.model})`
           : `${aiConfig.primarySlot.provider.toUpperCase()} (${aiConfig.primarySlot.model})`;
+        const activeProviderForWorker = workerSlot?.provider || aiConfig.primarySlot.provider;
+
+        let retryEntry: { ch: Chapter; idx: number } | undefined;
+        let i = -1;
+        let packEntries: Array<{ ch: Chapter; idx: number; preparedRaw: string }> = [];
+
+        if (retrySingleQueue.length > 0) {
+          retryEntry = retrySingleQueue.shift()!;
+          i = retryEntry.idx;
+        } else {
+          i = nextCursor++;
+          if (i >= queue.length) break;
+
+          // Optional Batch Pack for short consecutive chapters on Gemini (cuts RPD 2–3x).
+          if (batchPackEnabled && activeProviderForWorker === 'gemini') {
+            const firstCh = queue[i];
+            const firstRaw = cleanChapterRaw(firstCh);
+            if (firstRaw.length <= MAX_SINGLE_PACK_CHAPTER_CHARS && nextCursor < queue.length) {
+              packEntries = [{ ch: firstCh, idx: i, preparedRaw: firstRaw }];
+              let totalChars = firstRaw.length;
+              while (packEntries.length < MAX_PACK_CHAPTERS && nextCursor < queue.length) {
+                const candidateCh = queue[nextCursor];
+                const candidateRaw = cleanChapterRaw(candidateCh);
+                if (
+                  candidateRaw.length > MAX_SINGLE_PACK_CHAPTER_CHARS ||
+                  totalChars + candidateRaw.length > MAX_PACK_RAW_CHARS
+                ) {
+                  break;
+                }
+                const claimedIdx = nextCursor++;
+                packEntries.push({ ch: candidateCh, idx: claimedIdx, preparedRaw: candidateRaw });
+                totalChars += candidateRaw.length;
+              }
+            }
+          }
+        }
+
+        activeTranslationCount++;
+
+        // Execute Batch Pack if 2–3 short chapters were grouped together
+        if (packEntries.length >= 2) {
+          const packStartedAt = Date.now();
+          const packLabel = `Gộp ${packEntries.length} chương (#${packEntries[0].ch.number}–${packEntries[packEntries.length - 1].ch.number})`;
+          try {
+            const packInputs: PackedChapterInput[] = packEntries.map((entry) => ({
+              id: entry.ch.id,
+              number: entry.ch.number,
+              title: entry.ch.title,
+              rawText: entry.preparedRaw,
+              translateTitle: hasNonVietnameseChapterTitle(entry.ch.title),
+            }));
+
+            let predecessorContext = '';
+            if (useContinuity) {
+              predecessorContext =
+                findChronologicalPredecessorContext(
+                  novel.chapters,
+                  packEntries[0].ch.id,
+                  latestTranslatedMap,
+                  contextLen
+                ) ||
+                findChronologicalPredecessorRawTail(
+                  novel.chapters,
+                  packEntries[0].ch.id,
+                  Math.min(600, contextLen)
+                );
+            }
+
+            const { systemInstruction, prompt } = buildPackedChaptersPrompt(
+              packInputs,
+              batchGlossary,
+              currentProfile.style,
+              {
+                customRules: currentProfile.customRules,
+                characterVoices: currentProfile.characterVoices,
+                characterPairs: currentProfile.characterPairs,
+                storyBible: rollingBibleRef.current || currentProfile.storyBible,
+                pronounMode: currentProfile.pronounMode,
+                hanVietLevel: currentProfile.hanVietLevel,
+                pacingMode: currentProfile.pacingMode,
+                previousContext: useContinuity ? predecessorContext : undefined,
+                compactMode: smartCompactPrompt,
+              }
+            );
+
+            activeWorkersMap.set(workerId, {
+              workerId,
+              chapterId: packEntries[0].ch.id,
+              chapterTitle: packLabel,
+              providerLabel: workerProviderLabel,
+              chunk: 1,
+              totalChunks: 1,
+              stage: 'translating',
+              note: `Batch Pack ×${packEntries.length}`,
+            });
+            const packIdSet = new Set(packEntries.map((e) => e.ch.id));
+            setBatchProgress((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    phase: 'translating',
+                    done: successCount,
+                    failed: failedCount,
+                    currentChapterIndex: packEntries[0].idx,
+                    currentChapterId: packEntries[0].ch.id,
+                    currentChapterTitle: packLabel,
+                    currentChunk: 1,
+                    totalChunks: 1,
+                    activeWorkers: Array.from(activeWorkersMap.values()).sort(
+                      (a, b) => a.workerId - b.workerId
+                    ),
+                    effectiveWorkers: effectiveWorkerLimit,
+                    targetWorkers: targetWorkerCount,
+                    adaptiveNote,
+                    steps: prev.steps.map((s) =>
+                      packIdSet.has(s.id) ? { ...s, status: 'running' } : s
+                    ),
+                  }
+                : prev
+            );
+
+            const res = await callWithRetry(
+              prompt,
+              systemInstruction,
+              {
+                preferredSlot: workerSlot,
+                startIndexOffset: workerId - 1,
+              },
+              (retryMsg) => {
+                activeWorkersMap.set(workerId, {
+                  workerId,
+                  chapterId: packEntries[0].ch.id,
+                  chapterTitle: packLabel,
+                  providerLabel: workerProviderLabel,
+                  chunk: 1,
+                  totalChunks: 1,
+                  stage: 'retrying',
+                  note: retryMsg,
+                });
+                syncProgressWorkers();
+              },
+              { breakOnTimeout: true }
+            );
+
+            if (!res) {
+              // Cancelled or aborted — exit cleanly
+              break;
+            }
+
+            setBatchTokenStats((prev) => ({
+              inputTokens: prev.inputTokens + estimateTokens(prompt + systemInstruction, true),
+              outputTokens: prev.outputTokens + estimateTokens(res.text, false),
+              calls: prev.calls + 1,
+            }));
+
+            const parsedBlocks = parsePackedChaptersResponse(res.text, packEntries.length);
+            const usedLabel = `${res.provider.toUpperCase()} (${res.model}${
+              res.usedFallback ? ' · dự phòng' : ''
+            })`;
+            setBatchProgress((prev) => (prev ? { ...prev, providerLabel: usedLabel } : prev));
+
+            for (let pIdx = 0; pIdx < packEntries.length; pIdx++) {
+              const entry = packEntries[pIdx];
+              const block = parsedBlocks[pIdx];
+              // Safety check: if a chapter block is missing or suspiciously truncated (<35% of raw length),
+              // re-queue it for standard single-chapter translation so quality never drops!
+              if (!block || block.trim().length < Math.max(80, Math.floor(entry.preparedRaw.length * 0.35))) {
+                retrySingleQueue.push({ ch: entry.ch, idx: entry.idx });
+                continue;
+              }
+              let body = block.trim();
+              let translatedTitle: string | undefined;
+              const shouldTranslateTitle = hasNonVietnameseChapterTitle(entry.ch.title);
+              if (shouldTranslateTitle) {
+                const extracted = extractTranslatedChapterTitle(body, entry.ch.number);
+                body = extracted.body;
+                if (extracted.title) translatedTitle = extracted.title;
+              }
+              if (autoPostClean) {
+                body = normalizeCjkPunctuation(stripParentheticalHanziNotes(body));
+              }
+              if (shouldTranslateTitle && !translatedTitle && !cancelRef.current) {
+                try {
+                  const ctPrompt = buildChapterTitleTranslationPrompt({
+                    chapterNumber: entry.ch.number,
+                    rawTitle: entry.ch.title,
+                    glossary: batchGlossary,
+                  });
+                  const ctRes = await callWithRetry(ctPrompt.prompt, ctPrompt.systemInstruction, {
+                    preferredSlot: workerSlot,
+                    startIndexOffset: workerId - 1,
+                  });
+                  if (ctRes?.text) {
+                    setBatchTokenStats((prev) => ({
+                      inputTokens: prev.inputTokens + estimateTokens(ctPrompt.prompt + ctPrompt.systemInstruction, true),
+                      outputTokens: prev.outputTokens + estimateTokens(ctRes.text, false),
+                      calls: prev.calls + 1,
+                    }));
+                    const fallbackTitle = normalizeTranslatedChapterTitle(ctRes.text, entry.ch.number);
+                    if (fallbackTitle && !hasCjkChars(fallbackTitle)) {
+                      translatedTitle = fallbackTitle;
+                    }
+                  }
+                } catch {
+                  // non-fatal title fallback
+                }
+              }
+
+              const initialLeftover = currentProfile.autoRepairLeftover
+                ? scanLeftoverHanzi(body, false).stats.hanziOccurrences
+                : 0;
+              if (currentProfile.autoRepairLeftover && initialLeftover > 0) {
+                if (useAsyncRepair) {
+                  onUpdateChapterTranslation(novel.id, entry.ch.id, body, translatedTitle);
+                  latestTranslatedMap.set(entry.ch.id, body);
+                  if (translatedTitle) latestTitleMap.set(entry.ch.id, translatedTitle);
+                  repairPendingCount++;
+                  repairQueue.push({
+                    ch: entry.ch,
+                    text: body,
+                    startedAt: packStartedAt,
+                    translatedTitle,
+                  });
+                  continue;
+                }
+                body = await repairLeftoverParagraphs(body, {
+                  glossaryOverride: batchGlossary,
+                  preferredSlot: useHybridNow ? geminiSlot : undefined,
+                  startIndexOffset: workerId - 1,
+                });
+              }
+
+              finalizeChapterResult(entry.ch, body, packStartedAt, translatedTitle);
+            }
+          } catch {
+            // If pack call fails or times out, transparently re-queue all chapters for single-chapter mode!
+            for (const entry of packEntries) {
+              retrySingleQueue.push({ ch: entry.ch, idx: entry.idx });
+            }
+          } finally {
+            activeTranslationCount = Math.max(0, activeTranslationCount - 1);
+            activeWorkersMap.delete(workerId);
+            syncProgressWorkers();
+          }
+          continue;
+        }
+
+        const ch = retryEntry ? retryEntry.ch : packEntries[0]?.ch || queue[i];
+        const chStartedAt = Date.now();
 
         try {
-          const preparedRaw = preCleanRaw
-            ? cleanRawNovelText(ch.rawText, {
-                stripAds: true,
-                removeDuplicateTitle: ch.title,
-                fixSpacing: true,
-              }).cleanedText || ch.rawText
-            : ch.rawText;
-          const activeProviderForChunk = workerSlot?.provider || aiConfig.primarySlot.provider;
+          const preparedRaw = packEntries[0]?.preparedRaw || cleanChapterRaw(ch);
+          const activeProviderForChunk = activeProviderForWorker;
           const idxCfg = normalizeIndexTranslateConfig(aiConfig.indexTranslate);
-          const rawChunkLimit = currentProfile.chunkMaxChars || 3200;
+          const configuredChunkMax = currentProfile.chunkMaxChars;
+          const rawChunkLimit =
+            configuredChunkMax === 0 ? Number.MAX_SAFE_INTEGER : configuredChunkMax || 6000;
           const effectiveIndexChunkChars = resolveEffectiveIndexTranslateChunkChars(
             idxCfg.baseUrl,
             idxCfg.chunkChars,
@@ -1733,9 +2063,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
               : activeProviderForChunk === 'free_openai'
               ? Math.min(rawChunkLimit, aiConfig.freeOpenAI?.chunkChars || 2400)
               : rawChunkLimit;
-          const chunks = chunkLongChapters
-            ? splitRawIntoChunks(preparedRaw, chunkSize)
-            : [preparedRaw.trim()];
+          const chunks =
+            chunkLongChapters && configuredChunkMax !== 0
+              ? splitRawIntoChunks(preparedRaw, chunkSize)
+              : [preparedRaw.trim()];
 
           // Phase 2: Instant continuity — prefer translated predecessor, fallback to raw tail
           let predecessorContext = '';
@@ -1798,11 +2129,14 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
               : prev
           );
 
-          const remainingItems = queue.length - nextCursor;
+          const remainingItems = queue.length - nextCursor + retrySingleQueue.length;
+          const hasEnoughGeminiKeysForParallel =
+            activeProviderForChunk !== 'gemini' || healthyGeminiKeyCount >= chunks.length;
           const allowParallelChunks =
             (activeProviderForChunk === 'index_translate' && chunks.length > 1) ||
             (parallelChunksEnabled &&
               chunks.length > 1 &&
+              hasEnoughGeminiKeysForParallel &&
               (remainingItems <= 0 || targetWorkerCount === 1));
 
           const translatedParts = new Array<string>(chunks.length).fill('');
@@ -1824,7 +2158,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
             title?: string;
           } | null> => {
             const depth = params.depth ?? 0;
-            const useCompact = activeProviderForChunk === 'index_translate' || depth > 0;
+            const useCompact =
+              activeProviderForChunk === 'index_translate' ||
+              depth > 0 ||
+              (smartCompactPrompt && activeProviderForChunk === 'gemini');
             const maxAdaptiveDepth =
               activeProviderForChunk === 'index_translate' ? (idxCfg.maxSplitDepth ?? 1) : 2;
             const halvesCandidate =
@@ -1837,8 +2174,8 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   : params.context.length > indexCtxLimit
                   ? params.context.slice(-indexCtxLimit)
                   : params.context
-                : useCompact && params.context.length > 320
-                ? params.context.slice(-320)
+                : useCompact && params.context.length > 650
+                ? params.context.slice(-650)
                 : params.context;
             const { systemInstruction, prompt } =
               activeProviderForChunk === 'index_translate' && idxCfg.promptFormat === 'inst_trans'
@@ -2121,6 +2458,11 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                 startIndexOffset: workerId - 1,
               });
               if (ctRes?.text) {
+                setBatchTokenStats((prev) => ({
+                  inputTokens: prev.inputTokens + estimateTokens(ctPrompt.prompt + ctPrompt.systemInstruction, true),
+                  outputTokens: prev.outputTokens + estimateTokens(ctRes.text, false),
+                  calls: prev.calls + 1,
+                }));
                 const fallbackTitle = normalizeTranslatedChapterTitle(ctRes.text, ch.number);
                 if (fallbackTitle && !hasCjkChars(fallbackTitle)) {
                   translatedChapterTitle = fallbackTitle;
@@ -3408,9 +3750,12 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                         }
                         className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] disabled:opacity-50"
                       >
-                        <option value={2200}>2.200 ký tự (gọn, tránh timeout)</option>
-                        <option value={3200}>3.200 ký tự (cân bằng)</option>
+                        <option value={3200}>3.200 ký tự (an toàn timeout)</option>
                         <option value={4800}>4.800 ký tự (mạch liền hơn)</option>
+                        <option value={6000}>6.000 ký tự (khuyên dùng Gemini)</option>
+                        <option value={8000}>8.000 ký tự (chương dài ít tách)</option>
+                        <option value={12000}>12.000 ký tự (tối ưu RPD tối đa)</option>
+                        <option value={0}>Không chẻ — nguyên chương</option>
                       </select>
                     </div>
 
@@ -3476,6 +3821,50 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
 
                   {/* Smart 3-Level Parallel Optimization Controls */}
                   <div className="mt-3 pt-3 border-t border-[#E3DDD1] dark:border-[#232725] grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px]">
+                    <label className="flex items-start gap-2 p-2 rounded border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        disabled={isBatchRunning}
+                        checked={smartCompactPrompt}
+                        onChange={(e) => {
+                          setSmartCompactPrompt(e.target.checked);
+                          writeBoolPref('vanmaccac_batch_smart_compact_v1', e.target.checked);
+                        }}
+                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                      />
+                      <span>
+                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                          Prompt gọn thông minh (Gemini)
+                        </strong>
+                        <br />
+                        <span className="text-[#666058] dark:text-[#9D978E]">
+                          Giữ trọn quy tắc &amp; từ điển khớp đoạn, giảm token thừa
+                        </span>
+                      </span>
+                    </label>
+
+                    <label className="flex items-start gap-2 p-2 rounded border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        disabled={isBatchRunning}
+                        checked={batchPackEnabled}
+                        onChange={(e) => {
+                          setBatchPackEnabled(e.target.checked);
+                          writeBoolPref('vanmaccac_batch_pack_v1', e.target.checked);
+                        }}
+                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                      />
+                      <span>
+                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                          Gộp chương ngắn (Batch Pack)
+                        </strong>
+                        <br />
+                        <span className="text-[#666058] dark:text-[#9D978E]">
+                          Gộp 2–3 chương ngắn (≤7.500 ký tự) / 1 request để nhân RPD
+                        </span>
+                      </span>
+                    </label>
+
                     <label className="flex items-start gap-2 p-2 rounded border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/70 dark:bg-[#141715] cursor-pointer select-none">
                       <input
                         type="checkbox"
@@ -3493,7 +3882,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                         </strong>
                         <br />
                         <span className="text-[#666058] dark:text-[#9D978E]">
-                          Khóa tên riêng/cảnh giới trước khi bung luồng
+                          Tốn thêm 1 lượt gọi AI trước khi dịch (tắt mặc định)
                         </span>
                       </span>
                     </label>
@@ -3907,59 +4296,112 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                 )}
 
                 {/* Token estimate & Key Rotation Log */}
-                {(batchTokenStats.calls > 0 || keyRotationLogs.length > 0) && (
-                  <div className="pt-2 border-t border-[#E3DDD1] dark:border-[#232725] space-y-2 text-[11px]">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[#57524C] dark:text-[#A8A29B] tabular-nums">
-                      <span>
-                        Ước tính token:{' '}
-                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
-                          ~{batchTokenStats.inputTokens.toLocaleString()} vào / ~
-                          {batchTokenStats.outputTokens.toLocaleString()} ra
-                        </strong>{' '}
-                        ({batchTokenStats.calls} lượt gọi)
-                      </span>
-                      <span>
-                        Chi phí ước tính:{' '}
-                        <strong className="text-[#2C5E4F] dark:text-[#6EE7B7]">
-                          ~$
-                          {(
-                            (batchTokenStats.inputTokens * 0.15 +
-                              batchTokenStats.outputTokens * 0.6) /
-                            1_000_000
-                          ).toFixed(4)}
-                        </strong>
-                      </span>
-                    </div>
-
-                    {keyRotationLogs.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {keyRotationLogs.slice(0, 8).map((log, lIdx) => (
-                          <span
-                            key={`${log.maskedKey}-${log.index}-${lIdx}`}
-                            title={log.message || log.status}
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono-code text-[10px] border ${
-                              log.status === 'success'
-                                ? 'border-[#2C5E4F]/30 bg-[#2C5E4F]/8 text-[#2C5E4F] dark:text-[#6EE7B7]'
-                                : 'border-[#9A3412]/35 bg-[#9A3412]/10 text-[#9A3412] dark:text-[#FCA5A5]'
-                            }`}
-                          >
-                            <span>{log.maskedKey}</span>
-                            <span className="font-sans">
-                              ·{' '}
-                              {log.status === 'success'
-                                ? 'OK'
-                                : log.status === 'quota_exhausted'
-                                ? 'Hết quota'
-                                : log.status === 'invalid'
-                                ? 'Key lỗi'
-                                : 'Lỗi'}
+                {(batchTokenStats.calls > 0 || keyRotationLogs.length > 0) && (() => {
+                  const activeProv = aiConfig.primarySlot.provider;
+                  const gCool = countCooldownKeys('gemini', geminiMaskedKeys);
+                  const xMasked = (aiConfig.xingchi.apiKeys || []).map((k) => k.masked).filter(Boolean);
+                  const fMasked = (aiConfig.freeOpenAI?.apiKeys || []).map((k) => k.masked).filter(Boolean);
+                  const xCool = countCooldownKeys('xingchi', xMasked);
+                  const fCool = countCooldownKeys('free_openai', fMasked);
+                  const totalCoolingCount = gCool.coolingCount + xCool.coolingCount + fCool.coolingCount;
+                  const minCoolingSecCandidates = [gCool, xCool, fCool]
+                    .filter((c) => c.coolingCount > 0 && c.minRemainingSec > 0)
+                    .map((c) => c.minRemainingSec);
+                  const minRemainingSec =
+                    minCoolingSecCandidates.length > 0 ? Math.min(...minCoolingSecCandidates) : 0;
+                  const exhaustedActiveCount =
+                    activeProv === 'xingchi'
+                      ? (aiConfig.xingchi.apiKeys || []).filter((k) => k.status === 'quota_exhausted').length
+                      : activeProv === 'free_openai'
+                      ? (aiConfig.freeOpenAI?.apiKeys || []).filter((k) => k.status === 'quota_exhausted').length
+                      : exhaustedGeminiKeyCount;
+                  const avgReqPerChapter =
+                    batchProgress.done > 0
+                      ? (batchTokenStats.calls / batchProgress.done).toFixed(2)
+                      : null;
+                  return (
+                    <div className="pt-2 border-t border-[#E3DDD1] dark:border-[#232725] space-y-2 text-[11px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[#57524C] dark:text-[#A8A29B] tabular-nums">
+                        <span>
+                          Ước tính token:{' '}
+                          <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                            ~{batchTokenStats.inputTokens.toLocaleString()} vào / ~
+                            {batchTokenStats.outputTokens.toLocaleString()} ra
+                          </strong>{' '}
+                          ({batchTokenStats.calls} lượt gọi
+                          {avgReqPerChapter !== null && (
+                            <>
+                              {' '}· TB{' '}
+                              <strong className="text-[#2C5E4F] dark:text-[#6EE7B7]">
+                                {avgReqPerChapter} req/chương
+                              </strong>
+                            </>
+                          )}
+                          )
+                        </span>
+                        <div className="flex flex-wrap items-center gap-3">
+                          {(totalCoolingCount > 0 || exhaustedActiveCount > 0) && (
+                            <span className="text-[10.5px]">
+                              {totalCoolingCount > 0 && (
+                                <span className="text-[#9A6324] dark:text-[#FDBA74] font-medium mr-2">
+                                  Nghỉ RPM: {totalCoolingCount} key (~{minRemainingSec}s)
+                                </span>
+                              )}
+                              {exhaustedActiveCount > 0 && (
+                                <span className="text-[#9A3412] dark:text-[#FCA5A5] font-medium">
+                                  Hết RPD ngày: {exhaustedActiveCount} key
+                                </span>
+                              )}
                             </span>
+                          )}
+                          <span>
+                            Chi phí ước tính:{' '}
+                            <strong className="text-[#2C5E4F] dark:text-[#6EE7B7]">
+                              ~$
+                              {(
+                                (batchTokenStats.inputTokens * 0.15 +
+                                  batchTokenStats.outputTokens * 0.6) /
+                                1_000_000
+                              ).toFixed(4)}
+                            </strong>
                           </span>
-                        ))}
+                        </div>
                       </div>
-                    )}
-                  </div>
-                )}
+
+                      {keyRotationLogs.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {keyRotationLogs.slice(0, 8).map((log, lIdx) => (
+                            <span
+                              key={`${log.maskedKey}-${log.index}-${lIdx}`}
+                              title={log.message || log.status}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono-code text-[10px] border ${
+                                log.status === 'success'
+                                  ? 'border-[#2C5E4F]/30 bg-[#2C5E4F]/8 text-[#2C5E4F] dark:text-[#6EE7B7]'
+                                  : log.rateLimited
+                                  ? 'border-[#B45309]/35 bg-[#B45309]/10 text-[#B45309] dark:text-[#FDBA74]'
+                                  : 'border-[#9A3412]/35 bg-[#9A3412]/10 text-[#9A3412] dark:text-[#FCA5A5]'
+                              }`}
+                            >
+                              <span>{log.maskedKey}</span>
+                              <span className="font-sans">
+                                ·{' '}
+                                {log.status === 'success'
+                                  ? 'OK'
+                                  : log.rateLimited
+                                  ? `Nghỉ RPM${log.retryDelayMs ? ` ${Math.ceil(log.retryDelayMs / 1000)}s` : ''}`
+                                  : log.status === 'quota_exhausted'
+                                  ? 'Hết RPD'
+                                  : log.status === 'invalid'
+                                  ? 'Key lỗi'
+                                  : 'Lỗi'}
+                              </span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             </section>
           );
