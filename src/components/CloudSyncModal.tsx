@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
   AlertTriangle,
@@ -15,17 +15,25 @@ import { isSupabaseConfigured } from '../lib/supabase';
 import type { GlossaryEntry, Novel } from '../types/xianxia';
 import {
   applyCloudWorkspaceToLocal,
+  applyGlossaryDiffPlanUnified,
+  applyNovelDiffPlanUnified,
   type CloudWorkspaceSnapshot,
   DEFAULT_WORKSPACE_USER_ID,
   enqueueTranslationJobs,
   fetchTranslationJobQueue,
   fetchWorkspaceUnified,
   getServerSyncCapabilities,
+  inspectWorkspaceDiffUnified,
   pushWorkspaceUnified,
   retryFailedTranslationJobs,
   type TranslationJobQueueSummary,
   type WorkspacePushProgress,
 } from '../services/supabaseSync';
+import {
+  buildWorkspaceDiffPlan,
+  novelDiffHasChanges,
+  type WorkspaceDiffPlan,
+} from '../utils/syncDiffPlanner';
 import {
   getOutboxSnapshot,
   type FlushResult,
@@ -58,12 +66,12 @@ function describeChannel(mode: ChannelMode): { label: string; detail: string } {
     case 'postgres':
       return {
         label: 'PostgreSQL Connection String (Máy chủ)',
-        detail: 'Kết nối trực tiếp DATABASE_URL không cần đăng nhập Supabase',
+        detail: 'Hỗ trợ so sánh độ dài chương chính xác & đồng bộ vi sai siêu nhẹ',
       };
     case 'service_role':
       return {
         label: 'Supabase Service Role (Máy chủ)',
-        detail: 'Đồng bộ qua máy chủ không cần đăng nhập Supabase',
+        detail: 'Đồng bộ vi sai qua máy chủ không cần đăng nhập Supabase',
       };
     case 'anon':
       return {
@@ -98,10 +106,15 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
 }) => {
   const [channelMode, setChannelMode] = useState<ChannelMode>('checking');
   const [cloudSnapshot, setCloudSnapshot] = useState<CloudWorkspaceSnapshot | null>(null);
+  const [diffPlan, setDiffPlan] = useState<WorkspaceDiffPlan | null>(null);
   const [loadingCloud, setLoadingCloud] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
+  const [syncStatusText, setSyncStatusText] = useState<string | null>(null);
   const [pushProgress, setPushProgress] = useState<WorkspacePushProgress | null>(null);
   const [pullMode, setPullMode] = useState<'merge' | 'overwrite'>('merge');
+
+  const [includeDeletedOnSync, setIncludeDeletedOnSync] = useState(false);
+  const [showForceOverwrite, setShowForceOverwrite] = useState(false);
 
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -111,13 +124,13 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const [jobSummary, setJobSummary] = useState<TranslationJobQueueSummary | null>(null);
   const [jobBusy, setJobBusy] = useState(false);
 
-  const autoPushedThisOpenRef = useRef(false);
-
   useEffect(() => {
     if (!isOpen) return;
     const unsub = subscribeOutbox(setOutboxSnap);
     return unsub;
   }, [isOpen]);
+
+  const activeUserId = user?.id || DEFAULT_WORKSPACE_USER_ID;
 
   const loadJobQueueSummary = async () => {
     try {
@@ -132,6 +145,53 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     if (!isOpen) return;
     void loadJobQueueSummary();
   }, [isOpen, activeNovelId]);
+
+  const inspectDiffNow = async () => {
+    setLoadingCloud(true);
+    setErrorMsg(null);
+    try {
+      const caps = await getServerSyncCapabilities();
+      if (!caps.serverSyncAvailable && !isSupabaseConfigured) {
+        setChannelMode('unconfigured');
+        setCloudSnapshot(null);
+        setDiffPlan(null);
+        return;
+      }
+      setChannelMode(
+        caps.serverSyncAvailable
+          ? caps.mode === 'postgres'
+            ? 'postgres'
+            : 'service_role'
+          : 'anon'
+      );
+
+      // Read-only lightweight metadata diff — NEVER auto-overwrites 100% on open!
+      const manifest = await inspectWorkspaceDiffUnified(activeUserId, true);
+      const plan = buildWorkspaceDiffPlan(novels, glossary, manifest);
+      setDiffPlan(plan);
+      setCloudSnapshot(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Không kiểm tra được chênh lệch với Database.';
+      setErrorMsg(msg);
+      setChannelMode(isSupabaseConfigured ? 'anon' : 'checking');
+    } finally {
+      setLoadingCloud(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setNotice(null);
+    setErrorMsg(null);
+    setPushProgress(null);
+    setSyncStatusText(null);
+    setIncludeDeletedOnSync(false);
+    setShowForceOverwrite(false);
+    setChannelMode('checking');
+    void inspectDiffNow();
+  }, [isOpen]);
+
+  if (!isOpen) return null;
 
   const handleFlushDeltaNow = async () => {
     if (!onFlushDeltaOutbox) return;
@@ -153,11 +213,184 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
             ? `Đã đồng bộ delta ${res.syncedCount} chương thay đổi lên Database.`
             : 'Không có chương thay đổi nào đang chờ trong hàng đợi.'
         );
+        await inspectDiffNow();
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Đồng bộ delta thất bại.');
     } finally {
       setDeltaBusy(false);
+    }
+  };
+
+  const handleSmartDiffPush = async () => {
+    if (!diffPlan) return;
+    setSyncBusy(true);
+    setErrorMsg(null);
+    setNotice(null);
+
+    try {
+      // 1. Flush any pending outbox delta first to avoid double-uploading
+      if (onFlushDeltaOutbox && outboxSnap.pendingCount > 0) {
+        setSyncStatusText('Đang xả hàng đợi thay đổi (outbox)...');
+        await onFlushDeltaOutbox();
+      }
+
+      // 2. Apply diff only for novels with actual changes (skip unchanged novels completely)
+      let addedTotal = 0;
+      let updatedTotal = 0;
+      let deletedTotal = 0;
+      let novelsTouched = 0;
+      const updatedNovelIds = new Set<string>();
+      const coverMap = new Map<string, string | null>();
+
+      const changedPlans = diffPlan.novels.filter(
+        (p) =>
+          !p.existsOnCloud ||
+          p.metaChanged ||
+          p.added.length > 0 ||
+          p.modified.length > 0 ||
+          (includeDeletedOnSync && p.deleted.length > 0)
+      );
+
+      for (let i = 0; i < changedPlans.length; i++) {
+        const plan = changedPlans[i];
+        const localNovel = novels.find((n) => n.id === plan.localNovelId);
+        if (!localNovel) continue;
+        setSyncStatusText(
+          `Đang đồng bộ thay đổi (${i + 1}/${changedPlans.length}): ${localNovel.title}...`
+        );
+        const res = await applyNovelDiffPlanUnified(activeUserId, localNovel, plan, {
+          syncMeta: plan.metaChanged,
+          syncAdded: true,
+          syncModified: true,
+          syncDeleted: includeDeletedOnSync,
+        });
+        addedTotal += res.chaptersAdded;
+        updatedTotal += res.chaptersUpdated;
+        deletedTotal += res.chaptersDeleted;
+        novelsTouched++;
+        updatedNovelIds.add(localNovel.id);
+        if (res.updatedCoverImage !== undefined) {
+          coverMap.set(localNovel.id, res.updatedCoverImage);
+        }
+      }
+
+      // 3. Apply approved glossary diff only
+      let gAdded = 0;
+      let gMod = 0;
+      let gDel = 0;
+      if (
+        diffPlan.glossary.added.length > 0 ||
+        diffPlan.glossary.modified.length > 0 ||
+        (includeDeletedOnSync && diffPlan.glossary.deleted.length > 0)
+      ) {
+        setSyncStatusText('Đang đồng bộ thay đổi từ điển đã duyệt...');
+        const gRes = await applyGlossaryDiffPlanUnified(activeUserId, diffPlan.glossary, {
+          syncDeleted: includeDeletedOnSync,
+        });
+        gAdded = gRes.added;
+        gMod = gRes.modified;
+        gDel = gRes.deleted;
+      }
+
+      if (updatedNovelIds.size > 0) {
+        const syncedAt = Date.now();
+        onApplyWorkspace({
+          novels: novels.map((n) => {
+            if (!updatedNovelIds.has(n.id)) return n;
+            const nextCover = coverMap.get(n.id);
+            return {
+              ...n,
+              ...(nextCover !== undefined ? { coverImage: nextCover || undefined } : {}),
+              syncStatus: 'synced' as const,
+              lastSyncedAt: syncedAt,
+            };
+          }),
+          glossary,
+          isDark,
+        });
+      }
+
+      setNotice(
+        `Đã đồng bộ vi sai xong (${novelsTouched} truyện): +${addedTotal} chương mới, ~${updatedTotal} chương sửa${
+          deletedTotal > 0 ? `, −${deletedTotal} chương xóa` : ''
+        } · Từ điển: +${gAdded} / ~${gMod}${gDel > 0 ? ` / −${gDel}` : ''}.`
+      );
+      await inspectDiffNow();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Đồng bộ thay đổi thất bại.');
+    } finally {
+      setSyncBusy(false);
+      setSyncStatusText(null);
+    }
+  };
+
+  const runForceOverwriteAll = async () => {
+    setSyncBusy(true);
+    setErrorMsg(null);
+    setNotice(null);
+    setPushProgress({
+      novelIndex: 0,
+      totalNovels: novels.length,
+      currentNovelTitle: novels[0]?.title || 'Chuẩn bị dữ liệu',
+      stage: 'novel',
+      done: 0,
+      total: Math.max(1, novels.length),
+    });
+
+    try {
+      const res = await pushWorkspaceUnified(
+        activeUserId,
+        { novels, glossary, isDark },
+        (progress) => setPushProgress(progress)
+      );
+      const syncedAt = Date.now();
+      onApplyWorkspace({
+        novels: novels.map((n) => ({
+          ...n,
+          syncStatus: 'synced' as const,
+          lastSyncedAt: syncedAt,
+        })),
+        glossary,
+        isDark,
+      });
+      setNotice(
+        `Đã ghi đè toàn bộ lên Database: ${res.novelsUploaded} truyện, ${res.chaptersUploaded} chương và ${res.glossaryUploaded} thuật ngữ.`
+      );
+      setShowForceOverwrite(false);
+      await inspectDiffNow();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Ghi đè toàn bộ lên Database thất bại.');
+    } finally {
+      setSyncBusy(false);
+      setPushProgress(null);
+    }
+  };
+
+  const handlePullFromCloud = async () => {
+    setSyncBusy(true);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const { snapshot, channelMode: resolvedMode } = await fetchWorkspaceUnified(activeUserId);
+      setChannelMode(resolvedMode);
+      const applied = applyCloudWorkspaceToLocal(snapshot, pullMode, {
+        novels,
+        glossary,
+        isDark,
+      });
+      onApplyWorkspace(applied);
+      setCloudSnapshot(snapshot);
+      setNotice(
+        pullMode === 'overwrite'
+          ? `Đã tải về và ghi đè theo Database (${snapshot.novels.length} truyện, ${snapshot.chapterCount} chương).`
+          : `Đã gộp dữ liệu từ Database (${snapshot.novels.length} truyện, ${snapshot.glossary.length} thuật ngữ) vào máy.`
+      );
+      await inspectDiffNow();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Tải dữ liệu từ Database thất bại.');
+    } finally {
+      setSyncBusy(false);
     }
   };
 
@@ -200,150 +433,29 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     }
   };
 
-  const activeUserId = user?.id || DEFAULT_WORKSPACE_USER_ID;
-
-  const runPushToCloud = async (isAutomatic = false) => {
-    setSyncBusy(true);
-    setErrorMsg(null);
-    if (!isAutomatic) setNotice(null);
-    setPushProgress({
-      novelIndex: 0,
-      totalNovels: novels.length,
-      currentNovelTitle: novels[0]?.title || 'Chuẩn bị dữ liệu',
-      stage: 'novel',
-      done: 0,
-      total: Math.max(1, novels.length),
-    });
-
-    try {
-      const res = await pushWorkspaceUnified(
-        activeUserId,
-        { novels, glossary, isDark },
-        (progress) => setPushProgress(progress)
-      );
-      const syncedAt = Date.now();
-      onApplyWorkspace({
-        novels: novels.map((n) => ({
-          ...n,
-          syncStatus: 'synced' as const,
-          lastSyncedAt: syncedAt,
-        })),
-        glossary,
-        isDark,
-      });
-
-      const refreshed = await fetchWorkspaceUnified(activeUserId).catch(() => null);
-      if (refreshed) {
-        setCloudSnapshot(refreshed.snapshot);
-        setChannelMode(refreshed.channelMode);
-      }
-
-      setNotice(
-        `${isAutomatic ? 'Đã tự động đồng bộ' : 'Đã đồng bộ'} toàn bộ lên Database: ${res.novelsUploaded} truyện, ${res.chaptersUploaded} chương và ${res.glossaryUploaded} thuật ngữ.`
-      );
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Đồng bộ lên Database thất bại.'
-      );
-    } finally {
-      setSyncBusy(false);
-      setPushProgress(null);
-    }
-  };
-
-  const refreshCloudStats = async (allowAutoPush = false) => {
-    setLoadingCloud(true);
-    setErrorMsg(null);
-    try {
-      const caps = await getServerSyncCapabilities();
-      if (!caps.serverSyncAvailable && !isSupabaseConfigured) {
-        setChannelMode('unconfigured');
-        setCloudSnapshot(null);
-        return;
-      }
-
-      const { snapshot, channelMode: resolvedMode } = await fetchWorkspaceUnified(activeUserId);
-      setChannelMode(resolvedMode);
-      setCloudSnapshot(snapshot);
-
-      const hasUserModifications = novels.some(
-        (n) => n.syncStatus === 'dirty' || n.syncStatus === 'local_only'
-      );
-      const shouldAutoPush =
-        allowAutoPush &&
-        !autoPushedThisOpenRef.current &&
-        novels.length > 0 &&
-        (snapshot.novels.length === 0 || hasUserModifications);
-
-      if (shouldAutoPush) {
-        autoPushedThisOpenRef.current = true;
-        setLoadingCloud(false);
-        await runPushToCloud(true);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Không kết nối được với Database.';
-      setErrorMsg(msg);
-      setChannelMode(isSupabaseConfigured ? 'anon' : 'checking');
-    } finally {
-      setLoadingCloud(false);
-    }
-  };
-
-  useEffect(() => {
-    if (!isOpen) {
-      autoPushedThisOpenRef.current = false;
-      return;
-    }
-    setNotice(null);
-    setErrorMsg(null);
-    setPushProgress(null);
-    setChannelMode('checking');
-    void refreshCloudStats(true);
-  }, [isOpen]);
-
-  if (!isOpen) return null;
-
-  const localChapterCount = novels.reduce((sum, n) => sum + n.chapters.length, 0);
   const channelMeta = describeChannel(channelMode);
-
-  const handlePullFromCloud = async () => {
-    setSyncBusy(true);
-    setErrorMsg(null);
-    setNotice(null);
-    try {
-      const { snapshot, channelMode: resolvedMode } = await fetchWorkspaceUnified(activeUserId);
-      setChannelMode(resolvedMode);
-      const applied = applyCloudWorkspaceToLocal(snapshot, pullMode, {
-        novels,
-        glossary,
-        isDark,
-      });
-      onApplyWorkspace(applied);
-      setCloudSnapshot(snapshot);
-      setNotice(
-        pullMode === 'overwrite'
-          ? `Đã tải về và ghi đè theo Database (${snapshot.novels.length} truyện, ${snapshot.chapterCount} chương).`
-          : `Đã gộp dữ liệu từ Database (${snapshot.novels.length} truyện, ${snapshot.glossary.length} thuật ngữ) vào máy.`
-      );
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Tải dữ liệu từ Database thất bại.');
-    } finally {
-      setSyncBusy(false);
-    }
-  };
-
-  const isRlsOrFkHint =
-    errorMsg &&
-    (errorMsg.toLowerCase().includes('row-level security') ||
-      errorMsg.toLowerCase().includes('auth.users') ||
-      errorMsg.toLowerCase().includes('user_id_fkey') ||
-      errorMsg.toLowerCase().includes('schema.sql') ||
-      errorMsg.toLowerCase().includes('shared_schema.sql'));
+  const changedNovels = diffPlan ? diffPlan.novels.filter(novelDiffHasChanges) : [];
+  const unchangedNovelsCount = diffPlan ? diffPlan.novels.length - changedNovels.length : 0;
+  const glossaryChangesCount = diffPlan
+    ? diffPlan.glossary.added.length +
+      diffPlan.glossary.modified.length +
+      (includeDeletedOnSync ? diffPlan.glossary.deleted.length : 0)
+    : 0;
+  const hasSyncableDiff = diffPlan
+    ? diffPlan.totalAdded > 0 ||
+      diffPlan.totalModified > 0 ||
+      changedNovels.some((p) => !p.existsOnCloud || p.metaChanged) ||
+      (includeDeletedOnSync && diffPlan.totalDeleted > 0) ||
+      glossaryChangesCount > 0
+    : false;
+  const totalDeleteCount = diffPlan
+    ? diffPlan.totalDeleted + diffPlan.glossary.deleted.length
+    : 0;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
       <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-[22px] border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] shadow-2xl">
-        {/* Modal Header */}
+        {/* Header */}
         <div className="px-6 py-4 border-b border-[#E3DDD1] dark:border-[#232725] flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
             <Cloud className="w-5 h-5 text-[#2C5E4F] dark:text-[#5B9A84]" />
@@ -352,7 +464,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                 Đồng Bộ Đám Mây Supabase
               </h2>
               <p className="text-xs text-[#666058] dark:text-[#9D978E]">
-                Tự động lưu toàn bộ truyện, chương &amp; từ điển trực tiếp vào Database không cần đăng nhập
+                Đối chiếu chênh lệch trước khi gửi — không còn tự ghi đè 100% khi mở cửa sổ
               </p>
             </div>
           </div>
@@ -376,53 +488,21 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
           )}
 
           {errorMsg && (
-            <div className="px-4 py-3 text-xs rounded-md border border-[#9A3412]/35 bg-[#9A3412]/5 text-[#9A3412] dark:text-[#FCA5A5] space-y-2">
-              <div className="flex items-start gap-2 font-medium">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{errorMsg}</span>
-              </div>
-              {isRlsOrFkHint && (
-                <div className="pl-6 text-[11px] text-[#57524C] dark:text-[#D5CFC6] leading-relaxed">
-                  <strong>Cách xử lý nhanh (chọn 1 trong 2):</strong>
-                  <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                    <li>
-                      Mở Supabase Dashboard → <strong>SQL Editor</strong> và chạy lại nội dung file{' '}
-                      <code className="font-mono-code">supabase/shared_schema.sql</code> để mở chế độ đồng bộ không cần đăng nhập.
-                    </li>
-                    <li>
-                      Hoặc thêm Connection String vào biến môi trường{' '}
-                      <code className="font-mono-code">DATABASE_URL</code> trên máy chủ để ghi trực tiếp mà không phụ thuộc RLS trình duyệt.
-                    </li>
-                  </ul>
-                </div>
-              )}
+            <div className="px-4 py-3 text-xs rounded-md border border-[#9A3412]/35 bg-[#9A3412]/5 text-[#9A3412] dark:text-[#FCA5A5] flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
             </div>
           )}
 
           {channelMode === 'unconfigured' ? (
-            <div className="space-y-4">
-              <div className="p-4 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/70 dark:bg-[#0D0F0E]/60 space-y-2">
-                <h3 className="text-sm font-semibold">Chưa kết nối biến môi trường Database</h3>
-                <p className="text-xs text-[#57524C] dark:text-[#A8A29B] leading-relaxed">
-                  Website đang lưu cục bộ trên trình duyệt. Để lưu toàn bộ truyện lên Database mà không cần đăng nhập, hãy cấu hình:
-                </p>
-                <ol className="list-decimal pl-5 space-y-1.5 text-xs text-[#57524C] dark:text-[#A8A29B]">
-                  <li>
-                    Thêm <code className="font-mono-code">VITE_SUPABASE_URL</code> và{' '}
-                    <code className="font-mono-code">VITE_SUPABASE_ANON_KEY</code> (và chạy{' '}
-                    <code className="font-mono-code">supabase/shared_schema.sql</code> trong SQL Editor).
-                  </li>
-                  <li>
-                    Hoặc thêm thẳng PostgreSQL Connection String vào biến{' '}
-                    <code className="font-mono-code">DATABASE_URL</code> trên máy chủ.
-                  </li>
-                </ol>
-              </div>
+            <div className="p-4 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/70 dark:bg-[#0D0F0E]/60 text-xs text-[#57524C] dark:text-[#A8A29B]">
+              Website đang lưu cục bộ trên trình duyệt. Thêm <code>VITE_SUPABASE_URL</code> &amp;{' '}
+              <code>VITE_SUPABASE_ANON_KEY</code> (hoặc <code>DATABASE_URL</code>) để bật đồng bộ.
             </div>
           ) : (
-            <div className="space-y-5">
-              {/* Connection Status Summary */}
-              <div className="p-4 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/70 dark:bg-[#0D0F0E]/60 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-4">
+              {/* Connection Bar */}
+              <div className="p-3.5 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/70 dark:bg-[#0D0F0E]/60 flex flex-wrap items-center justify-between gap-3">
                 <div className="space-y-0.5">
                   <div className="inline-flex items-center gap-1.5 text-xs text-[#2C5E4F] dark:text-[#6EE7B7] font-medium">
                     <Database className="w-3.5 h-3.5" />
@@ -432,85 +512,184 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                     {channelMeta.detail}
                   </div>
                 </div>
-
                 <button
                   type="button"
                   disabled={loadingCloud || syncBusy}
-                  onClick={() => void refreshCloudStats(false)}
+                  onClick={() => void inspectDiffNow()}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${loadingCloud ? 'animate-spin' : ''}`} />
-                  <span>Kiểm tra lại</span>
+                  <span>So sánh lại</span>
                 </button>
               </div>
 
-              {/* Active Push Progress */}
-              {syncBusy && pushProgress && (
-                <div className="p-4 rounded-md border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 space-y-2 text-xs">
-                  <div className="flex items-center justify-between gap-2 font-medium text-[#2C5E4F] dark:text-[#6EE7B7]">
-                    <span className="inline-flex items-center gap-2 truncate">
-                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                      <span className="truncate">
-                        {pushProgress.stage === 'meta'
-                          ? 'Đang lưu từ điển thuật ngữ & thiết lập...'
-                          : pushProgress.stage === 'images'
-                          ? `Đang xử lý ảnh bìa (${pushProgress.novelIndex}/${pushProgress.totalNovels})...`
-                          : pushProgress.stage === 'chapters'
-                          ? `Đang lưu chương (${pushProgress.done}/${pushProgress.total}) · ${pushProgress.currentNovelTitle}`
-                          : `Đang đồng bộ (${pushProgress.novelIndex}/${pushProgress.totalNovels}): ${pushProgress.currentNovelTitle}`}
-                      </span>
-                    </span>
-                  </div>
-                  {pushProgress.total > 0 && (
-                    <div className="h-1.5 w-full rounded-full bg-[#E3DDD1] dark:bg-[#232725] overflow-hidden">
-                      <div
-                        className="h-full bg-[#2C5E4F] dark:bg-[#5B9A84] transition-all duration-200"
-                        style={{
-                          width: `${Math.min(
-                            100,
-                            Math.round((pushProgress.done / Math.max(1, pushProgress.total)) * 100)
-                          )}%`,
-                        }}
-                      />
-                    </div>
-                  )}
+              {/* Active Progress */}
+              {syncBusy && (syncStatusText || pushProgress) && (
+                <div className="p-3.5 rounded-md border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-xs text-[#2C5E4F] dark:text-[#6EE7B7] flex items-center gap-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span className="truncate">
+                    {syncStatusText ||
+                      `Đang ghi đè (${pushProgress?.novelIndex}/${pushProgress?.totalNovels}): ${pushProgress?.currentNovelTitle}`}
+                  </span>
                 </div>
               )}
 
-              {/* Local vs Cloud Overview */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="p-4 rounded-md border border-[#E3DDD1] dark:border-[#232725] space-y-1.5">
-                  <div className="text-xs text-[#666058] dark:text-[#9D978E]">Trên thiết bị này</div>
-                  <div className="font-display text-2xl font-semibold tabular-nums">
-                    {novels.length} truyện · {localChapterCount} chương
-                  </div>
-                  <div className="text-xs text-[#666058] dark:text-[#9D978E] tabular-nums">
-                    {glossary.length} thuật ngữ từ điển
-                  </div>
-                </div>
-
-                <div className="p-4 rounded-md border border-[#E3DDD1] dark:border-[#232725] space-y-1.5">
-                  <div className="text-xs text-[#666058] dark:text-[#9D978E]">Trên Database</div>
-                  {loadingCloud ? (
-                    <div className="flex items-center gap-2 text-xs py-2 text-[#666058] dark:text-[#9D978E]">
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>Đang tải thống kê...</span>
-                    </div>
-                  ) : cloudSnapshot ? (
-                    <>
-                      <div className="font-display text-2xl font-semibold tabular-nums">
-                        {cloudSnapshot.novels.length} truyện · {cloudSnapshot.chapterCount} chương
-                      </div>
-                      <div className="text-xs text-[#666058] dark:text-[#9D978E] tabular-nums">
-                        {cloudSnapshot.glossary.length} thuật ngữ từ điển
-                      </div>
-                    </>
-                  ) : (
-                    <div className="text-xs text-[#666058] dark:text-[#9D978E]">
-                      Chưa có dữ liệu trên Database
-                    </div>
+              {/* Workspace Diff Overview */}
+              <div className="rounded-lg border border-[#E3DDD1] dark:border-[#232725] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold">1. Chỉ đồng bộ thay đổi (Khuyên dùng)</div>
+                  {diffPlan && (
+                    <span className="text-[11px] text-[#666058] dark:text-[#9D978E] tabular-nums">
+                      +{diffPlan.totalAdded} mới · ~{diffPlan.totalModified} sửa · −{diffPlan.totalDeleted} xóa · {diffPlan.totalUnchanged} không đổi
+                    </span>
                   )}
                 </div>
+
+                {loadingCloud ? (
+                  <div className="flex items-center gap-2 text-xs text-[#666058] dark:text-[#9D978E] py-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2C5E4F]" />
+                    <span>Đang đối chiếu metadata giữa máy và Database...</span>
+                  </div>
+                ) : diffPlan ? (
+                  <div className="space-y-2.5 text-xs">
+                    {changedNovels.length === 0 &&
+                    diffPlan.glossary.added.length === 0 &&
+                    diffPlan.glossary.modified.length === 0 &&
+                    diffPlan.glossary.deleted.length === 0 ? (
+                      <div className="text-[#2C5E4F] dark:text-[#6EE7B7]">
+                        Tất cả {diffPlan.novels.length} truyện và từ điển đã duyệt đều đã khớp hoàn toàn với Database.
+                      </div>
+                    ) : (
+                      <div className="max-h-44 overflow-y-auto rounded-md border border-[#E3DDD1] dark:border-[#232725] divide-y divide-[#E3DDD1] dark:divide-[#232725]">
+                        {changedNovels.map((p) => (
+                          <div key={p.localNovelId} className="px-3 py-2 flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="font-medium truncate">{p.title}</div>
+                              <div className="text-[11px] text-[#666058] dark:text-[#9D978E]">
+                                {!p.existsOnCloud
+                                  ? 'Truyện mới trên máy'
+                                  : p.metaChanged
+                                  ? `Đổi: ${p.metaChangedFields.join(', ')}`
+                                  : 'Cập nhật chương'}
+                              </div>
+                            </div>
+                            <div className="shrink-0 text-[11px] tabular-nums flex items-center gap-2">
+                              {p.added.length > 0 && (
+                                <span className="text-[#2C5E4F] dark:text-[#6EE7B7]">+{p.added.length}</span>
+                              )}
+                              {p.modified.length > 0 && (
+                                <span className="text-[#B45309] dark:text-[#FBBF24]">~{p.modified.length}</span>
+                              )}
+                              {p.deleted.length > 0 && (
+                                <span className="text-[#9A3412] dark:text-[#FCA5A5]">−{p.deleted.length}</span>
+                              )}
+                              {p.conflicts.length > 0 && (
+                                <span className="text-[#92400E] dark:text-[#FCD34D]">!{p.conflicts.length}</span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                        {(diffPlan.glossary.added.length > 0 ||
+                          diffPlan.glossary.modified.length > 0 ||
+                          diffPlan.glossary.deleted.length > 0) && (
+                          <div className="px-3 py-2 flex items-center justify-between gap-3 bg-[#FAF7F1] dark:bg-[#141715]">
+                            <span className="font-medium">Từ điển thuật ngữ (đã duyệt)</span>
+                            <span className="text-[11px] tabular-nums flex items-center gap-2">
+                              {diffPlan.glossary.added.length > 0 && (
+                                <span className="text-[#2C5E4F] dark:text-[#6EE7B7]">
+                                  +{diffPlan.glossary.added.length}
+                                </span>
+                              )}
+                              {diffPlan.glossary.modified.length > 0 && (
+                                <span className="text-[#B45309] dark:text-[#FBBF24]">
+                                  ~{diffPlan.glossary.modified.length}
+                                </span>
+                              )}
+                              {diffPlan.glossary.deleted.length > 0 && (
+                                <span className="text-[#9A3412] dark:text-[#FCA5A5]">
+                                  −{diffPlan.glossary.deleted.length}
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {unchangedNovelsCount > 0 && changedNovels.length > 0 && (
+                      <div className="text-[11px] text-[#666058] dark:text-[#9D978E]">
+                        Bỏ qua {unchangedNovelsCount} truyện không có thay đổi (0 dữ liệu gửi đi).
+                      </div>
+                    )}
+
+                    {diffPlan.cloudOnlyNovels.length > 0 && (
+                      <div className="text-[11px] text-[#666058] dark:text-[#9D978E]">
+                        Lưu ý: Có {diffPlan.cloudOnlyNovels.length} truyện chỉ đang nằm trên DB (sẽ được giữ nguyên an toàn).
+                      </div>
+                    )}
+
+                    {diffPlan.totalConflicts > 0 && (
+                      <div className="text-[11px] text-[#92400E] dark:text-[#FCD34D]">
+                        Có {diffPlan.totalConflicts} chương xung đột (bản DB mới hơn) — mở đồng bộ riêng từng truyện để chọn giữ bản nào.
+                      </div>
+                    )}
+
+                    {totalDeleteCount > 0 && (
+                      <label className="flex items-center gap-2 text-[11px] text-[#9A3412] dark:text-[#FCA5A5] cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={includeDeletedOnSync}
+                          onChange={(e) => setIncludeDeletedOnSync(e.target.checked)}
+                          className="accent-[#9A3412]"
+                        />
+                        <span>
+                          Đồng thời xóa {diffPlan.totalDeleted} chương và {diffPlan.glossary.deleted.length} thuật ngữ đã bị xóa khỏi máy
+                        </span>
+                      </label>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={syncBusy}
+                        onClick={() => setShowForceOverwrite((v) => !v)}
+                        className="text-[11px] text-[#666058] dark:text-[#9D978E] hover:underline cursor-pointer"
+                      >
+                        {showForceOverwrite ? 'Ẩn ghi đè toàn bộ' : 'Tùy chọn nâng cao: Ghi đè 100%'}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={syncBusy || loadingCloud || !hasSyncableDiff}
+                        onClick={() => void handleSmartDiffPush()}
+                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] disabled:opacity-45 dark:bg-[#5B9A84] dark:text-[#0D0F0E] cursor-pointer whitespace-nowrap"
+                      >
+                        {syncBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <CloudUpload className="w-3.5 h-3.5" />
+                        )}
+                        <span>Đồng bộ thay đổi</span>
+                      </button>
+                    </div>
+
+                    {showForceOverwrite && (
+                      <div className="p-3 rounded-md border border-[#9A3412]/35 bg-[#9A3412]/5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="text-[#9A3412] dark:text-[#FCA5A5]">
+                          Cảnh báo: sẽ đẩy lại 100% {novels.length} truyện, toàn bộ chương và từ điển.
+                        </span>
+                        <button
+                          type="button"
+                          disabled={syncBusy}
+                          onClick={() => void runForceOverwriteAll()}
+                          className="px-3 py-1.5 rounded-md bg-[#9A3412] text-white font-medium hover:bg-[#7C2D12] disabled:opacity-45 cursor-pointer whitespace-nowrap"
+                        >
+                          Xác nhận ghi đè 100%
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : null}
               </div>
 
               {/* Auto-Sync Toggle */}
@@ -521,76 +700,56 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                   onChange={(e) => onToggleAutoSync(e.target.checked)}
                   className="mt-0.5 rounded accent-[#2C5E4F]"
                 />
-                <span>
-                  Tự động đồng bộ ngầm từ điển khi thêm/sửa/xóa và tự động lưu truyện mới khi mở Đồng bộ đám mây
-                </span>
+                <span>Tự động đồng bộ ngầm delta (chương vừa dịch/sửa và từ điển đã duyệt)</span>
               </label>
 
-              {/* Pull & Push Actions */}
-              <div className="pt-2 border-t border-[#E3DDD1] dark:border-[#232725] space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-0.5">
-                    <div className="text-xs font-semibold">1. Lưu toàn bộ dữ liệu lên Database</div>
-                    <p className="text-[11px] text-[#666058] dark:text-[#9D978E]">
-                      Đẩy toàn bộ truyện, chương dịch, ảnh bìa và từ điển hiện tại lên PostgreSQL.
-                    </p>
+              {/* Pull From Cloud */}
+              <div className="pt-3 border-t border-[#E3DDD1] dark:border-[#232725] flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold">2. Tải dữ liệu từ Database về máy</div>
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#57524C] dark:text-[#A8A29B]">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="cloud-pull-mode"
+                        checked={pullMode === 'merge'}
+                        onChange={() => setPullMode('merge')}
+                        className="accent-[#2C5E4F]"
+                      />
+                      <span>Gộp thêm truyện &amp; từ điển còn thiếu</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="cloud-pull-mode"
+                        checked={pullMode === 'overwrite'}
+                        onChange={() => setPullMode('overwrite')}
+                        className="accent-[#9A3412]"
+                      />
+                      <span>Thay thế hoàn toàn theo Database</span>
+                    </label>
                   </div>
-                  <button
-                    type="button"
-                    disabled={syncBusy || loadingCloud}
-                    onClick={() => void runPushToCloud(false)}
-                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] disabled:opacity-50 dark:bg-[#5B9A84] dark:text-[#0D0F0E] cursor-pointer whitespace-nowrap"
-                  >
-                    {syncBusy ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <CloudUpload className="w-3.5 h-3.5" />
-                    )}
-                    <span>Đồng bộ toàn bộ lên Database</span>
-                  </button>
                 </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E3DDD1] dark:border-[#232725]">
-                  <div className="space-y-1.5">
-                    <div className="text-xs font-semibold">2. Tải dữ liệu từ Database về máy</div>
-                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#57524C] dark:text-[#A8A29B]">
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="radio"
-                          name="cloud-pull-mode"
-                          checked={pullMode === 'merge'}
-                          onChange={() => setPullMode('merge')}
-                          className="accent-[#2C5E4F]"
-                        />
-                        <span>Gộp thêm truyện &amp; từ điển còn thiếu</span>
-                      </label>
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="radio"
-                          name="cloud-pull-mode"
-                          checked={pullMode === 'overwrite'}
-                          onChange={() => setPullMode('overwrite')}
-                          className="accent-[#9A3412]"
-                        />
-                        <span>Thay thế hoàn toàn theo Database</span>
-                      </label>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={syncBusy || loadingCloud}
-                    onClick={handlePullFromCloud}
-                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                  >
-                    {syncBusy ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <CloudDownload className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#5B9A84]" />
-                    )}
-                    <span>Tải về máy</span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  disabled={syncBusy || loadingCloud}
+                  onClick={handlePullFromCloud}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  {syncBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <CloudDownload className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#5B9A84]" />
+                  )}
+                  <span>Tải về máy</span>
+                </button>
               </div>
+
+              {cloudSnapshot && (
+                <div className="text-[11px] text-[#666058] dark:text-[#9D978E] tabular-nums">
+                  Lần tải gần nhất: {cloudSnapshot.novels.length} truyện · {cloudSnapshot.chapterCount} chương · {cloudSnapshot.glossary.length} thuật ngữ.
+                </div>
+              )}
 
               {/* Delta Outbox & Background Job Queue */}
               <div className="pt-3 border-t border-[#E3DDD1] dark:border-[#232725] space-y-3">
@@ -601,7 +760,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                     </div>
                     <p className="text-[11px] text-[#666058] dark:text-[#9D978E] tabular-nums">
                       {outboxSnap.pendingCount > 0
-                        ? `${outboxSnap.pendingCount} chương thay đổi đang chờ lưu${
+                        ? `${outboxSnap.pendingCount} mục thay đổi đang chờ lưu${
                             outboxSnap.failedCount > 0
                               ? ` · ${outboxSnap.failedCount} đang chờ thử lại`
                               : ''
@@ -626,7 +785,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                       ) : (
                         <RefreshCw className="w-3 h-3" />
                       )}
-                      <span>Lưu phần thay đổi ngay</span>
+                      <span>Xả hàng đợi ngay</span>
                     </button>
                   )}
                 </div>
@@ -639,13 +798,11 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                       </div>
                       {jobSummary.schemaMissing ? (
                         <p className="text-[11px] text-[#666058] dark:text-[#9D978E]">
-                          Chưa có bảng <code>translation_jobs</code>. Hãy chạy lại file{' '}
-                          <code>supabase/shared_schema.sql</code> trong SQL Editor để bật worker nền.
+                          Chưa có bảng <code>translation_jobs</code>.
                         </p>
                       ) : (
                         <p className="text-[11px] text-[#666058] dark:text-[#9D978E] tabular-nums">
-                          Chờ: {jobSummary.counts.pending} · Đang chạy: {jobSummary.counts.locked} ·
-                          Xong: {jobSummary.counts.done} · Lỗi: {jobSummary.counts.failed}
+                          Chờ: {jobSummary.counts.pending} · Đang chạy: {jobSummary.counts.locked} · Xong: {jobSummary.counts.done} · Lỗi: {jobSummary.counts.failed}
                         </p>
                       )}
                     </div>

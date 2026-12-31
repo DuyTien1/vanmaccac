@@ -28,6 +28,8 @@ interface NovelSyncBody {
     | 'capabilities'
     | 'fetch_workspace'
     | 'inspect'
+    | 'inspect_diff'
+    | 'ensure_novel'
     | 'prepare_overwrite'
     | 'upsert_chapters'
     | 'upload_image'
@@ -83,6 +85,7 @@ interface NovelSyncBody {
   }>;
   allowEmptyOverwrite?: boolean;
   deltaMode?: boolean;
+  includeGlossary?: boolean;
   novelProfile?: unknown;
   glossary?: GlossarySyncInput[];
   novelProfiles?: Record<string, unknown>;
@@ -745,8 +748,9 @@ export async function handleNovelSyncRequest(
   // - Read/inspect capabilities: any authenticated account
   // - Save translated/audited chapters, titles, glossary: 'editor' OR 'translator'
   // - Structural/manual workspace edits, images, deletions, field clears: strictly 'editor'
-  const readActions = new Set(['capabilities', 'fetch_workspace', 'inspect']);
+  const readActions = new Set(['capabilities', 'fetch_workspace', 'inspect', 'inspect_diff']);
   const translateSharedActions = new Set([
+    'ensure_novel',
     'upsert_chapters',
     'prepare_overwrite',
     'update_chapter_titles',
@@ -1392,6 +1396,479 @@ export async function handleNovelSyncRequest(
     }
 
     // ------------------------------------------------------------------
+    // 3A. INSPECT DIFF (metadata-only manifest for smart incremental sync)
+    // ------------------------------------------------------------------
+    if (action === 'inspect_diff') {
+      const targetNovel = body.novel && body.novel.id && body.novel.title ? body.novel : null;
+      const includeGlossary = Boolean(body.includeGlossary);
+
+      if (pgPool) {
+        const novelsRes = await pgPool.query<{
+          id: string;
+          user_id: string;
+          title: string;
+          chinese_title: string | null;
+          author: string | null;
+          realm_tag: string | null;
+          synopsis: string | null;
+          cover_image: string | null;
+          novel_slug: string | null;
+          source_url: string | null;
+          is_published: boolean | null;
+          updated_at: string | number;
+        }>(
+          `select id, user_id, title, chinese_title, author, realm_tag, synopsis,
+                  cover_image, novel_slug, source_url, is_published, updated_at
+           from public.novels
+           order by updated_at desc`
+        );
+
+        const formatNovel = (r: (typeof novelsRes.rows)[number]) => ({
+          id: r.id,
+          userId: r.user_id,
+          title: r.title,
+          chineseTitle: r.chinese_title || '',
+          author: r.author || '',
+          realmTag: r.realm_tag || 'Tiên Hiệp',
+          synopsis: r.synopsis || '',
+          coverImage: r.cover_image || null,
+          novelSlug: r.novel_slug || null,
+          sourceUrl: r.source_url || null,
+          isPublished: r.is_published ?? true,
+          updatedAt: Number(r.updated_at) || 0,
+        });
+
+        if (targetNovel) {
+          const { matched, matchedBy } = matchNovelRow(novelsRes.rows, targetNovel);
+          if (!matched) {
+            res.status(200).json({ exists: false, chapters: [] });
+            return;
+          }
+          const chRes = await pgPool.query<{
+            id: string;
+            number: number;
+            title: string;
+            updated_at: string | number;
+            raw_len: number;
+            translated_len: number;
+            revision: number | null;
+          }>(
+            `select id, number, title, updated_at,
+                    coalesce(char_length(raw_text), 0)::int as raw_len,
+                    coalesce(char_length(translated_text), 0)::int as translated_len,
+                    revision
+             from public.chapters
+             where user_id = $1::uuid and novel_id = $2
+             order by number asc, id asc`,
+            [matched.user_id, matched.id]
+          );
+          res.status(200).json({
+            exists: true,
+            matchedBy,
+            novel: formatNovel(matched),
+            chapters: chRes.rows.map((c) => ({
+              id: c.id,
+              number: Number(c.number) || 0,
+              title: c.title || '',
+              updatedAt: Number(c.updated_at) || 0,
+              rawLen: Number(c.raw_len) || 0,
+              translatedLen: Number(c.translated_len) || 0,
+              revision: typeof c.revision === 'number' ? c.revision : undefined,
+            })),
+          });
+          return;
+        }
+
+        // Workspace-wide metadata-only manifest
+        const allChRes = await pgPool.query<{
+          novel_id: string;
+          user_id: string;
+          id: string;
+          number: number;
+          title: string;
+          updated_at: string | number;
+          raw_len: number;
+          translated_len: number;
+          revision: number | null;
+        }>(
+          `select novel_id, user_id, id, number, title, updated_at,
+                  coalesce(char_length(raw_text), 0)::int as raw_len,
+                  coalesce(char_length(translated_text), 0)::int as translated_len,
+                  revision
+           from public.chapters
+           order by novel_id asc, number asc, id asc`
+        );
+
+        const chaptersByNovelKey: Record<
+          string,
+          Array<{
+            id: string;
+            number: number;
+            title: string;
+            updatedAt: number;
+            rawLen: number;
+            translatedLen: number;
+            revision?: number;
+          }>
+        > = {};
+        for (const c of allChRes.rows) {
+          const key = `${c.user_id}::${c.novel_id}`;
+          if (!chaptersByNovelKey[key]) chaptersByNovelKey[key] = [];
+          chaptersByNovelKey[key].push({
+            id: c.id,
+            number: Number(c.number) || 0,
+            title: c.title || '',
+            updatedAt: Number(c.updated_at) || 0,
+            rawLen: Number(c.raw_len) || 0,
+            translatedLen: Number(c.translated_len) || 0,
+            revision: typeof c.revision === 'number' ? c.revision : undefined,
+          });
+        }
+
+        let glossaryRows: Array<{
+          id: string;
+          novelId: string | null;
+          hanzi: string;
+          vietnamese: string;
+          category: string;
+          updatedAt: number;
+        }> = [];
+        if (includeGlossary) {
+          const gRes = await pgPool.query<{
+            id: string;
+            novel_id: string | null;
+            hanzi: string;
+            vietnamese: string;
+            category: string | null;
+            updated_at: string | number | null;
+          }>(
+            `select id, novel_id, hanzi, vietnamese, category, updated_at
+             from public.glossary_entries`
+          );
+          glossaryRows = gRes.rows.map((g) => ({
+            id: g.id,
+            novelId: g.novel_id || null,
+            hanzi: g.hanzi,
+            vietnamese: g.vietnamese,
+            category: g.category || 'Khác',
+            updatedAt: Number(g.updated_at) || 0,
+          }));
+        }
+
+        res.status(200).json({
+          novels: novelsRes.rows.map(formatNovel),
+          chaptersByNovelKey,
+          glossary: glossaryRows,
+          supportsContentLength: true,
+        });
+        return;
+      }
+
+      if (adminClient) {
+        const { data: allNovels, error: nErr } = await adminClient
+          .from('novels')
+          .select(
+            'id, user_id, title, chinese_title, author, realm_tag, synopsis, cover_image, novel_slug, source_url, is_published, updated_at'
+          )
+          .order('updated_at', { ascending: false });
+        if (nErr) {
+          res.status(500).json({ error: formatDbErrorMessage(nErr, nErr.message) });
+          return;
+        }
+        const rows = (allNovels || []) as Array<{
+          id: string;
+          user_id: string;
+          title: string;
+          chinese_title?: string | null;
+          author?: string | null;
+          realm_tag?: string | null;
+          synopsis?: string | null;
+          cover_image?: string | null;
+          novel_slug?: string | null;
+          source_url?: string | null;
+          is_published?: boolean | null;
+          updated_at: number | string | null;
+        }>;
+        const formatNovel = (r: (typeof rows)[number]) => ({
+          id: r.id,
+          userId: r.user_id,
+          title: r.title,
+          chineseTitle: r.chinese_title || '',
+          author: r.author || '',
+          realmTag: r.realm_tag || 'Tiên Hiệp',
+          synopsis: r.synopsis || '',
+          coverImage: r.cover_image || null,
+          novelSlug: r.novel_slug || null,
+          sourceUrl: r.source_url || null,
+          isPublished: r.is_published ?? true,
+          updatedAt: Number(r.updated_at) || 0,
+        });
+
+        const fetchChaptersPaged = async (userId?: string, novelId?: string) => {
+          const out: Array<{
+            novel_id: string;
+            user_id: string;
+            id: string;
+            number: number;
+            title: string;
+            updated_at: number | string | null;
+          }> = [];
+          let from = 0;
+          const pageSize = 1000;
+          while (true) {
+            let q = adminClient
+              .from('chapters')
+              .select('novel_id, user_id, id, number, title, updated_at')
+              .order('number', { ascending: true })
+              .order('id', { ascending: true })
+              .range(from, from + pageSize - 1);
+            if (userId) q = q.eq('user_id', userId);
+            if (novelId) q = q.eq('novel_id', novelId);
+            const { data, error } = await q;
+            if (error) throw new Error(error.message);
+            const batch = (data || []) as typeof out;
+            out.push(...batch);
+            if (batch.length < pageSize) break;
+            from += pageSize;
+          }
+          return out;
+        };
+
+        if (targetNovel) {
+          const { matched, matchedBy } = matchNovelRow(rows, targetNovel);
+          if (!matched) {
+            res.status(200).json({ exists: false, chapters: [] });
+            return;
+          }
+          const fullMatched =
+            rows.find((r) => r.user_id === matched.user_id && r.id === matched.id) || rows[0];
+          const chRows = await fetchChaptersPaged(matched.user_id, matched.id);
+          res.status(200).json({
+            exists: true,
+            matchedBy,
+            novel: formatNovel(fullMatched),
+            chapters: chRows.map((c) => ({
+              id: c.id,
+              number: Number(c.number) || 0,
+              title: c.title || '',
+              updatedAt: Number(c.updated_at) || 0,
+              rawLen: null,
+              translatedLen: null,
+            })),
+          });
+          return;
+        }
+
+        const allCh = await fetchChaptersPaged();
+        const chaptersByNovelKey: Record<
+          string,
+          Array<{
+            id: string;
+            number: number;
+            title: string;
+            updatedAt: number;
+            rawLen: null;
+            translatedLen: null;
+          }>
+        > = {};
+        for (const c of allCh) {
+          const key = `${c.user_id}::${c.novel_id}`;
+          if (!chaptersByNovelKey[key]) chaptersByNovelKey[key] = [];
+          chaptersByNovelKey[key].push({
+            id: c.id,
+            number: Number(c.number) || 0,
+            title: c.title || '',
+            updatedAt: Number(c.updated_at) || 0,
+            rawLen: null,
+            translatedLen: null,
+          });
+        }
+
+        let glossaryRows: Array<{
+          id: string;
+          novelId: string | null;
+          hanzi: string;
+          vietnamese: string;
+          category: string;
+          updatedAt: number;
+        }> = [];
+        if (includeGlossary) {
+          const { data: gData } = await adminClient
+            .from('glossary_entries')
+            .select('id, novel_id, hanzi, vietnamese, category, updated_at');
+          glossaryRows = ((gData || []) as Array<{
+            id: string;
+            novel_id?: string | null;
+            hanzi: string;
+            vietnamese: string;
+            category?: string | null;
+            updated_at?: number | string | null;
+          }>).map((g) => ({
+            id: g.id,
+            novelId: g.novel_id || null,
+            hanzi: g.hanzi,
+            vietnamese: g.vietnamese,
+            category: g.category || 'Khác',
+            updatedAt: Number(g.updated_at) || 0,
+          }));
+        }
+
+        res.status(200).json({
+          novels: rows.map(formatNovel),
+          chaptersByNovelKey,
+          glossary: glossaryRows,
+          supportsContentLength: false,
+        });
+        return;
+      }
+
+      res.status(501).json({ error: 'SERVER_SYNC_UNAVAILABLE' });
+      return;
+    }
+
+    // ------------------------------------------------------------------
+    // 3B. ENSURE NOVEL EXISTS (lightweight non-destructive parent row creation)
+    // ------------------------------------------------------------------
+    if (action === 'ensure_novel') {
+      const novel = body.novel;
+      if (!novel?.id || !novel?.title) {
+        res.status(400).json({ error: 'Thiếu thông tin truyện để khởi tạo trên database.' });
+        return;
+      }
+      const now = Date.now();
+      const requestedId = novel.id.trim();
+      const cleanSlug = novel.novelSlug?.trim() || null;
+
+      if (pgPool) {
+        const ownerUserId =
+          body.ownerUserId?.trim() ||
+          body.targetOwnerUserId?.trim() ||
+          (await resolveDefaultOwnerPg(pgPool));
+        let targetNovelId = requestedId;
+        let created = false;
+        const client = await pgPool.connect();
+        try {
+          const byId = await client.query<{ id: string }>(
+            `select id from public.novels where user_id = $1::uuid and id = $2 limit 1`,
+            [ownerUserId, requestedId]
+          );
+          if (byId.rows[0]?.id) {
+            targetNovelId = byId.rows[0].id;
+          } else {
+            if (cleanSlug) {
+              const bySlug = await client.query<{ id: string }>(
+                `select id from public.novels where user_id = $1::uuid and novel_slug = $2 order by updated_at desc limit 1`,
+                [ownerUserId, cleanSlug]
+              );
+              if (bySlug.rows[0]?.id) {
+                targetNovelId = bySlug.rows[0].id;
+              }
+            }
+            if (targetNovelId === requestedId) {
+              const ins = await client.query(
+                `insert into public.novels (
+                   id, user_id, title, chinese_title, author, realm_tag, synopsis,
+                   novel_slug, source_url, source_table, is_published, updated_at
+                 )
+                 values ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                 on conflict (user_id, id) do nothing`,
+                [
+                  targetNovelId,
+                  ownerUserId,
+                  novel.title,
+                  novel.chineseTitle || '',
+                  novel.author || '',
+                  novel.realmTag || 'Tiên Hiệp',
+                  novel.synopsis || '',
+                  cleanSlug,
+                  novel.sourceUrl || null,
+                  cleanSlug ? 'chapter_raw' : 'manual',
+                  novel.isPublished ?? true,
+                  novel.updatedAt || now,
+                ]
+              );
+              created = (ins.rowCount || 0) > 0;
+            }
+          }
+        } finally {
+          client.release();
+        }
+        res.status(200).json({ targetNovelId, ownerUserId, created, syncedAt: now });
+        return;
+      }
+
+      if (adminClient) {
+        const ownerUserId =
+          body.ownerUserId?.trim() ||
+          body.targetOwnerUserId?.trim() ||
+          (await resolveDefaultOwnerSupabase(adminClient));
+        let targetNovelId = requestedId;
+        let created = false;
+
+        const { data: byId, error: byIdErr } = await adminClient
+          .from('novels')
+          .select('id')
+          .eq('user_id', ownerUserId)
+          .eq('id', requestedId)
+          .maybeSingle();
+        if (byIdErr) {
+          res.status(500).json({
+            error: `Lỗi kiểm tra truyện: ${formatDbErrorMessage(byIdErr, byIdErr.message)}`,
+          });
+          return;
+        }
+        if (byId?.id) {
+          targetNovelId = String(byId.id);
+        } else {
+          if (cleanSlug) {
+            const { data: bySlug } = await adminClient
+              .from('novels')
+              .select('id')
+              .eq('user_id', ownerUserId)
+              .eq('novel_slug', cleanSlug)
+              .order('updated_at', { ascending: false })
+              .limit(1)
+              .maybeSingle();
+            if (bySlug?.id) {
+              targetNovelId = String(bySlug.id);
+            }
+          }
+          if (targetNovelId === requestedId) {
+            const basePayload = {
+              id: targetNovelId,
+              user_id: ownerUserId,
+              title: novel.title,
+              chinese_title: novel.chineseTitle || '',
+              author: novel.author || '',
+              realm_tag: novel.realmTag || 'Tiên Hiệp',
+              synopsis: novel.synopsis || '',
+              novel_slug: cleanSlug,
+              source_url: novel.sourceUrl || null,
+              source_table: cleanSlug ? 'chapter_raw' : 'manual',
+              is_published: novel.isPublished ?? true,
+              updated_at: novel.updatedAt || now,
+            };
+            const { error: insErr } = await adminClient
+              .from('novels')
+              .upsert(basePayload, { onConflict: 'user_id,id', ignoreDuplicates: true });
+            if (insErr && !isMissingSchemaError(insErr)) {
+              res.status(500).json({
+                error: `Lỗi khởi tạo truyện trên database: ${formatDbErrorMessage(insErr, insErr.message)}`,
+              });
+              return;
+            }
+            created = !insErr;
+          }
+        }
+        res.status(200).json({ targetNovelId, ownerUserId, created, syncedAt: now });
+        return;
+      }
+
+      res.status(501).json({ error: 'SERVER_SYNC_UNAVAILABLE' });
+      return;
+    }
+
+    // ------------------------------------------------------------------
     // 4. PREPARE OVERWRITE (Novel metadata + media + clean stale chapters + profile)
     // ------------------------------------------------------------------
     if (action === 'prepare_overwrite') {
@@ -1692,11 +2169,39 @@ export async function handleNovelSyncRequest(
       const now = Date.now();
       const syncedChapterIds: string[] = [];
       const conflictChapterIds: string[] = [];
+      let novelCreated = false;
+      const novelMeta = body.novel && body.novel.title ? body.novel : null;
 
       if (pgPool && chapters.length > 0) {
         const client = await pgPool.connect();
         try {
           await client.query('begin');
+          if (novelMeta) {
+            const cleanSlug = novelMeta.novelSlug?.trim() || body.novelSlug?.trim() || null;
+            const ensureRes = await client.query(
+              `insert into public.novels (
+                 id, user_id, title, chinese_title, author, realm_tag, synopsis,
+                 novel_slug, source_url, source_table, is_published, updated_at
+               )
+               values ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+               on conflict (user_id, id) do nothing`,
+              [
+                targetNovelId,
+                ownerUserId,
+                novelMeta.title,
+                novelMeta.chineseTitle || '',
+                novelMeta.author || '',
+                novelMeta.realmTag || 'Tiên Hiệp',
+                novelMeta.synopsis || '',
+                cleanSlug,
+                novelMeta.sourceUrl || null,
+                cleanSlug ? 'chapter_raw' : 'manual',
+                novelMeta.isPublished ?? true,
+                novelMeta.updatedAt || now,
+              ]
+            );
+            novelCreated = (ensureRes.rowCount || 0) > 0;
+          }
           for (const ch of chapters) {
             const fields = ch.fields || (deltaMode ? 'translated' : 'both');
             if (deltaMode && fields === 'translated') {
@@ -1794,11 +2299,47 @@ export async function handleNovelSyncRequest(
           upserted: syncedChapterIds.length,
           syncedChapterIds,
           conflictChapterIds,
+          ...(novelCreated ? { novelCreated: true, resolvedNovelId: targetNovelId } : {}),
         });
         return;
       }
 
       if (adminClient) {
+        if (novelMeta && chapters.length > 0) {
+          const { data: existingNovel } = await adminClient
+            .from('novels')
+            .select('id')
+            .eq('user_id', ownerUserId)
+            .eq('id', targetNovelId)
+            .maybeSingle();
+          if (!existingNovel?.id) {
+            const cleanSlug = novelMeta.novelSlug?.trim() || body.novelSlug?.trim() || null;
+            const { error: ensureErr } = await adminClient.from('novels').upsert(
+              {
+                id: targetNovelId,
+                user_id: ownerUserId,
+                title: novelMeta.title,
+                chinese_title: novelMeta.chineseTitle || '',
+                author: novelMeta.author || '',
+                realm_tag: novelMeta.realmTag || 'Tiên Hiệp',
+                synopsis: novelMeta.synopsis || '',
+                novel_slug: cleanSlug,
+                source_url: novelMeta.sourceUrl || null,
+                source_table: cleanSlug ? 'chapter_raw' : 'manual',
+                is_published: novelMeta.isPublished ?? true,
+                updated_at: novelMeta.updatedAt || now,
+              },
+              { onConflict: 'user_id,id', ignoreDuplicates: true }
+            );
+            if (ensureErr) {
+              res.status(500).json({
+                error: `Lỗi khởi tạo truyện trên database: ${formatDbErrorMessage(ensureErr, ensureErr.message)}`,
+              });
+              return;
+            }
+            novelCreated = true;
+          }
+        }
         if (deltaMode) {
           for (const ch of chapters) {
             const fields = ch.fields || 'translated';
@@ -1848,6 +2389,8 @@ export async function handleNovelSyncRequest(
               }
             }
 
+            const includeRawOnUpsert =
+              ch.rawText !== undefined && (fields !== 'translated' || ch.rawText.trim().length > 0);
             const { error: upErr } = await adminClient.from('chapters').upsert(
               {
                 id: ch.id,
@@ -1855,7 +2398,7 @@ export async function handleNovelSyncRequest(
                 user_id: ownerUserId,
                 number: ch.number,
                 title: ch.title,
-                ...(ch.rawText !== undefined ? { raw_text: ch.rawText } : {}),
+                ...(includeRawOnUpsert ? { raw_text: ch.rawText } : {}),
                 ...(ch.translatedText !== undefined ? { translated_text: ch.translatedText } : {}),
                 novel_slug: body.novelSlug || null,
                 chapter_index: ch.number,
@@ -1876,6 +2419,7 @@ export async function handleNovelSyncRequest(
             upserted: syncedChapterIds.length,
             syncedChapterIds,
             conflictChapterIds,
+            ...(novelCreated ? { novelCreated: true, resolvedNovelId: targetNovelId } : {}),
           });
           return;
         }
@@ -2105,11 +2649,37 @@ export async function handleNovelSyncRequest(
         body.novel && Object.prototype.hasOwnProperty.call(body.novel, 'coverImage')
       );
       const hasMediaField = Array.isArray(body.novel?.media);
+      const nextAuthor =
+        typeof body.novel?.author === 'string' ? body.novel.author : undefined;
+      const nextRealmTag =
+        typeof body.novel?.realmTag === 'string' ? body.novel.realmTag : undefined;
+      const nextSynopsis =
+        typeof body.novel?.synopsis === 'string' ? body.novel.synopsis : undefined;
+      const hasNovelSlug = Boolean(
+        body.novel && Object.prototype.hasOwnProperty.call(body.novel, 'novelSlug')
+      );
+      const hasSourceUrl = Boolean(
+        body.novel && Object.prototype.hasOwnProperty.call(body.novel, 'sourceUrl')
+      );
+      const hasPublished = Boolean(
+        body.novel && Object.prototype.hasOwnProperty.call(body.novel, 'isPublished')
+      );
+      const hasAnyMetaPatch =
+        Boolean(nextTitle) ||
+        nextChineseTitle !== undefined ||
+        nextAuthor !== undefined ||
+        nextRealmTag !== undefined ||
+        nextSynopsis !== undefined ||
+        hasNovelSlug ||
+        hasSourceUrl ||
+        hasPublished ||
+        hasCoverField ||
+        hasMediaField;
       const ownerUserId =
         body.ownerUserId?.trim() ||
         (pgPool ? await resolveDefaultOwnerPg(pgPool) : DEFAULT_WORKSPACE_USER_ID);
 
-      if (!novelId || (!nextTitle && !hasCoverField && !hasMediaField)) {
+      if (!novelId || !hasAnyMetaPatch) {
         res.status(400).json({ error: 'Thiếu novelId hoặc dữ liệu cần cập nhật.' });
         return;
       }
@@ -2130,6 +2700,30 @@ export async function handleNovelSyncRequest(
           if (nextChineseTitle !== undefined) {
             sets.push(`chinese_title = $${idx++}`);
             params.push(nextChineseTitle);
+          }
+          if (nextAuthor !== undefined) {
+            sets.push(`author = $${idx++}`);
+            params.push(nextAuthor);
+          }
+          if (nextRealmTag !== undefined) {
+            sets.push(`realm_tag = $${idx++}`);
+            params.push(nextRealmTag);
+          }
+          if (nextSynopsis !== undefined) {
+            sets.push(`synopsis = $${idx++}`);
+            params.push(nextSynopsis);
+          }
+          if (hasNovelSlug) {
+            sets.push(`novel_slug = $${idx++}`);
+            params.push(body.novel?.novelSlug || null);
+          }
+          if (hasSourceUrl) {
+            sets.push(`source_url = $${idx++}`);
+            params.push(body.novel?.sourceUrl || null);
+          }
+          if (hasPublished) {
+            sets.push(`is_published = $${idx++}`);
+            params.push(Boolean(body.novel?.isPublished));
           }
           if (hasCoverField) {
             sets.push(`cover_image = $${idx++}`);
@@ -2196,6 +2790,12 @@ export async function handleNovelSyncRequest(
         const patch: Record<string, unknown> = { updated_at: now };
         if (nextTitle) patch.title = nextTitle;
         if (nextChineseTitle !== undefined) patch.chinese_title = nextChineseTitle;
+        if (nextAuthor !== undefined) patch.author = nextAuthor;
+        if (nextRealmTag !== undefined) patch.realm_tag = nextRealmTag;
+        if (nextSynopsis !== undefined) patch.synopsis = nextSynopsis;
+        if (hasNovelSlug) patch.novel_slug = body.novel?.novelSlug || null;
+        if (hasSourceUrl) patch.source_url = body.novel?.sourceUrl || null;
+        if (hasPublished) patch.is_published = Boolean(body.novel?.isPublished);
         if (hasCoverField) {
           patch.cover_image = body.novel?.coverImage || null;
           patch.cover_width =

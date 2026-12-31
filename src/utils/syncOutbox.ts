@@ -100,6 +100,7 @@ export interface FlushResult {
   conflictCount: number;
   failedCount: number;
   remainingCount: number;
+  createdNovelIds?: string[];
   error?: string;
 }
 
@@ -878,6 +879,7 @@ export async function resetOutboxRetryTimers(novelId?: string): Promise<void> {
 export interface OutboxFlushHandlerResult {
   syncedChapterIds: string[];
   conflictChapterIds?: string[];
+  novelCreated?: boolean;
 }
 
 export async function flushOutbox(
@@ -933,6 +935,7 @@ export async function flushOutbox(
   let conflictCount = 0;
   let failedCount = 0;
   let lastError: string | undefined;
+  const createdNovelIds = new Set<string>();
 
   const markOpFailed = async (opsToFail: OutboxOpEntry[], msg: string) => {
     lastError = msg;
@@ -1070,6 +1073,9 @@ export async function flushOutbox(
         const batch = novelItems.slice(i, i + MAX_BATCH_PER_NOVEL);
         try {
           const res = await uploader(novelId, batch);
+          if (res.novelCreated) {
+            createdNovelIds.add(novelId);
+          }
           const syncedSet = new Set(res.syncedChapterIds);
           const conflictSet = new Set(res.conflictChapterIds || []);
           const keysToDelete: string[] = [];
@@ -1150,6 +1156,7 @@ export async function flushOutbox(
       conflictCount,
       failedCount,
       remainingCount: memoryEntries.size + memoryOps.size,
+      ...(createdNovelIds.size > 0 ? { createdNovelIds: Array.from(createdNovelIds) } : {}),
       ...(lastError ? { error: lastError } : {}),
     };
   } finally {

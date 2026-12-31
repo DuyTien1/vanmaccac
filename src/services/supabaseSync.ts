@@ -20,6 +20,15 @@ import {
   STORAGE_READING_PROGRESS_KEY,
   STORAGE_READER_SETTINGS_KEY,
 } from '../utils/workspaceBackup';
+import type {
+  CloudChapterMetaManifest,
+  CloudGlossaryMetaManifest,
+  CloudNovelDiffManifest,
+  CloudNovelMetaManifest,
+  CloudWorkspaceDiffManifest,
+  GlossaryDiffPlan,
+  NovelDiffPlan,
+} from '../utils/syncDiffPlanner';
 import { buildAdminJsonHeaders } from './aiClient';
 
 export const DEFAULT_WORKSPACE_USER_ID = '00000000-0000-0000-0000-000000000000';
@@ -2562,55 +2571,63 @@ export interface DeltaChapterUploadItem {
   baseUpdatedAt?: number;
 }
 
-export interface DeltaChapterUploadResult {
-  syncedChapterIds: string[];
-  conflictChapterIds: string[];
+export interface EnsureNovelMeta {
+  id: string;
+  title: string;
+  chineseTitle?: string;
+  author?: string;
+  realmTag?: string;
+  synopsis?: string;
+  novelSlug?: string;
+  sourceUrl?: string;
+  isPublished?: boolean;
+  updatedAt?: number;
+}
+
+export interface EnsureNovelResult {
+  targetNovelId: string;
+  created: boolean;
+  syncedAt: number;
 }
 
 /**
- * Delta-only sync: sends ONLY changed chapters (and only changed fields like `translated_text`)
- * instead of re-uploading the entire novel. Strictly checks every database error.
+ * Lightweight, non-destructive initializer that guarantees a parent row exists in `public.novels`
+ * before delta chapter syncs run (never overwrites existing novel metadata or deletes chapters).
  */
-export async function syncChapterDeltasToCloud(
+export async function ensureNovelOnCloud(
   userId: string,
-  novel: Pick<Novel, 'id' | 'title' | 'novelSlug'>,
-  deltas: DeltaChapterUploadItem[]
-): Promise<DeltaChapterUploadResult> {
-  if (deltas.length === 0) {
-    return { syncedChapterIds: [], conflictChapterIds: [] };
-  }
+  novel: EnsureNovelMeta
+): Promise<EnsureNovelResult> {
+  const now = Date.now();
+  const cleanSlug = novel.novelSlug?.trim() || null;
 
-  // Prefer server delta endpoint when available (atomic Postgres transaction + revision bump)
   try {
     const caps = await getServerSyncCapabilities();
     if (caps.serverSyncAvailable) {
       const serverRes = await postAdminNovelSync<{
-        upserted: number;
-        syncedChapterIds?: string[];
-        conflictChapterIds?: string[];
+        targetNovelId: string;
+        created?: boolean;
+        syncedAt?: number;
       }>({
-        action: 'upsert_chapters',
-        novelId: novel.id,
+        action: 'ensure_novel',
         ownerUserId: userId,
-        novelSlug: novel.novelSlug || null,
-        deltaMode: true,
-        allowEmptyOverwrite: false,
-        chapters: deltas.map((d) => ({
-          id: d.chapterId,
-          number: d.number,
-          title: d.title,
-          ...(d.fields !== 'raw' ? { translatedText: d.translatedText ?? '' } : {}),
-          ...(d.fields !== 'translated' ? { rawText: d.rawText ?? '' } : {}),
-          rawChapterId: typeof d.rawChapterId === 'number' ? d.rawChapterId : null,
-          sourceUrl: d.sourceUrl || null,
-          updatedAt: d.updatedAt,
-          baseUpdatedAt: d.baseUpdatedAt,
-          fields: d.fields,
-        })),
+        novel: {
+          id: novel.id,
+          title: novel.title,
+          chineseTitle: novel.chineseTitle || '',
+          author: novel.author || '',
+          realmTag: novel.realmTag || 'Tiên Hiệp',
+          synopsis: novel.synopsis || '',
+          novelSlug: cleanSlug,
+          sourceUrl: novel.sourceUrl || null,
+          isPublished: novel.isPublished ?? true,
+          updatedAt: novel.updatedAt || now,
+        },
       });
       return {
-        syncedChapterIds: serverRes.syncedChapterIds ?? deltas.map((d) => d.chapterId),
-        conflictChapterIds: serverRes.conflictChapterIds ?? [],
+        targetNovelId: serverRes.targetNovelId || novel.id,
+        created: Boolean(serverRes.created),
+        syncedAt: serverRes.syncedAt || now,
       };
     }
   } catch (err) {
@@ -2625,6 +2642,144 @@ export async function syncChapterDeltasToCloud(
   if (!supabase) {
     throw new Error('Chưa cấu hình kết nối Supabase.');
   }
+
+  const { data: byId, error: byIdErr } = await supabase
+    .from('novels')
+    .select('id')
+    .eq('user_id', userId)
+    .eq('id', novel.id)
+    .maybeSingle();
+  if (byIdErr) {
+    throw new Error(`Lỗi kiểm tra truyện trên Supabase: ${byIdErr.message}`);
+  }
+  if (byId?.id) {
+    return { targetNovelId: String(byId.id), created: false, syncedAt: now };
+  }
+
+  if (cleanSlug) {
+    const { data: bySlug } = await supabase
+      .from('novels')
+      .select('id')
+      .eq('user_id', userId)
+      .eq('novel_slug', cleanSlug)
+      .order('updated_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (bySlug?.id) {
+      return { targetNovelId: String(bySlug.id), created: false, syncedAt: now };
+    }
+  }
+
+  const { error: insErr } = await supabase.from('novels').upsert(
+    {
+      id: novel.id,
+      user_id: userId,
+      title: novel.title,
+      chinese_title: novel.chineseTitle || '',
+      author: novel.author || '',
+      realm_tag: novel.realmTag || 'Tiên Hiệp',
+      synopsis: novel.synopsis || '',
+      novel_slug: cleanSlug,
+      source_url: novel.sourceUrl || null,
+      source_table: cleanSlug ? 'chapter_raw' : 'manual',
+      is_published: novel.isPublished ?? true,
+      updated_at: novel.updatedAt || now,
+    },
+    { onConflict: 'user_id,id', ignoreDuplicates: true }
+  );
+  if (insErr) {
+    throw new Error(`Lỗi khởi tạo truyện trên Supabase: ${insErr.message}`);
+  }
+  return { targetNovelId: novel.id, created: true, syncedAt: now };
+}
+
+export interface DeltaChapterUploadResult {
+  syncedChapterIds: string[];
+  conflictChapterIds: string[];
+  novelCreated?: boolean;
+  resolvedNovelId?: string;
+}
+
+/**
+ * Delta-only sync: sends ONLY changed chapters (and only changed fields like `translated_text`)
+ * instead of re-uploading the entire novel. Automatically ensures parent `public.novels` exists.
+ */
+export async function syncChapterDeltasToCloud(
+  userId: string,
+  novel: EnsureNovelMeta,
+  deltas: DeltaChapterUploadItem[]
+): Promise<DeltaChapterUploadResult> {
+  if (deltas.length === 0) {
+    return { syncedChapterIds: [], conflictChapterIds: [] };
+  }
+
+  // Prefer server delta endpoint when available (atomic Postgres transaction + revision bump)
+  try {
+    const caps = await getServerSyncCapabilities();
+    if (caps.serverSyncAvailable) {
+      const serverRes = await postAdminNovelSync<{
+        upserted: number;
+        syncedChapterIds?: string[];
+        conflictChapterIds?: string[];
+        novelCreated?: boolean;
+        resolvedNovelId?: string;
+      }>({
+        action: 'upsert_chapters',
+        novelId: novel.id,
+        ownerUserId: userId,
+        novelSlug: novel.novelSlug || null,
+        novel: {
+          id: novel.id,
+          title: novel.title,
+          chineseTitle: novel.chineseTitle || '',
+          author: novel.author || '',
+          realmTag: novel.realmTag || 'Tiên Hiệp',
+          synopsis: novel.synopsis || '',
+          novelSlug: novel.novelSlug || null,
+          sourceUrl: novel.sourceUrl || null,
+          isPublished: novel.isPublished ?? true,
+          updatedAt: novel.updatedAt,
+        },
+        deltaMode: true,
+        allowEmptyOverwrite: false,
+        chapters: deltas.map((d) => ({
+          id: d.chapterId,
+          number: d.number,
+          title: d.title,
+          ...(d.fields !== 'raw' ? { translatedText: d.translatedText ?? '' } : {}),
+          ...(d.fields !== 'translated' || (d.rawText && d.rawText.trim().length > 0)
+            ? { rawText: d.rawText ?? '' }
+            : {}),
+          rawChapterId: typeof d.rawChapterId === 'number' ? d.rawChapterId : null,
+          sourceUrl: d.sourceUrl || null,
+          updatedAt: d.updatedAt,
+          baseUpdatedAt: d.baseUpdatedAt,
+          fields: d.fields,
+        })),
+      });
+      return {
+        syncedChapterIds: serverRes.syncedChapterIds ?? deltas.map((d) => d.chapterId),
+        conflictChapterIds: serverRes.conflictChapterIds ?? [],
+        ...(serverRes.novelCreated ? { novelCreated: true } : {}),
+        ...(serverRes.resolvedNovelId ? { resolvedNovelId: serverRes.resolvedNovelId } : {}),
+      };
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    const isAuthOrConfig =
+      msg.includes('401') || msg.includes('501') || msg.includes('SERVER_SYNC_UNAVAILABLE');
+    if (!isAuthOrConfig && !isSupabaseConfigured) {
+      throw err;
+    }
+  }
+
+  if (!supabase) {
+    throw new Error('Chưa cấu hình kết nối Supabase.');
+  }
+
+  // Ensure parent `public.novels` exists before writing delta chapters (prevents FK violation).
+  const ensured = await ensureNovelOnCloud(userId, novel);
+  const targetNovelId = ensured.targetNovelId || novel.id;
 
   const syncedChapterIds: string[] = [];
   const conflictChapterIds: string[] = [];
@@ -2642,7 +2797,7 @@ export async function syncChapterDeltasToCloud(
         .from('chapters')
         .select('id, updated_at')
         .eq('user_id', userId)
-        .eq('novel_id', novel.id)
+        .eq('novel_id', targetNovelId)
         .eq('id', d.chapterId)
         .maybeSingle();
       if (checkErr) {
@@ -2667,7 +2822,7 @@ export async function syncChapterDeltasToCloud(
             updated_at: d.updatedAt || now,
           })
           .eq('user_id', userId)
-          .eq('novel_id', novel.id)
+          .eq('novel_id', targetNovelId)
           .eq('id', d.chapterId);
         if (updErr) {
           throw new Error(`Lỗi lưu bản dịch chương "${d.title}": ${updErr.message}`);
@@ -2681,7 +2836,7 @@ export async function syncChapterDeltasToCloud(
         .from('chapters')
         .select('id, updated_at')
         .eq('user_id', userId)
-        .eq('novel_id', novel.id)
+        .eq('novel_id', targetNovelId)
         .eq('id', d.chapterId)
         .maybeSingle();
       if (checkErr) {
@@ -2696,7 +2851,7 @@ export async function syncChapterDeltasToCloud(
             updated_at: d.updatedAt || now,
           })
           .eq('user_id', userId)
-          .eq('novel_id', novel.id)
+          .eq('novel_id', targetNovelId)
           .eq('id', d.chapterId);
         if (updErr) {
           throw new Error(`Lỗi lưu bản raw chương "${d.title}": ${updErr.message}`);
@@ -2709,7 +2864,7 @@ export async function syncChapterDeltasToCloud(
     const { error: upErr } = await supabase.from('chapters').upsert(
       {
         id: d.chapterId,
-        novel_id: novel.id,
+        novel_id: targetNovelId,
         user_id: userId,
         number: d.number,
         title: d.title,
@@ -2729,7 +2884,12 @@ export async function syncChapterDeltasToCloud(
     syncedChapterIds.push(d.chapterId);
   }
 
-  return { syncedChapterIds, conflictChapterIds };
+  return {
+    syncedChapterIds,
+    conflictChapterIds,
+    ...(ensured.created ? { novelCreated: true } : {}),
+    ...(targetNovelId !== novel.id ? { resolvedNovelId: targetNovelId } : {}),
+  };
 }
 
 export type TranslationJobStatus = 'pending' | 'locked' | 'done' | 'failed' | 'cancelled';
@@ -3090,3 +3250,513 @@ export async function updateChapterTitlesUnified(
   }
   return true;
 }
+
+export async function inspectNovelDiffUnified(
+  userId: string | undefined,
+  novel: Novel
+): Promise<CloudNovelDiffManifest> {
+  const effectiveUserId = userId || DEFAULT_WORKSPACE_USER_ID;
+  try {
+    const caps = await getServerSyncCapabilities();
+    if (caps.serverSyncAvailable) {
+      return await postAdminNovelSync<CloudNovelDiffManifest>({
+        action: 'inspect_diff',
+        novel: {
+          id: novel.id,
+          title: novel.title,
+          novelSlug: novel.novelSlug ?? null,
+        },
+      });
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    const isAuthOrConfig =
+      msg.includes('401') || msg.includes('501') || msg.includes('SERVER_SYNC_UNAVAILABLE');
+    if (!isAuthOrConfig && !isSupabaseConfigured) throw err;
+  }
+
+  const client = getClientOrThrow();
+  const { data: novelsData, error: nErr } = await client
+    .from('novels')
+    .select(
+      'id, user_id, title, chinese_title, author, realm_tag, synopsis, cover_image, novel_slug, source_url, is_published, updated_at'
+    )
+    .eq('user_id', effectiveUserId)
+    .order('updated_at', { ascending: false });
+  if (nErr) throw new Error(`Không kiểm tra được truyện trên Supabase: ${nErr.message}`);
+
+  const rows = (novelsData || []) as Array<{
+    id: string;
+    user_id: string;
+    title: string;
+    chinese_title?: string | null;
+    author?: string | null;
+    realm_tag?: string | null;
+    synopsis?: string | null;
+    cover_image?: string | null;
+    novel_slug?: string | null;
+    source_url?: string | null;
+    is_published?: boolean | null;
+    updated_at?: number | string | null;
+  }>;
+
+  const normSlug = (novel.novelSlug || '').trim().toLowerCase();
+  const normTitle = novel.title.trim().toLowerCase();
+  let matched = rows.find((r) => r.id === novel.id);
+  let matchedBy: CloudNovelDiffManifest['matchedBy'] = matched ? 'id' : undefined;
+  if (!matched && normSlug) {
+    matched = rows.find((r) => (r.novel_slug || '').trim().toLowerCase() === normSlug);
+    if (matched) matchedBy = 'slug';
+  }
+  if (!matched && normTitle) {
+    matched = rows.find((r) => r.title.trim().toLowerCase() === normTitle);
+    if (matched) matchedBy = 'title';
+  }
+  if (!matched) {
+    return { exists: false, chapters: [] };
+  }
+
+  const chapters: CloudChapterMetaManifest[] = [];
+  let from = 0;
+  const pageSize = 1000;
+  while (true) {
+    const { data, error } = await client
+      .from('chapters')
+      .select('id, number, title, updated_at')
+      .eq('user_id', matched.user_id)
+      .eq('novel_id', matched.id)
+      .order('number', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, from + pageSize - 1);
+    if (error) throw new Error(`Không đọc được mục lục chương trên Supabase: ${error.message}`);
+    const batch = (data || []) as Array<{
+      id: string;
+      number: number;
+      title: string;
+      updated_at?: number | string | null;
+    }>;
+    for (const c of batch) {
+      chapters.push({
+        id: c.id,
+        number: Number(c.number) || 0,
+        title: c.title || '',
+        updatedAt: Number(c.updated_at) || 0,
+        rawLen: null,
+        translatedLen: null,
+      });
+    }
+    if (batch.length < pageSize) break;
+    from += pageSize;
+  }
+
+  return {
+    exists: true,
+    matchedBy,
+    novel: {
+      id: matched.id,
+      userId: matched.user_id,
+      title: matched.title,
+      chineseTitle: matched.chinese_title || '',
+      author: matched.author || '',
+      realmTag: matched.realm_tag || 'Tiên Hiệp',
+      synopsis: matched.synopsis || '',
+      coverImage: matched.cover_image || null,
+      novelSlug: matched.novel_slug || null,
+      sourceUrl: matched.source_url || null,
+      isPublished: matched.is_published ?? true,
+      updatedAt: Number(matched.updated_at) || 0,
+    },
+    chapters,
+  };
+}
+
+export async function inspectWorkspaceDiffUnified(
+  userId: string | undefined,
+  includeGlossary = true
+): Promise<CloudWorkspaceDiffManifest> {
+  const effectiveUserId = userId || DEFAULT_WORKSPACE_USER_ID;
+  try {
+    const caps = await getServerSyncCapabilities();
+    if (caps.serverSyncAvailable) {
+      return await postAdminNovelSync<CloudWorkspaceDiffManifest>({
+        action: 'inspect_diff',
+        includeGlossary,
+      });
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    const isAuthOrConfig =
+      msg.includes('401') || msg.includes('501') || msg.includes('SERVER_SYNC_UNAVAILABLE');
+    if (!isAuthOrConfig && !isSupabaseConfigured) throw err;
+  }
+
+  const client = getClientOrThrow();
+  const { data: novelsData, error: nErr } = await client
+    .from('novels')
+    .select(
+      'id, user_id, title, chinese_title, author, realm_tag, synopsis, cover_image, novel_slug, source_url, is_published, updated_at'
+    )
+    .eq('user_id', effectiveUserId)
+    .order('updated_at', { ascending: false });
+  if (nErr) throw new Error(`Không tải được danh sách truyện trên Supabase: ${nErr.message}`);
+
+  const novels: CloudNovelMetaManifest[] = (
+    (novelsData || []) as Array<{
+      id: string;
+      user_id: string;
+      title: string;
+      chinese_title?: string | null;
+      author?: string | null;
+      realm_tag?: string | null;
+      synopsis?: string | null;
+      cover_image?: string | null;
+      novel_slug?: string | null;
+      source_url?: string | null;
+      is_published?: boolean | null;
+      updated_at?: number | string | null;
+    }>
+  ).map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    title: r.title,
+    chineseTitle: r.chinese_title || '',
+    author: r.author || '',
+    realmTag: r.realm_tag || 'Tiên Hiệp',
+    synopsis: r.synopsis || '',
+    coverImage: r.cover_image || null,
+    novelSlug: r.novel_slug || null,
+    sourceUrl: r.source_url || null,
+    isPublished: r.is_published ?? true,
+    updatedAt: Number(r.updated_at) || 0,
+  }));
+
+  const chaptersByNovelKey: Record<string, CloudChapterMetaManifest[]> = {};
+  let from = 0;
+  const pageSize = 1000;
+  while (true) {
+    const { data, error } = await client
+      .from('chapters')
+      .select('novel_id, user_id, id, number, title, updated_at')
+      .eq('user_id', effectiveUserId)
+      .order('novel_id', { ascending: true })
+      .order('number', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, from + pageSize - 1);
+    if (error) throw new Error(`Không tải được mục lục chương: ${error.message}`);
+    const batch = (data || []) as Array<{
+      novel_id: string;
+      user_id: string;
+      id: string;
+      number: number;
+      title: string;
+      updated_at?: number | string | null;
+    }>;
+    for (const c of batch) {
+      const key = `${c.user_id}::${c.novel_id}`;
+      if (!chaptersByNovelKey[key]) chaptersByNovelKey[key] = [];
+      chaptersByNovelKey[key].push({
+        id: c.id,
+        number: Number(c.number) || 0,
+        title: c.title || '',
+        updatedAt: Number(c.updated_at) || 0,
+        rawLen: null,
+        translatedLen: null,
+      });
+    }
+    if (batch.length < pageSize) break;
+    from += pageSize;
+  }
+
+  let glossary: CloudGlossaryMetaManifest[] = [];
+  if (includeGlossary) {
+    const { data: gData } = await client
+      .from('glossary_entries')
+      .select('id, novel_id, hanzi, vietnamese, category, updated_at')
+      .eq('user_id', effectiveUserId);
+    glossary = (
+      (gData || []) as Array<{
+        id: string;
+        novel_id?: string | null;
+        hanzi: string;
+        vietnamese: string;
+        category?: string | null;
+        updated_at?: number | string | null;
+      }>
+    ).map((g) => ({
+      id: g.id,
+      novelId: g.novel_id || null,
+      hanzi: g.hanzi,
+      vietnamese: g.vietnamese,
+      category: g.category || 'Khác',
+      updatedAt: Number(g.updated_at) || 0,
+    }));
+  }
+
+  return {
+    novels,
+    chaptersByNovelKey,
+    glossary,
+    supportsContentLength: false,
+  };
+}
+
+export interface DiffSyncProgress {
+  stage: 'meta' | 'images' | 'chapters' | 'delete' | 'glossary';
+  done: number;
+  total: number;
+}
+
+export interface DiffSyncApplyResult {
+  targetNovelId: string;
+  metaUpdated: boolean;
+  chaptersAdded: number;
+  chaptersUpdated: number;
+  chaptersDeleted: number;
+  conflictsResolved: number;
+  syncedAt: number;
+  updatedCoverImage?: string | null;
+}
+
+export async function applyNovelDiffPlanUnified(
+  userId: string | undefined,
+  novel: Novel,
+  plan: NovelDiffPlan,
+  options: {
+    syncMeta?: boolean;
+    syncAdded?: boolean;
+    syncModified?: boolean;
+    syncDeleted?: boolean;
+    resolvedConflictIds?: string[];
+    onProgress?: (progress: DiffSyncProgress) => void;
+  } = {}
+): Promise<DiffSyncApplyResult> {
+  const effectiveUserId = plan.cloudOwnerUserId || userId || DEFAULT_WORKSPACE_USER_ID;
+  const targetNovelId = plan.cloudNovelId || novel.id;
+  const now = Date.now();
+  const caps = await getServerSyncCapabilities();
+
+  const shouldSyncMeta = Boolean(options.syncMeta ?? true) && plan.metaChanged;
+  const addedItems = options.syncAdded ?? true ? plan.added : [];
+  const modifiedItems = options.syncModified ?? true ? plan.modified : [];
+  const deletedItems = options.syncDeleted ? plan.deleted : [];
+  const conflictIdSet = new Set(options.resolvedConflictIds || []);
+  const conflictItems = plan.conflicts.filter((c) => conflictIdSet.has(c.id));
+
+  let metaUpdated = false;
+  let updatedCoverImage: string | null | undefined;
+
+  // 1. Ensure parent novel row exists on DB before touching child chapters
+  if (!plan.existsOnCloud) {
+    options.onProgress?.({ stage: 'meta', done: 0, total: 1 });
+    await ensureNovelOnCloud(effectiveUserId, {
+      id: targetNovelId,
+      title: novel.title,
+      chineseTitle: novel.chineseTitle,
+      author: novel.author,
+      realmTag: novel.realmTag,
+      synopsis: novel.synopsis,
+      novelSlug: novel.novelSlug,
+      sourceUrl: novel.sourceUrl,
+      isPublished: novel.isPublished,
+      updatedAt: now,
+    });
+    metaUpdated = true;
+  }
+
+  // 2. Patch ONLY changed novel metadata (and upload cover ONLY if data: URL changed)
+  if (shouldSyncMeta) {
+    let coverToSave = novel.coverImage || null;
+    if (plan.coverNeedsUpload && coverToSave && coverToSave.startsWith('data:')) {
+      options.onProgress?.({ stage: 'images', done: 0, total: 1 });
+      if (caps.serverSyncAvailable) {
+        const upRes = await postAdminNovelSync<{ url: string }>({
+          action: 'upload_image',
+          novelId: targetNovelId,
+          fileName: `cover-${now}`,
+          dataUrl: coverToSave,
+        });
+        coverToSave = upRes.url || coverToSave;
+      } else if (isSupabaseConfigured) {
+        coverToSave = await uploadNovelImageToStorage(
+          effectiveUserId,
+          targetNovelId,
+          coverToSave,
+          `cover-${now}`
+        );
+      }
+      updatedCoverImage = coverToSave;
+      options.onProgress?.({ stage: 'images', done: 1, total: 1 });
+    }
+
+    if (plan.existsOnCloud || updatedCoverImage) {
+      options.onProgress?.({ stage: 'meta', done: 0, total: 1 });
+      const metaPatch = {
+        id: targetNovelId,
+        title: novel.title,
+        chineseTitle: novel.chineseTitle || '',
+        author: novel.author || '',
+        realmTag: novel.realmTag || 'Tiên Hiệp',
+        synopsis: novel.synopsis || '',
+        novelSlug: novel.novelSlug || null,
+        sourceUrl: novel.sourceUrl || null,
+        isPublished: novel.isPublished ?? true,
+        ...(plan.metaChangedFields.includes('ảnh bìa')
+          ? {
+              coverImage: coverToSave,
+              coverWidth: typeof novel.coverWidth === 'number' ? novel.coverWidth : null,
+              coverHeight: typeof novel.coverHeight === 'number' ? novel.coverHeight : null,
+            }
+          : {}),
+      };
+      if (caps.serverSyncAvailable) {
+        await postAdminNovelSync({
+          action: 'update_novel_meta',
+          novelId: targetNovelId,
+          ownerUserId: effectiveUserId,
+          novel: metaPatch,
+        });
+      } else if (supabase) {
+        const dbPatch: Record<string, unknown> = {
+          title: metaPatch.title,
+          chinese_title: metaPatch.chineseTitle,
+          author: metaPatch.author,
+          realm_tag: metaPatch.realmTag,
+          synopsis: metaPatch.synopsis,
+          novel_slug: metaPatch.novelSlug,
+          source_url: metaPatch.sourceUrl,
+          is_published: metaPatch.isPublished,
+          updated_at: now,
+        };
+        if (plan.metaChangedFields.includes('ảnh bìa')) {
+          dbPatch.cover_image = coverToSave;
+          dbPatch.cover_width = metaPatch.coverWidth ?? null;
+          dbPatch.cover_height = metaPatch.coverHeight ?? null;
+        }
+        const { error } = await supabase
+          .from('novels')
+          .update(dbPatch)
+          .eq('user_id', effectiveUserId)
+          .eq('id', targetNovelId);
+        if (error) throw new Error(`Lỗi cập nhật thông tin truyện: ${error.message}`);
+      }
+      metaUpdated = true;
+      options.onProgress?.({ stage: 'meta', done: 1, total: 1 });
+    }
+  }
+
+  // 3. Separate title-only updates vs content delta uploads
+  const titleOnlyItems = modifiedItems.filter((m) => m.fields === 'title');
+  const contentItems = [
+    ...addedItems,
+    ...modifiedItems.filter((m) => m.fields !== 'title'),
+    ...conflictItems,
+  ];
+  const totalUpsert = titleOnlyItems.length + contentItems.length;
+  let doneUpsert = 0;
+
+  if (titleOnlyItems.length > 0) {
+    options.onProgress?.({ stage: 'chapters', done: doneUpsert, total: totalUpsert });
+    await updateChapterTitlesUnified(
+      effectiveUserId,
+      targetNovelId,
+      titleOnlyItems.map((m) => ({ id: m.id, title: m.title }))
+    );
+    doneUpsert += titleOnlyItems.length;
+    options.onProgress?.({ stage: 'chapters', done: doneUpsert, total: totalUpsert });
+  }
+
+  if (contentItems.length > 0) {
+    const CHUNK = 25;
+    for (let i = 0; i < contentItems.length; i += CHUNK) {
+      const slice = contentItems.slice(i, i + CHUNK);
+      const deltas: DeltaChapterUploadItem[] = slice
+        .filter((item) => Boolean(item.localChapter))
+        .map((item) => {
+          const ch = item.localChapter!;
+          const fields: 'translated' | 'raw' | 'both' =
+            item.fields === 'title' ? 'both' : item.fields;
+          return {
+            chapterId: ch.id,
+            number: ch.number,
+            title: ch.title,
+            fields,
+            ...(fields !== 'raw' ? { translatedText: ch.translatedText } : {}),
+            ...(fields !== 'translated' ? { rawText: ch.rawText } : {}),
+            rawChapterId: ch.rawChapterId,
+            sourceUrl: ch.sourceUrl,
+            updatedAt: ch.updatedAt || now,
+            // Overwrite intentionally for user-confirmed local conflicts
+            ...(item.kind === 'conflict' ? {} : { baseUpdatedAt: undefined }),
+          };
+        });
+      if (deltas.length > 0) {
+        await syncChapterDeltasToCloud(
+          effectiveUserId,
+          {
+            id: targetNovelId,
+            title: novel.title,
+            chineseTitle: novel.chineseTitle,
+            author: novel.author,
+            realmTag: novel.realmTag,
+            synopsis: novel.synopsis,
+            novelSlug: novel.novelSlug,
+            sourceUrl: novel.sourceUrl,
+            isPublished: novel.isPublished,
+            updatedAt: now,
+          },
+          deltas
+        );
+      }
+      doneUpsert += slice.length;
+      options.onProgress?.({ stage: 'chapters', done: doneUpsert, total: totalUpsert });
+    }
+  }
+
+  // 4. Delete ONLY user-selected removed chapters
+  let chaptersDeleted = 0;
+  if (deletedItems.length > 0) {
+    const delIds = deletedItems.map((d) => d.id);
+    options.onProgress?.({ stage: 'delete', done: 0, total: delIds.length });
+    const ok = await deleteChaptersUnified(effectiveUserId, targetNovelId, delIds);
+    if (!ok) throw new Error('Không xóa được các chương đã chọn trên database.');
+    chaptersDeleted = delIds.length;
+    options.onProgress?.({ stage: 'delete', done: delIds.length, total: delIds.length });
+  }
+
+  return {
+    targetNovelId,
+    metaUpdated,
+    chaptersAdded: addedItems.length,
+    chaptersUpdated: modifiedItems.length,
+    chaptersDeleted,
+    conflictsResolved: conflictItems.length,
+    syncedAt: now,
+    ...(updatedCoverImage !== undefined ? { updatedCoverImage } : {}),
+  };
+}
+
+export async function applyGlossaryDiffPlanUnified(
+  userId: string | undefined,
+  plan: GlossaryDiffPlan,
+  options: { syncDeleted?: boolean } = {}
+): Promise<{ added: number; modified: number; deleted: number }> {
+  const toUpsert = [...plan.added, ...plan.modified];
+  if (toUpsert.length > 0) {
+    for (const batch of chunkArray(toUpsert, 150)) {
+      await syncGlossaryEntriesUnified(userId, batch);
+    }
+  }
+  let deletedCount = 0;
+  if (options.syncDeleted && plan.deleted.length > 0) {
+    for (const entry of plan.deleted) {
+      await deleteGlossaryEntryUnified(userId, entry.id);
+      deletedCount++;
+    }
+  }
+  return {
+    added: plan.added.length,
+    modified: plan.modified.length,
+    deleted: deletedCount,
+  };
+}
+

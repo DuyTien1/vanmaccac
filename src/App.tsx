@@ -65,6 +65,7 @@ import {
   deleteChaptersUnified,
   deleteGlossaryEntryUnified,
   deleteNovelUnified,
+  ensureNovelOnCloud,
   fetchChapterContentFast,
   fetchFullNovelChaptersFast,
   fetchNovelTocFast,
@@ -2172,7 +2173,14 @@ export default function App() {
           const meta = {
             id: nId,
             title: targetNovel?.title || batch[0]?.novelTitle || nId,
+            chineseTitle: targetNovel?.chineseTitle || '',
+            author: targetNovel?.author || '',
+            realmTag: targetNovel?.realmTag || 'Tiên Hiệp',
+            synopsis: targetNovel?.synopsis || '',
             novelSlug: targetNovel?.novelSlug || batch[0]?.novelSlug,
+            sourceUrl: targetNovel?.sourceUrl,
+            isPublished: targetNovel?.isPublished ?? true,
+            updatedAt: targetNovel?.updatedAt,
           };
           return syncChapterDeltasToCloud(userId, meta, batch);
         },
@@ -2194,7 +2202,7 @@ export default function App() {
           prev.map((n) => {
             if (options?.novelId && n.id !== options.novelId) return n;
             if (stillDirtyNovelIds.has(n.id)) return n;
-            if (n.syncStatus === 'dirty') {
+            if (n.syncStatus === 'dirty' || n.syncStatus === 'local_only') {
               return { ...n, syncStatus: 'synced' as const, lastSyncedAt: syncedAt };
             }
             return n;
@@ -2310,20 +2318,38 @@ export default function App() {
       if (prevPending) {
         window.clearTimeout(prevPending.timerId);
       }
-      const payload: Parameters<typeof enqueueOutboxChapters>[0][number] = {
-        novelId: sourceNovel.id,
-        novelTitle: sourceNovel.title,
-        novelSlug: sourceNovel.novelSlug,
-        chapterId: sourceChapter.id,
-        number: sourceChapter.number,
-        title: cleanNextTitle || sourceChapter.title,
-        field: target,
-        text: newText,
-        rawChapterId: sourceChapter.rawChapterId,
-        sourceUrl: sourceChapter.sourceUrl,
-        updatedAt: now,
-        baseUpdatedAt: prevPending ? prevPending.payload.baseUpdatedAt : sourceChapter.updatedAt,
-      };
+      const includeRawForNewNovel =
+        target === 'translated' && sourceNovel.syncStatus === 'local_only';
+      const payload: Parameters<typeof enqueueOutboxChapters>[0][number] = includeRawForNewNovel
+        ? {
+            novelId: sourceNovel.id,
+            novelTitle: sourceNovel.title,
+            novelSlug: sourceNovel.novelSlug,
+            chapterId: sourceChapter.id,
+            number: sourceChapter.number,
+            title: cleanNextTitle || sourceChapter.title,
+            field: 'both',
+            rawText: sourceChapter.rawText,
+            translatedText: newText,
+            rawChapterId: sourceChapter.rawChapterId,
+            sourceUrl: sourceChapter.sourceUrl,
+            updatedAt: now,
+            baseUpdatedAt: prevPending ? prevPending.payload.baseUpdatedAt : sourceChapter.updatedAt,
+          }
+        : {
+            novelId: sourceNovel.id,
+            novelTitle: sourceNovel.title,
+            novelSlug: sourceNovel.novelSlug,
+            chapterId: sourceChapter.id,
+            number: sourceChapter.number,
+            title: cleanNextTitle || sourceChapter.title,
+            field: target,
+            text: newText,
+            rawChapterId: sourceChapter.rawChapterId,
+            sourceUrl: sourceChapter.sourceUrl,
+            updatedAt: now,
+            baseUpdatedAt: prevPending ? prevPending.payload.baseUpdatedAt : sourceChapter.updatedAt,
+          };
       const timerId = window.setTimeout(() => {
         pendingOutboxMapRef.current.delete(outboxKey);
         void enqueueOutboxChapters([payload], { autoFlush: autoCloudSync, delayMs: 400 });
@@ -2478,24 +2504,43 @@ export default function App() {
         })
       );
 
-      if (isSupabaseConfigured && sourceNovel && sourceNovel.syncStatus !== 'local_only') {
+      if (isSupabaseConfigured && sourceNovel && (sourceNovel.syncStatus !== 'local_only' || autoCloudSync)) {
+        const sendBoth = target === 'translated' && sourceNovel.syncStatus === 'local_only';
         const items = effectiveSourceChapters
           .filter((c) => Object.prototype.hasOwnProperty.call(updates, c.id))
           .filter((c) => updates[c.id] !== (target === 'translated' ? c.translatedText : c.rawText))
-          .map((c) => ({
-            novelId: sourceNovel.id,
-            novelTitle: sourceNovel.title,
-            novelSlug: sourceNovel.novelSlug,
-            chapterId: c.id,
-            number: c.number,
-            title: c.title,
-            field: target,
-            text: updates[c.id],
-            rawChapterId: c.rawChapterId,
-            sourceUrl: c.sourceUrl,
-            updatedAt: now,
-            baseUpdatedAt: c.updatedAt,
-          }));
+          .map((c) =>
+            sendBoth
+              ? {
+                  novelId: sourceNovel.id,
+                  novelTitle: sourceNovel.title,
+                  novelSlug: sourceNovel.novelSlug,
+                  chapterId: c.id,
+                  number: c.number,
+                  title: c.title,
+                  field: 'both' as const,
+                  rawText: c.rawText,
+                  translatedText: updates[c.id],
+                  rawChapterId: c.rawChapterId,
+                  sourceUrl: c.sourceUrl,
+                  updatedAt: now,
+                  baseUpdatedAt: c.updatedAt,
+                }
+              : {
+                  novelId: sourceNovel.id,
+                  novelTitle: sourceNovel.title,
+                  novelSlug: sourceNovel.novelSlug,
+                  chapterId: c.id,
+                  number: c.number,
+                  title: c.title,
+                  field: target,
+                  text: updates[c.id],
+                  rawChapterId: c.rawChapterId,
+                  sourceUrl: c.sourceUrl,
+                  updatedAt: now,
+                  baseUpdatedAt: c.updatedAt,
+                }
+          );
         if (items.length > 0) {
           void enqueueOutboxChapters(items, {
             autoFlush: autoCloudSync,
@@ -2520,8 +2565,13 @@ export default function App() {
         return { ok: false, message: 'Không tìm thấy truyện để đồng bộ.' };
       }
 
+      const wasLocalOnly =
+        target.syncStatus === 'local_only' ||
+        novelsRef.current.find((n) => n.id === novelId)?.syncStatus === 'local_only';
+
       try {
-        // Ensure any freshly translated chapters inside snapshot are queued in the durable outbox
+        // Ensure any freshly translated chapters inside snapshot are queued in the durable outbox.
+        // For local_only novels, include rawText (field: 'both') so newly inserted DB rows keep both raw and translation.
         if (updatedNovelSnapshot) {
           const prevNovel = novelsRef.current.find((n) => n.id === novelId);
           const prevById = new Map(prevNovel?.chapters.map((c) => [c.id, c]) || []);
@@ -2529,24 +2579,45 @@ export default function App() {
           const deltaItems = updatedNovelSnapshot.chapters
             .filter((c) => {
               const prev = prevById.get(c.id);
+              if (wasLocalOnly && c.translatedText.trim().length > 0) {
+                return true;
+              }
               return prev
                 ? c.translatedText !== prev.translatedText || c.title !== prev.title
                 : c.translatedText.trim().length > 0;
             })
-            .map((c) => ({
-              novelId: target.id,
-              novelTitle: target.title,
-              novelSlug: target.novelSlug,
-              chapterId: c.id,
-              number: c.number,
-              title: c.title,
-              field: 'translated' as const,
-              text: c.translatedText,
-              rawChapterId: c.rawChapterId,
-              sourceUrl: c.sourceUrl,
-              updatedAt: c.updatedAt || now,
-              baseUpdatedAt: prevById.get(c.id)?.updatedAt,
-            }));
+            .map((c) =>
+              wasLocalOnly
+                ? {
+                    novelId: target.id,
+                    novelTitle: target.title,
+                    novelSlug: target.novelSlug,
+                    chapterId: c.id,
+                    number: c.number,
+                    title: c.title,
+                    field: 'both' as const,
+                    rawText: c.rawText,
+                    translatedText: c.translatedText,
+                    rawChapterId: c.rawChapterId,
+                    sourceUrl: c.sourceUrl,
+                    updatedAt: c.updatedAt || now,
+                    baseUpdatedAt: prevById.get(c.id)?.updatedAt,
+                  }
+                : {
+                    novelId: target.id,
+                    novelTitle: target.title,
+                    novelSlug: target.novelSlug,
+                    chapterId: c.id,
+                    number: c.number,
+                    title: c.title,
+                    field: 'translated' as const,
+                    text: c.translatedText,
+                    rawChapterId: c.rawChapterId,
+                    sourceUrl: c.sourceUrl,
+                    updatedAt: c.updatedAt || now,
+                    baseUpdatedAt: prevById.get(c.id)?.updatedAt,
+                  }
+            );
           if (deltaItems.length > 0) {
             await enqueueOutboxChapters(deltaItems);
           }
@@ -2574,9 +2645,14 @@ export default function App() {
           };
         }
 
+        const autoInitialized = Boolean(
+          wasLocalOnly || (res.createdNovelIds && res.createdNovelIds.includes(novelId))
+        );
         return {
           ok: true,
-          message: `Đã đồng bộ delta ${res.syncedCount} chương của "${target.title}" lên Supabase.`,
+          message: autoInitialized
+            ? `Đã tự khởi tạo truyện trên DB & đồng bộ ${res.syncedCount} chương của "${target.title}".`
+            : `Đã đồng bộ delta ${res.syncedCount} chương của "${target.title}" lên Supabase.`,
         };
       } catch (err) {
         return {
@@ -2862,6 +2938,45 @@ export default function App() {
       setActiveChapterId(mappedChapters[0].id);
       if (payload.openTarget !== 'library') {
         setView(payload.openTarget);
+      }
+      // Non-blocking background creation of parent `public.novels` row (metadata only, ~300B)
+      // so subsequent batch auto-sync works immediately without requiring a manual full sync first.
+      if (isSupabaseConfigured && (canEdit || canTranslate)) {
+        const userId = supabaseUser?.id || DEFAULT_WORKSPACE_USER_ID;
+        void ensureNovelOnCloud(userId, {
+          id: created.id,
+          title: created.title,
+          chineseTitle: created.chineseTitle,
+          author: created.author,
+          realmTag: created.realmTag,
+          synopsis: created.synopsis,
+          novelSlug: created.novelSlug,
+          sourceUrl: created.sourceUrl,
+          isPublished: created.isPublished,
+          updatedAt: created.updatedAt,
+        })
+          .then((res) => {
+            const hasExistingLocalConflict =
+              res.targetNovelId !== newNovelId &&
+              novelsRef.current.some((n) => n.id === res.targetNovelId);
+            setNovels((prev) =>
+              prev.map((n) => {
+                if (n.id !== newNovelId) return n;
+                return {
+                  ...n,
+                  ...(!hasExistingLocalConflict ? { id: res.targetNovelId } : {}),
+                  syncStatus: n.syncStatus === 'local_only' ? 'synced' : n.syncStatus,
+                  lastSyncedAt: res.syncedAt,
+                };
+              })
+            );
+            if (res.targetNovelId !== newNovelId && !hasExistingLocalConflict) {
+              setActiveNovelId((curr) => (curr === newNovelId ? res.targetNovelId : curr));
+            }
+          })
+          .catch(() => {
+            // Safe to ignore: upsert_chapters will also auto-ensure the parent novel on first sync.
+          });
       }
       return;
     }
