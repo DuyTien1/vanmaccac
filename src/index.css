@@ -7,48 +7,48 @@
     --font-sans: "Urbanist", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, monospace;
 
-    /* Tendly Forest & Warm Cream Design Tokens */
-    --page: #fffbf8;
-    --card: #fdf8f4;
-    --card-2: #f6f2e7;
-    --card-3: #e8e5d4;
-    --raised: #fffdfa;
+    /* Somber Xuan Paper & Deep Ink-Pine Design Tokens */
+    --page: #f5f2eb;
+    --card: #faf8f3;
+    --card-2: #ede9df;
+    --card-3: #e1dcd0;
+    --raised: #fdfcf8;
 
-    --side: #203924;
-    --side-ink: #e9f3eb;
-    --side-muted: #a3b9a8;
-    --side-hover: rgba(255, 255, 255, 0.08);
-    --side-pill: #faf5ef;
-    --side-pill-ink: #171310;
+    --side: #16241a;
+    --side-ink: #e4ece6;
+    --side-muted: #98ac9d;
+    --side-hover: rgba(255, 255, 255, 0.07);
+    --side-pill: #f2efe7;
+    --side-pill-ink: #141715;
 
-    --ink: #141210;
-    --ink-2: #3e3d3b;
-    --muted: #6d6b6c;
-    --line: rgba(84, 70, 44, 0.11);
-    --line-2: rgba(84, 70, 44, 0.2);
-    --track: #f0e8db;
+    --ink: #151412;
+    --ink-2: #383632;
+    --muted: #5d5b56;
+    --line: rgba(42, 38, 30, 0.12);
+    --line-2: rgba(42, 38, 30, 0.22);
+    --track: #e4dfd2;
 
-    --accent: #2a4226;
-    --accent-hi: #34502f;
-    --accent-ink: #f5fbf2;
-    --accent-soft: #e8e5d4;
-    --accent-text: #2a4226;
+    --accent: #1f3326;
+    --accent-hi: #294332;
+    --accent-ink: #f2f6f0;
+    --accent-soft: #e1dcd0;
+    --accent-text: #1f3326;
 
-    --good: #3c6a2a;
-    --warn: #8f5508;
-    --bad: #b3342a;
-    --info: #2d5b84;
+    --good: #2f5c30;
+    --warn: #87500b;
+    --bad: #9f332a;
+    --info: #285175;
 
     /* Backward-compatible semantic aliases */
     --paper-bg: var(--page);
     --paper-surface: var(--card-2);
-    --paper-hairline: rgba(84, 70, 44, 0.15);
+    --paper-hairline: rgba(42, 38, 30, 0.16);
     --ink-primary: var(--ink);
     --ink-muted: var(--muted);
     --jade-accent: var(--accent);
     --cinnabar-accent: var(--bad);
 
-    --tendly-shadow: 0 1px 2px rgba(60, 50, 30, 0.04), 0 12px 30px -20px rgba(60, 50, 30, 0.26);
+    --tendly-shadow: 0 1px 2px rgba(20, 18, 14, 0.05), 0 14px 32px -22px rgba(20, 18, 14, 0.28);
   }
 
   html {
@@ -57,51 +57,62 @@
     color: var(--ink);
     scroll-behavior: smooth;
     -webkit-font-smoothing: antialiased;
+    caret-color: var(--accent);
+  }
+
+  ::selection {
+    background-color: rgba(31, 51, 38, 0.18);
+    color: var(--ink);
   }
 
   html.dark {
-    --page: #0e130f;
-    --card: #161d17;
-    --card-2: #1c241d;
-    --card-3: #27312a;
-    --raised: #1d2620;
+    --page: #0b0f0d;
+    --card: #121814;
+    --card-2: #18201b;
+    --card-3: #222c25;
+    --raised: #171f1a;
 
-    --side: #12261a;
-    --side-ink: #e2ede4;
-    --side-muted: #93a998;
+    --side: #0d1611;
+    --side-ink: #dfe8e1;
+    --side-muted: #8ea394;
     --side-hover: rgba(255, 255, 255, 0.06);
-    --side-pill: #e8e5d4;
-    --side-pill-ink: #141210;
+    --side-pill: #e1dcd0;
+    --side-pill-ink: #121412;
 
-    --ink: #eef1ea;
-    --ink-2: #cdd3c8;
-    --muted: #9da698;
-    --line: rgba(225, 235, 215, 0.09);
-    --line-2: rgba(225, 235, 215, 0.18);
-    --track: #283126;
+    --ink: #e8ece5;
+    --ink-2: #c5ccc1;
+    --muted: #98a295;
+    --line: rgba(215, 226, 210, 0.09);
+    --line-2: rgba(215, 226, 210, 0.18);
+    --track: #222b24;
 
-    --accent: #b9cf9a;
-    --accent-hi: #c9dcae;
-    --accent-ink: #13200f;
-    --accent-soft: #26321f;
-    --accent-text: #b9cf9a;
+    --accent: #a6c096;
+    --accent-hi: #b8cfa8;
+    --accent-ink: #101a0e;
+    --accent-soft: #1f2a20;
+    --accent-text: #b2cb9f;
 
-    --good: #8fcf86;
-    --warn: #e6b866;
-    --bad: #f09a8a;
-    --info: #92bde6;
+    --good: #85c280;
+    --warn: #dfaf5c;
+    --bad: #e38f82;
+    --info: #89b4dc;
 
     --paper-bg: var(--page);
     --paper-surface: var(--card-2);
-    --paper-hairline: rgba(225, 235, 215, 0.13);
+    --paper-hairline: rgba(215, 226, 210, 0.14);
     --ink-primary: var(--ink);
     --ink-muted: var(--muted);
     --jade-accent: var(--accent);
     --cinnabar-accent: var(--bad);
 
-    --tendly-shadow: 0 1px 2px rgba(0, 0, 0, 0.32), 0 14px 34px -20px rgba(0, 0, 0, 0.78);
+    --tendly-shadow: 0 1px 2px rgba(0, 0, 0, 0.42), 0 16px 36px -22px rgba(0, 0, 0, 0.88);
     background-color: var(--page);
     color: var(--ink);
+  }
+
+  html.dark ::selection {
+    background-color: rgba(166, 192, 150, 0.28);
+    color: #f3f6f1;
   }
 }
 
@@ -126,19 +137,19 @@
   text-wrap: balance;
 }
 
-/* Soft botanical cream & forest atmospheric wash */
+/* Subdued ink-mist atmospheric wash for somber xianxia reading room */
 .xianxia-mist-canvas {
   background-color: var(--page);
   background-image:
-    radial-gradient(ellipse 75% 42% at 12% -4%, rgba(32, 57, 36, 0.045), transparent 70%),
-    radial-gradient(ellipse 60% 38% at 92% 4%, rgba(232, 229, 212, 0.35), transparent 70%);
+    radial-gradient(ellipse 72% 40% at 14% -6%, rgba(22, 36, 26, 0.065), transparent 72%),
+    radial-gradient(ellipse 58% 36% at 88% 2%, rgba(92, 86, 72, 0.06), transparent 70%);
 }
 
 html.dark .xianxia-mist-canvas {
   background-color: var(--page);
   background-image:
-    radial-gradient(ellipse 75% 42% at 12% -4%, rgba(185, 207, 154, 0.055), transparent 70%),
-    radial-gradient(ellipse 60% 38% at 92% 4%, rgba(18, 38, 26, 0.35), transparent 70%);
+    radial-gradient(ellipse 75% 44% at 10% -6%, rgba(110, 140, 102, 0.065), transparent 72%),
+    radial-gradient(ellipse 60% 38% at 92% 0%, rgba(10, 22, 15, 0.55), transparent 72%);
 }
 
 .tendly-card {
@@ -202,7 +213,11 @@ html.dark ::-webkit-scrollbar-thumb {
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(84, 70, 44, 0.4);
+  background: rgba(42, 38, 30, 0.38);
+}
+
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(215, 226, 210, 0.32);
 }
 
 /* Paginated 1-page / 2-page book spread flip animations */
@@ -282,4 +297,296 @@ html.dark ::-webkit-scrollbar-thumb {
   animation: vmcShimmer 1.6s ease-in-out infinite;
 }
 
+/* ============================================================================
+   Lucian UX/UI Prompt theme token mapping · MIT License (c) 2026 Seokwoooo
+   Mapped directly onto Vân Mặc Các semantic light/dark tokens
+   ============================================================================ */
+:root {
+  --ux-page: var(--page);
+  --ux-surface: var(--card);
+  --ux-surface-2: var(--card-2);
+  --ux-surface-3: var(--card-3);
+  --ux-ink: var(--ink);
+  --ux-ink-2: var(--ink-2);
+  --ux-ink-3: var(--muted);
+  --ux-line: var(--line);
+  --ux-line-2: var(--line-2);
+  --ux-accent: var(--accent);
+  --ux-accent-2: var(--info);
+  --ux-accent-soft: var(--accent-soft);
+  --ux-accent-ink: var(--accent-ink);
+  --ux-mint: var(--good);
+  --ux-warn: var(--warn);
+  --ux-danger: var(--bad);
+  --ux-shadow: rgba(48, 38, 22, 0.14);
+  --ux-shadow-strong: rgba(34, 26, 16, 0.28);
+  --ux-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ux-spring: cubic-bezier(0.16, 1, 0.3, 1);
+}
 
+.ux,
+.ux *,
+.ux *::before,
+.ux *::after {
+  box-sizing: border-box;
+}
+.ux {
+  font-family: inherit;
+  color: var(--ux-ink);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+.ux :focus-visible {
+  outline: 2px solid var(--ux-accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ux,
+  .ux *,
+  .ux *::before,
+  .ux *::after,
+  .vmc-book-object,
+  .vmc-book-cover-img {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Lucian #039 · Sliding pill tabs (adapted to fluid horizontal filter bar) */
+.u039-track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--ux-surface-2);
+  border: 1px solid var(--ux-line);
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.u039-track::-webkit-scrollbar {
+  display: none;
+}
+.u039-thumb {
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  border-radius: 7px;
+  background: var(--ux-accent);
+  box-shadow: 0 6px 14px -8px var(--ux-shadow-strong);
+  transition: transform 0.36s var(--ux-spring), width 0.36s var(--ux-spring);
+  pointer-events: none;
+}
+.u039-tab {
+  position: relative;
+  z-index: 1;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ux-ink-2);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color 0.22s var(--ux-ease);
+}
+.u039-tab:hover {
+  color: var(--ux-ink);
+}
+.u039-tab[aria-selected='true'] {
+  color: var(--ux-accent-ink);
+}
+
+/* Lucian #439 · Skeleton card shimmer */
+@keyframes u439Shimmer {
+  from {
+    background-position: 130% 0;
+  }
+  to {
+    background-position: -30% 0;
+  }
+}
+.u439-bone {
+  background: var(--ux-surface-3);
+  background-image: linear-gradient(
+    100deg,
+    transparent 30%,
+    rgba(255, 255, 255, 0.55) 50%,
+    transparent 70%
+  );
+  background-size: 220% 100%;
+  background-repeat: no-repeat;
+  animation: u439Shimmer 1.3s ease-in-out infinite;
+}
+html.dark .u439-bone {
+  background-image: linear-gradient(
+    100deg,
+    transparent 30%,
+    rgba(255, 255, 255, 0.08) 50%,
+    transparent 70%
+  );
+}
+
+/* Lucian #092 · Empty search magnifier sweep */
+@keyframes u092Sweep {
+  0%,
+  100% {
+    transform: translate(-18px, 4px) rotate(-8deg);
+  }
+  50% {
+    transform: translate(18px, -6px) rotate(10deg);
+  }
+}
+.u092-lens {
+  animation: u092Sweep 2.8s ease-in-out infinite;
+}
+
+/* Lucian #097 · Interactive Donut slice transition */
+.u097-seg {
+  fill: none;
+  stroke-width: 24;
+  cursor: pointer;
+  transition:
+    stroke-dasharray 0.5s var(--ux-ease),
+    stroke-dashoffset 0.5s var(--ux-ease),
+    stroke-width 0.22s var(--ux-ease),
+    opacity 0.22s var(--ux-ease);
+}
+.u097-seg:hover,
+.u097-seg.is-active {
+  stroke-width: 30;
+}
+
+/* Editorial Bookshelf Tiers (Tàng Kinh Các) */
+.vmc-shelf-tier {
+  position: relative;
+}
+.vmc-shelf-plank {
+  position: relative;
+  height: 15px;
+  border-radius: 3px 3px 6px 6px;
+  background: linear-gradient(
+    180deg,
+    #cfc5b2 0%,
+    #b7a890 36%,
+    #96846c 100%
+  );
+  border-top: 1px solid rgba(255, 252, 244, 0.55);
+  box-shadow:
+    inset 0 -1px 0 rgba(36, 28, 18, 0.28),
+    0 2px 4px rgba(34, 26, 16, 0.2),
+    0 16px 26px -14px rgba(24, 18, 12, 0.42);
+}
+.vmc-shelf-plank::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 250, 240, 0.14) 0%,
+    transparent 16%,
+    transparent 84%,
+    rgba(28, 20, 12, 0.16) 100%
+  );
+  pointer-events: none;
+}
+html.dark .vmc-shelf-plank {
+  background: linear-gradient(
+    180deg,
+    #28231c 0%,
+    #1c1813 44%,
+    #110f0c 100%
+  );
+  border-top: 1px solid rgba(220, 210, 190, 0.11);
+  box-shadow:
+    inset 0 -1px 0 rgba(0, 0, 0, 0.65),
+    0 3px 6px rgba(0, 0, 0, 0.6),
+    0 20px 30px -14px rgba(0, 0, 0, 0.92);
+}
+
+.vmc-book-object {
+  position: relative;
+  transform: translateY(0);
+  transition:
+    transform 0.24s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow:
+    -3px 0 6px rgba(32, 24, 14, 0.08),
+    0 10px 18px -10px rgba(32, 24, 14, 0.38);
+}
+.group:hover .vmc-book-object,
+.group:focus-visible .vmc-book-object {
+  transform: translateY(-7px);
+  box-shadow:
+    -4px 0 10px rgba(32, 24, 14, 0.12),
+    0 18px 28px -12px rgba(32, 24, 14, 0.48);
+}
+html.dark .vmc-book-object {
+  box-shadow:
+    -3px 0 8px rgba(0, 0, 0, 0.42),
+    0 12px 22px -10px rgba(0, 0, 0, 0.85);
+}
+html.dark .group:hover .vmc-book-object,
+html.dark .group:focus-visible .vmc-book-object {
+  box-shadow:
+    -4px 0 12px rgba(0, 0, 0, 0.5),
+    0 22px 32px -12px rgba(0, 0, 0, 0.95);
+}
+
+.vmc-book-spine {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 12px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.3) 0%,
+    rgba(255, 255, 255, 0.18) 30%,
+    rgba(0, 0, 0, 0.14) 62%,
+    transparent 100%
+  );
+  z-index: 2;
+}
+.vmc-book-object::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 248, 232, 0.1),
+    inset -2px 0 0 rgba(242, 236, 222, 0.14);
+  pointer-events: none;
+  z-index: 3;
+}
+.vmc-book-contact-shadow {
+  height: 7px;
+  margin: -2px 8px 0;
+  border-radius: 50%;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(42, 30, 16, 0.32) 0%,
+    rgba(42, 30, 16, 0) 72%
+  );
+  pointer-events: none;
+  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.24s ease;
+}
+.group:hover .vmc-book-contact-shadow,
+.group:focus-visible .vmc-book-contact-shadow {
+  transform: scaleX(0.86);
+  opacity: 0.6;
+}
+html.dark .vmc-book-contact-shadow {
+  background: radial-gradient(
+    ellipse at center,
+    rgba(0, 0, 0, 0.72) 0%,
+    rgba(0, 0, 0, 0) 72%
+  );
+}

@@ -413,7 +413,8 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
       return Math.max(1, Math.min(6, healthyGeminiKeyCount || 1));
     }
     if (aiConfig.primarySlot.provider === 'xingchi') {
-      return Math.max(1, Math.min(6, healthyXingchiKeyCount || 2));
+      // XingchiAPI enforces anti-batch/streaming rules; keep recommended concurrency gentle (1–2)
+      return Math.max(1, Math.min(2, healthyXingchiKeyCount || 1));
     }
     if (aiConfig.primarySlot.provider === 'free_openai') {
       return Math.max(1, Math.min(6, healthyFreeOpenAIKeyCount || 2));
@@ -945,7 +946,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
   if (!novel) {
     return (
       <div className="mx-auto max-w-2xl px-6 py-20 text-center">
-        <p className="font-display text-2xl text-[#1C1917] dark:text-[#EAE6DF]">
+        <p className="font-display text-2xl text-[var(--ink)]">
           Chưa có truyện nào trong Tàng Kinh Các.
         </p>
       </div>
@@ -1808,19 +1809,26 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
           i = nextCursor++;
           if (i >= queue.length) break;
 
-          // Optional Batch Pack for short consecutive chapters on Gemini (cuts RPD 2–3x).
-          if (batchPackEnabled && activeProviderForWorker === 'gemini') {
+          // Optional Batch Pack for short consecutive chapters on Gemini (3 ch / 7.5k) and Xingchi (2 ch / 5.2k).
+          if (
+            batchPackEnabled &&
+            (activeProviderForWorker === 'gemini' || activeProviderForWorker === 'xingchi')
+          ) {
+            const isXingchiPack = activeProviderForWorker === 'xingchi';
+            const packMaxChapters = isXingchiPack ? 2 : MAX_PACK_CHAPTERS;
+            const packMaxRawChars = isXingchiPack ? 5200 : MAX_PACK_RAW_CHARS;
+            const packSingleMaxChars = isXingchiPack ? 3200 : MAX_SINGLE_PACK_CHAPTER_CHARS;
             const firstCh = queue[i];
             const firstRaw = cleanChapterRaw(firstCh);
-            if (firstRaw.length <= MAX_SINGLE_PACK_CHAPTER_CHARS && nextCursor < queue.length) {
+            if (firstRaw.length <= packSingleMaxChars && nextCursor < queue.length) {
               packEntries = [{ ch: firstCh, idx: i, preparedRaw: firstRaw }];
               let totalChars = firstRaw.length;
-              while (packEntries.length < MAX_PACK_CHAPTERS && nextCursor < queue.length) {
+              while (packEntries.length < packMaxChapters && nextCursor < queue.length) {
                 const candidateCh = queue[nextCursor];
                 const candidateRaw = cleanChapterRaw(candidateCh);
                 if (
-                  candidateRaw.length > MAX_SINGLE_PACK_CHAPTER_CHARS ||
-                  totalChars + candidateRaw.length > MAX_PACK_RAW_CHARS
+                  candidateRaw.length > packSingleMaxChars ||
+                  totalChars + candidateRaw.length > packMaxRawChars
                 ) {
                   break;
                 }
@@ -2028,6 +2036,20 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
               }
 
               finalizeChapterResult(entry.ch, body, packStartedAt, translatedTitle);
+            }
+            if (
+              activeProviderForWorker === 'xingchi' &&
+              nextCursor < queue.length &&
+              !cancelRef.current &&
+              !stoppedByError
+            ) {
+              const packCooldownMs = Math.max(delayBetweenChaptersMs, 800 + Math.floor(Math.random() * 600));
+              let waited = 0;
+              while (waited < packCooldownMs && !cancelRef.current && !stoppedByError) {
+                const stepMs = Math.min(120, packCooldownMs - waited);
+                await new Promise((resolve) => window.setTimeout(resolve, stepMs));
+                waited += stepMs;
+              }
             }
           } catch {
             // If pack call fails or times out, transparently re-queue all chapters for single-chapter mode!
@@ -2554,17 +2576,25 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
 
           finalizeChapterResult(ch, fullTranslated, chStartedAt, translatedChapterTitle);
 
+          const isXingchiActive = activeProviderForWorker === 'xingchi';
+          const xingchiGentleFloorMs = isXingchiActive
+            ? 700 + Math.floor(Math.random() * 600)
+            : 0;
+          const targetDelayMs = Math.max(delayBetweenChaptersMs, xingchiGentleFloorMs);
           if (
             nextCursor < queue.length &&
-            delayBetweenChaptersMs > 0 &&
+            targetDelayMs > 0 &&
             !cancelRef.current &&
             !stoppedByError
           ) {
-            // Scale sleep lightly when multiple distinct keys share load
+            // Scale sleep lightly when multiple distinct Gemini keys share load; preserve gentle pacing for Xingchi
             const effectiveDelay =
-              targetWorkerCount > 1 && healthyGeminiKeyCount >= targetWorkerCount && !useHybridNow
-                ? Math.min(delayBetweenChaptersMs, 500)
-                : delayBetweenChaptersMs;
+              !isXingchiActive &&
+              targetWorkerCount > 1 &&
+              healthyGeminiKeyCount >= targetWorkerCount &&
+              !useHybridNow
+                ? Math.min(targetDelayMs, 500)
+                : targetDelayMs;
             let waited = 0;
             while (waited < effectiveDelay && !cancelRef.current && !stoppedByError) {
               const stepMs = Math.min(120, effectiveDelay - waited);
@@ -2985,17 +3015,17 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
 
       {/* Bulk Multi-Chapter Raw Importer */}
       {showBulkImporter && (
-        <div className="p-5 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#F5F1E8] dark:bg-[#141715] space-y-4">
+        <div className="p-5 rounded-md border border-[var(--line-2)] bg-[var(--card-2)] space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+              <h2 className="text-sm font-semibold text-[var(--ink)]">
                 Tách &amp; Nhập Nhanh Nhiều Chương Tiếng Trung (Raw)
               </h2>
               <p className="text-xs text-[#666058] dark:text-[#9D978E]">
                 Dán văn bản chứa nhiều chương (có dòng tiêu đề dạng `第...章` hoặc `Chương ...`) hoặc chọn nhiều file `.txt` cùng lúc.
               </p>
             </div>
-            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#2C5E4F] dark:text-[#5B9A84] cursor-pointer">
+            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[var(--line-2)] bg-[var(--page)] text-[var(--accent-text)] cursor-pointer">
               <Upload className="w-3.5 h-3.5" />
               <span>Chọn nhiều file .txt</span>
               <input
@@ -3013,7 +3043,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
             value={bulkRawText}
             onChange={(e) => setBulkRawText(e.target.value)}
             placeholder={`第4章 初入青云\n林尘踏入山门...\n\n第5章 外门考核\n演武场上人声鼎沸...`}
-            className="w-full px-3 py-2 text-xs leading-relaxed rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+            className="w-full px-3 py-2 text-xs leading-relaxed rounded-md border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -3024,7 +3054,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowBulkImporter(false)}
-                className="px-3 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] cursor-pointer"
+                className="px-3 py-1.5 text-xs rounded-md border border-[var(--line-2)] cursor-pointer"
               >
                 Đóng
               </button>
@@ -3032,7 +3062,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                 type="button"
                 disabled={parsedBulkChapters.length === 0}
                 onClick={handleConfirmBulkImport}
-                className="px-4 py-1.5 text-xs font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] disabled:opacity-40 dark:bg-[#5B9A84] dark:text-[#0D0F0E] cursor-pointer"
+                className="px-4 py-1.5 text-xs font-medium rounded-md bg-[var(--accent)] text-[var(--accent-ink)] disabled:opacity-40 dark:bg-[#5B9A84]  cursor-pointer"
               >
                 Thêm {parsedBulkChapters.length} chương vào truyện
               </button>
@@ -3042,11 +3072,11 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
       )}
 
       {/* Deep Per-Novel Translation Studio Deck */}
-      <section className="rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/60 dark:bg-[#141715] overflow-hidden">
+      <section className="rounded-md border border-[var(--line)] bg-[var(--card-2)]/60 overflow-hidden">
         {/* Top Bar: AI Source + Reset Profile */}
-        <div className="px-5 py-3.5 border-b border-[#E3DDD1] dark:border-[#232725] flex flex-wrap items-center justify-between gap-4">
+        <div className="px-5 py-3.5 border-b border-[var(--line)] flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-3">
-            <span className="text-xs font-medium text-[#57524C] dark:text-[#A8A29B]">
+            <span className="text-xs font-medium text-[var(--muted)]">
               Nguồn AI:
             </span>
             <div className="inline-flex items-center p-1 rounded-md bg-[#EAE4D7] dark:bg-[#1C201E]">
@@ -3082,7 +3112,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   }
                   className={`px-3 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
                     aiConfig.primarySlot.provider === p.id
-                      ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF]'
+                      ? 'bg-[var(--card)] text-[var(--ink)]'
                       : 'text-[#666058] dark:text-[#9D978E]'
                   }`}
                 >
@@ -3090,7 +3120,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                 </button>
               ))}
             </div>
-            <span className="text-xs font-mono-code text-[#2C5E4F] dark:text-[#6EE7B7]">
+            <span className="text-xs font-mono-code text-[var(--accent-text)]">
               {activeModelName}
             </span>
           </div>
@@ -3110,7 +3140,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
         <div className="p-5 space-y-5">
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+              <span className="text-xs font-semibold text-[var(--ink)]">
                 1. Chọn văn phong chủ đạo (lưu riêng cho &ldquo;{novel.title}&rdquo;)
               </span>
               <span className="text-xs text-[#666058] dark:text-[#9D978E]">
@@ -3131,13 +3161,13 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     onClick={() => updateCurrentProfile({ style: item.id })}
                     className={`text-left px-3 py-2.5 rounded-md border transition-colors cursor-pointer ${
                       active
-                        ? 'border-[#2C5E4F] dark:border-[#5B9A84] bg-[#2C5E4F]/8 dark:bg-[#5B9A84]/15 text-[#1C1917] dark:text-[#EAE6DF]'
-                        : 'border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/80 dark:bg-[#0D0F0E]/60 text-[#57524C] dark:text-[#A8A29B] hover:border-[#C5BDB0] dark:hover:border-[#343A37]'
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--ink)]'
+                        : 'border-[var(--line)] bg-[var(--page)]/80 text-[var(--muted)] hover:border-[#C5BDB0] dark:hover:border-[#343A37]'
                     }`}
                   >
                     <div
                       className={`text-xs font-semibold truncate ${
-                        active ? 'text-[#2C5E4F] dark:text-[#6EE7B7]' : ''
+                        active ? 'text-[var(--accent-text)]' : ''
                       }`}
                     >
                       {item.label}
@@ -3163,7 +3193,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                 onChange={(e) =>
                   updateCurrentProfile({ pronounMode: e.target.value as PronounMode })
                 }
-                className="w-full px-3 py-2 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                className="w-full px-3 py-2 text-xs rounded-md border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
               >
                 <option value="co_trang">Cổ trang tu tiên (ta / ngươi, tại hạ / các hạ)</option>
                 <option value="kiem_hiep">Giang hồ / Kiếm hiệp (huynh đài / tiểu tử)</option>
@@ -3182,7 +3212,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                 onChange={(e) =>
                   updateCurrentProfile({ hanVietLevel: e.target.value as HanVietLevel })
                 }
-                className="w-full px-3 py-2 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                className="w-full px-3 py-2 text-xs rounded-md border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
               >
                 <option value="thuan_viet">Thuần Việt tối đa (chỉ giữ Hán-Việt tên riêng)</option>
                 <option value="can_bang">Cân bằng hài hòa (mượt mà chuẩn cổ điển)</option>
@@ -3200,7 +3230,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                 onChange={(e) =>
                   updateCurrentProfile({ pacingMode: e.target.value as PacingMode })
                 }
-                className="w-full px-3 py-2 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                className="w-full px-3 py-2 text-xs rounded-md border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
               >
                 <option value="mac_dinh">Theo nhịp nguyên tác</option>
                 <option value="cham_rai">Chậm rãi, trau chuốt tả cảnh &amp; nội tâm</option>
@@ -3210,7 +3240,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
           </div>
 
           {/* Deep Configuration Tabs: Reference Novel Style / Character Voices / Pipeline & Prompt */}
-          <div className="pt-3 border-t border-[#E3DDD1] dark:border-[#232725] space-y-4">
+          <div className="pt-3 border-t border-[var(--line)] space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="inline-flex items-center p-1 rounded-md bg-[#EAE4D7] dark:bg-[#1C201E]">
                 <button
@@ -3218,7 +3248,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   onClick={() => setActiveStudioTab('reference')}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
                     activeStudioTab === 'reference'
-                      ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF]'
+                      ? 'bg-[var(--card)] text-[var(--ink)]'
                       : 'text-[#666058] dark:text-[#9D978E]'
                   }`}
                 >
@@ -3234,7 +3264,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   onClick={() => setActiveStudioTab('characters')}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
                     activeStudioTab === 'characters'
-                      ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF]'
+                      ? 'bg-[var(--card)] text-[var(--ink)]'
                       : 'text-[#666058] dark:text-[#9D978E]'
                   }`}
                 >
@@ -3247,7 +3277,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   onClick={() => setActiveStudioTab('pipeline')}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
                     activeStudioTab === 'pipeline'
-                      ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF]'
+                      ? 'bg-[var(--card)] text-[var(--ink)]'
                       : 'text-[#666058] dark:text-[#9D978E]'
                   }`}
                 >
@@ -3259,7 +3289,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowPromptPreview((v) => !v)}
-                className="inline-flex items-center gap-1.5 text-xs text-[#2C5E4F] dark:text-[#5B9A84] hover:underline cursor-pointer"
+                className="inline-flex items-center gap-1.5 text-xs text-[var(--accent-text)] hover:underline cursor-pointer"
               >
                 <Eye className="w-3.5 h-3.5" />
                 <span>{showPromptPreview ? 'Ẩn Prompt thực tế' : 'Xem Prompt AI sẽ nhận'}</span>
@@ -3268,10 +3298,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
 
             {/* Tab 1: Reference Novel Style Cloning */}
             {activeStudioTab === 'reference' && (
-              <div className="p-4 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/90 dark:bg-[#0D0F0E]/70 space-y-4">
+              <div className="p-4 rounded-md border border-[var(--line)] bg-[var(--page)]/90 space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="space-y-0.5">
-                    <div className="text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                    <div className="text-xs font-semibold text-[var(--ink)]">
                       Học văn phong mẫu từ một bộ truyện khác trong Tàng Kinh Các
                     </div>
                     <p className="text-[11px] text-[#666058] dark:text-[#9D978E]">
@@ -3305,7 +3335,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                               referenceChapterId: firstTranslated?.id || '',
                             });
                           }}
-                          className="w-full px-3 py-2 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF]"
+                          className="w-full px-3 py-2 text-xs rounded-md border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)]"
                         >
                           <option value="">-- Không dùng truyện mẫu --</option>
                           {otherNovels.map((n) => {
@@ -3339,7 +3369,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                           onChange={(e) =>
                             updateCurrentProfile({ referenceChapterId: e.target.value })
                           }
-                          className="w-full px-3 py-2 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] disabled:opacity-50"
+                          className="w-full px-3 py-2 text-xs rounded-md border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] disabled:opacity-50"
                         >
                           {refTranslatedChapters.length === 0 ? (
                             <option value="">Chưa có chương đã dịch</option>
@@ -3363,7 +3393,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                           onChange={(e) =>
                             updateCurrentProfile({ referenceMaxChars: Number(e.target.value) })
                           }
-                          className="w-full px-3 py-2 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] disabled:opacity-50"
+                          className="w-full px-3 py-2 text-xs rounded-md border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] disabled:opacity-50"
                         >
                           <option value={800}>Ngắn (~800 ký tự — nhẹ token)</option>
                           <option value={1600}>Vừa (~1.600 ký tự — khuyên dùng)</option>
@@ -3381,7 +3411,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     {resolvedReferenceSample && (
                       <div className="space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <label className="inline-flex items-center gap-2 text-xs text-[#57524C] dark:text-[#A8A29B] cursor-pointer select-none">
+                          <label className="inline-flex items-center gap-2 text-xs text-[var(--muted)] cursor-pointer select-none">
                             <input
                               type="checkbox"
                               disabled={isBatchRunning}
@@ -3391,20 +3421,20 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                                   includeReferenceRawPair: e.target.checked,
                                 })
                               }
-                              className="rounded accent-[#2C5E4F]"
+                              className="rounded accent-[var(--accent)]"
                             />
                             <span>
                               Kèm cả đoạn gốc tiếng Trung của chương mẫu (giúp AI học chính xác cách chuyển ngữ)
                             </span>
                           </label>
 
-                          <span className="text-[11px] text-[#2C5E4F] dark:text-[#6EE7B7] tabular-nums">
+                          <span className="text-[11px] text-[var(--accent-text)] tabular-nums">
                             Đã nạp ~{resolvedReferenceSample.translatedSample.length} ký tự mẫu từ{' '}
                             {resolvedReferenceSample.chapterTitle}
                           </span>
                         </div>
 
-                        <div className="p-3 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/60 dark:bg-[#141715] max-h-36 overflow-y-auto text-xs leading-relaxed text-[#57524C] dark:text-[#A8A29B] whitespace-pre-wrap">
+                        <div className="p-3 rounded-md border border-[var(--line)] bg-[var(--card-2)]/60 max-h-36 overflow-y-auto text-xs leading-relaxed text-[var(--muted)] whitespace-pre-wrap">
                           {resolvedReferenceSample.translatedSample}
                         </div>
                       </div>
@@ -3419,7 +3449,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
               <div className="space-y-4">
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
-                    <label className="block text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                    <label className="block text-xs font-medium text-[var(--ink)]">
                       Bảng xưng hô &amp; giọng điệu nhân vật (riêng cho {novel.title})
                     </label>
                     <textarea
@@ -3428,12 +3458,12 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                       value={currentProfile.characterVoices}
                       onChange={(e) => updateCurrentProfile({ characterVoices: e.target.value })}
                       placeholder={`Ví dụ:\n- Lâm Trần: tính trầm ổn, gặp trưởng bối xưng "đệ tử/vãn bối", đối địch xưng "ta/ngươi".\n- Tiểu sư muội: hoạt bát hay trêu chọc, gọi Lâm Trần là "sư huynh".\n- Hệ thống (nếu có): giọng lạnh lùng, dứt khoát.`}
-                      className="w-full p-3 text-xs leading-relaxed rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                      className="w-full p-3 text-xs leading-relaxed rounded-md border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                     />
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="block text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                    <label className="block text-xs font-medium text-[var(--ink)]">
                       Chỉ thị dịch thuật bổ sung (riêng cho {novel.title})
                     </label>
                     <textarea
@@ -3442,16 +3472,16 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                       value={currentProfile.customRules}
                       onChange={(e) => updateCurrentProfile({ customRules: e.target.value })}
                       placeholder={`Ví dụ:\n- Giữ nguyên âm Hán-Việt cho tên chiêu thức và pháp bảo.\n- Các câu thơ / kệ ngữ trích dẫn xuống dòng và viết hoa đầu câu trang trọng.\n- Tránh lặp từ "nhất thời", "tức thì".`}
-                      className="w-full p-3 text-xs leading-relaxed rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                      className="w-full p-3 text-xs leading-relaxed rounded-md border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                     />
                   </div>
                 </div>
 
                 {/* Story Bible (Rolling Context Summary) */}
-                <div className="p-3.5 rounded-lg border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/80 dark:bg-[#0D0F0E]/60 space-y-2.5">
+                <div className="p-3.5 rounded-lg border border-[var(--line)] bg-[var(--page)]/80 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <div className="text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                      <div className="text-xs font-semibold text-[var(--ink)]">
                         Story Bible — Tóm tắt bối cảnh lũy tiến
                       </div>
                       <p className="text-[11px] text-[#666058] dark:text-[#9D978E]">
@@ -3459,7 +3489,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <label className="inline-flex items-center gap-1.5 text-[11px] text-[#57524C] dark:text-[#A8A29B] cursor-pointer select-none">
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--muted)] cursor-pointer select-none">
                         <input
                           type="checkbox"
                           disabled={isBatchRunning}
@@ -3467,7 +3497,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                           onChange={(e) =>
                             updateCurrentProfile({ autoUpdateStoryBible: e.target.checked })
                           }
-                          className="rounded accent-[#2C5E4F]"
+                          className="rounded accent-[var(--accent)]"
                         />
                         <span>Tự cập nhật theo từng đợt (5 chương/lần)</span>
                       </label>
@@ -3475,7 +3505,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                         type="button"
                         disabled={isBatchRunning || updatingBible}
                         onClick={() => void handleManualUpdateStoryBible()}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold rounded-md border border-[#2C5E4F]/40 text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/10 disabled:opacity-50 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold rounded-md border border-[var(--accent)]/40 text-[var(--accent-text)] hover:bg-[var(--accent)]/10 disabled:opacity-50 cursor-pointer"
                       >
                         {updatingBible ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
@@ -3492,15 +3522,15 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     value={currentProfile.storyBible || ''}
                     onChange={(e) => updateCurrentProfile({ storyBible: e.target.value })}
                     placeholder="Nhân vật chính đang ở tông môn nào, cảnh giới gì, quan hệ đồng minh/địch thủ nổi bật..."
-                    className="w-full p-2.5 text-xs leading-relaxed rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                    className="w-full p-2.5 text-xs leading-relaxed rounded-md border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                   />
                 </div>
 
                 {/* Character-pair Pronoun Matrix */}
-                <div className="p-3.5 rounded-lg border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/80 dark:bg-[#0D0F0E]/60 space-y-2.5">
+                <div className="p-3.5 rounded-lg border border-[var(--line)] bg-[var(--page)]/80 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div>
-                      <div className="text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                      <div className="text-xs font-semibold text-[var(--ink)]">
                         Ma trận xưng hô theo cặp nhân vật
                       </div>
                       <p className="text-[11px] text-[#666058] dark:text-[#9D978E]">
@@ -3511,7 +3541,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                       type="button"
                       disabled={isBatchRunning}
                       onClick={handleAddCharacterPair}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 text-[11px] font-semibold rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] dark:bg-[#5B9A84] dark:text-[#0D0F0E] disabled:opacity-50 cursor-pointer"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-[11px] font-semibold rounded-md bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] disabled:opacity-50 cursor-pointer"
                     >
                       <span>+ Thêm cặp</span>
                     </button>
@@ -3526,7 +3556,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                       {(currentProfile.characterPairs || []).map((pair) => (
                         <div
                           key={pair.id}
-                          className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center p-2 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#141715]"
+                          className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center p-2 rounded-md border border-[var(--line)] bg-[var(--card)]"
                         >
                           <input
                             type="text"
@@ -3536,7 +3566,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                               handleUpdateCharacterPair(pair.id, { charA: e.target.value })
                             }
                             placeholder="Nhân vật A"
-                            className="sm:col-span-2 px-2 py-1 text-xs rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-transparent text-[#1C1917] dark:text-[#EAE6DF]"
+                            className="sm:col-span-2 px-2 py-1 text-xs rounded border border-[var(--line-2)] bg-transparent text-[var(--ink)]"
                           />
                           <input
                             type="text"
@@ -3546,7 +3576,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                               handleUpdateCharacterPair(pair.id, { charB: e.target.value })
                             }
                             placeholder="Nhân vật B"
-                            className="sm:col-span-2 px-2 py-1 text-xs rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-transparent text-[#1C1917] dark:text-[#EAE6DF]"
+                            className="sm:col-span-2 px-2 py-1 text-xs rounded border border-[var(--line-2)] bg-transparent text-[var(--ink)]"
                           />
                           <input
                             type="text"
@@ -3556,7 +3586,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                               handleUpdateCharacterPair(pair.id, { aToB: e.target.value })
                             }
                             placeholder="A gọi B (vd: sư muội / ta-muội)"
-                            className="sm:col-span-3 px-2 py-1 text-xs rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-transparent text-[#1C1917] dark:text-[#EAE6DF]"
+                            className="sm:col-span-3 px-2 py-1 text-xs rounded border border-[var(--line-2)] bg-transparent text-[var(--ink)]"
                           />
                           <input
                             type="text"
@@ -3566,7 +3596,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                               handleUpdateCharacterPair(pair.id, { bToA: e.target.value })
                             }
                             placeholder="B gọi A (vd: sư huynh / muội-huynh)"
-                            className="sm:col-span-3 px-2 py-1 text-xs rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-transparent text-[#1C1917] dark:text-[#EAE6DF]"
+                            className="sm:col-span-3 px-2 py-1 text-xs rounded border border-[var(--line-2)] bg-transparent text-[var(--ink)]"
                           />
                           <div className="sm:col-span-2 flex items-center gap-1">
                             <input
@@ -3577,7 +3607,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                                 handleUpdateCharacterPair(pair.id, { note: e.target.value })
                               }
                               placeholder="Ghi chú"
-                              className="w-full min-w-0 px-2 py-1 text-xs rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-transparent text-[#1C1917] dark:text-[#EAE6DF]"
+                              className="w-full min-w-0 px-2 py-1 text-xs rounded border border-[var(--line-2)] bg-transparent text-[var(--ink)]"
                             />
                             <button
                               type="button"
@@ -3599,8 +3629,8 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
 
             {/* Tab 3: Pipeline & Technical Controls */}
             {activeStudioTab === 'pipeline' && (
-              <div className="p-4 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/90 dark:bg-[#0D0F0E]/70 space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-[#57524C] dark:text-[#A8A29B]">
+              <div className="p-4 rounded-md border border-[var(--line)] bg-[var(--page)]/90 space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-[var(--muted)]">
                   <div className="space-y-3">
                     <label className="flex items-start gap-2 cursor-pointer select-none">
                       <input
@@ -3608,7 +3638,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                         disabled={isBatchRunning}
                         checked={useContinuity}
                         onChange={(e) => setUseContinuity(e.target.checked)}
-                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                        className="mt-0.5 rounded accent-[var(--accent)]"
                       />
                       <span>Truyền ngữ cảnh cuối chương trước để giữ nhất quán xưng hô &amp; mạch truyện</span>
                     </label>
@@ -3619,7 +3649,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                         disabled={isBatchRunning}
                         checked={autoPostClean}
                         onChange={(e) => setAutoPostClean(e.target.checked)}
-                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                        className="mt-0.5 rounded accent-[var(--accent)]"
                       />
                       <span>Tự động chuẩn hóa dấu câu &amp; xóa ngoặc tròn giải thích Hán tự sau khi dịch</span>
                     </label>
@@ -3630,7 +3660,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                         disabled={isBatchRunning}
                         checked={chunkLongChapters}
                         onChange={(e) => setChunkLongChapters(e.target.checked)}
-                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                        className="mt-0.5 rounded accent-[var(--accent)]"
                       />
                       <span>Tự động chia nhỏ chương dài theo ranh giới đoạn văn</span>
                     </label>
@@ -3641,7 +3671,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                         disabled={isBatchRunning}
                         checked={preCleanRaw}
                         onChange={(e) => setPreCleanRaw(e.target.checked)}
-                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                        className="mt-0.5 rounded accent-[var(--accent)]"
                       />
                       <span>Làm sạch rác Raw, dòng quảng cáo &amp; lặp tiêu đề trước khi gửi AI</span>
                     </label>
@@ -3654,10 +3684,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                         onChange={(e) =>
                           updateCurrentProfile({ autoRepairLeftover: e.target.checked })
                         }
-                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                        className="mt-0.5 rounded accent-[var(--accent)]"
                       />
                       <span>
-                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                        <strong className="text-[var(--ink)]">
                           Tự động chạy 1 lượt vá Hán tự sót
                         </strong>{' '}
                         ngay sau khi dịch xong nếu chương vẫn còn chữ Hán
@@ -3682,10 +3712,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                               // ignore storage errors
                             }
                           }}
-                          className="mt-0.5 rounded accent-[#2C5E4F]"
+                          className="mt-0.5 rounded accent-[var(--accent)]"
                         />
                         <span>
-                          <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                          <strong className="text-[var(--ink)]">
                             Tự đồng bộ lên Supabase ở nền
                           </strong>{' '}
                           sau khi dịch hàng loạt hoàn tất
@@ -3710,10 +3740,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                             // ignore storage errors
                           }
                         }}
-                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                        className="mt-0.5 rounded accent-[var(--accent)]"
                       />
                       <span>
-                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                        <strong className="text-[var(--ink)]">
                           Tự retry 2 lần (429/503) &amp; bỏ qua chương lỗi
                         </strong>{' '}
                         để hàng đợi chạy tiếp đến hết
@@ -3726,10 +3756,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                         disabled={isBatchRunning}
                         checked={notifyOnComplete}
                         onChange={(e) => toggleNotifyOnComplete(e.target.checked)}
-                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                        className="mt-0.5 rounded accent-[var(--accent)]"
                       />
                       <span>
-                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                        <strong className="text-[var(--ink)]">
                           Thông báo trình duyệt &amp; âm báo nhẹ
                         </strong>{' '}
                         khi dịch hoàn tất hàng đợi
@@ -3748,7 +3778,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                         onChange={(e) =>
                           updateCurrentProfile({ chunkMaxChars: Number(e.target.value) })
                         }
-                        className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] disabled:opacity-50"
+                        className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] disabled:opacity-50"
                       >
                         <option value={3200}>3.200 ký tự (an toàn timeout)</option>
                         <option value={4800}>4.800 ký tự (mạch liền hơn)</option>
@@ -3769,7 +3799,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                         onChange={(e) =>
                           updateCurrentProfile({ contextChars: Number(e.target.value) })
                         }
-                        className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] disabled:opacity-50"
+                        className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] disabled:opacity-50"
                       >
                         <option value={500}>~500 ký tự cuối</option>
                         <option value={800}>~800 ký tự cuối</option>
@@ -3785,7 +3815,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                         disabled={isBatchRunning}
                         value={delayBetweenChaptersMs}
                         onChange={(e) => setDelayBetweenChaptersMs(Number(e.target.value))}
-                        className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] disabled:opacity-50"
+                        className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] disabled:opacity-50"
                       >
                         <option value={0}>0 ms — Chạy liên tiếp tối đa</option>
                         <option value={500}>500 ms — Nhẹ nhàng</option>
@@ -3803,7 +3833,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                         disabled={isBatchRunning}
                         value={concurrency}
                         onChange={(e) => updateConcurrency(Number(e.target.value))}
-                        className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] disabled:opacity-50"
+                        className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] disabled:opacity-50"
                       >
                         <option value={1}>1 luồng (tuần tự · nối mạch chuẩn)</option>
                         <option value={2}>2 luồng song song (nhanh ~2x)</option>
@@ -3819,9 +3849,66 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     </div>
                   </div>
 
+                  {(() => {
+                    const usesXingchiPrimary = aiConfig.primarySlot.provider === 'xingchi';
+                    const usesXingchiSecondary = aiConfig.secondarySlot?.provider === 'xingchi';
+                    if (!usesXingchiPrimary && !usesXingchiSecondary) return null;
+                    const catalog = aiConfig.xingchi.discoveredModels || [];
+                    const selectedXingchiModel = usesXingchiPrimary
+                      ? aiConfig.primarySlot.model
+                      : aiConfig.secondarySlot?.model || aiConfig.xingchi.model;
+                    const isModelMissing =
+                      catalog.length > 0 &&
+                      Boolean(selectedXingchiModel) &&
+                      !catalog.includes(selectedXingchiModel);
+                    const suggestedModel = catalog.includes('gpt-6.1-sol')
+                      ? 'gpt-6.1-sol'
+                      : catalog[0];
+                    return (
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-[#9A3412]/30 bg-[#9A3412]/5 text-[11px] text-[#7C2D12] dark:text-[#FDBA74]">
+                        <span>
+                          {isModelMissing
+                            ? `Cảnh báo: Model Xingchi "${selectedXingchiModel}" không có trong danh mục /v1/models (dễ lỗi 404).`
+                            : 'XingchiAPI tự bật stream=true & nghỉ nhẹ 0,7–1,3s/chương để tránh WAF anti-batch; nên giữ 1–2 luồng.'}
+                        </span>
+                        {isModelMissing && suggestedModel && (
+                          <button
+                            type="button"
+                            disabled={isBatchRunning}
+                            onClick={() =>
+                              onChangeAIConfig((prev) => ({
+                                ...prev,
+                                xingchi: { ...prev.xingchi, model: suggestedModel },
+                                ...(prev.primarySlot.provider === 'xingchi'
+                                  ? {
+                                      primarySlot: {
+                                        ...prev.primarySlot,
+                                        model: suggestedModel,
+                                      },
+                                    }
+                                  : {}),
+                                ...(prev.secondarySlot?.provider === 'xingchi'
+                                  ? {
+                                      secondarySlot: {
+                                        ...prev.secondarySlot,
+                                        model: suggestedModel,
+                                      },
+                                    }
+                                  : {}),
+                              }))
+                            }
+                            className="px-2 py-0.5 rounded border border-[#9A3412]/40 hover:bg-[#9A3412]/15 font-medium cursor-pointer"
+                          >
+                            Đổi sang {suggestedModel}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                   {/* Smart 3-Level Parallel Optimization Controls */}
-                  <div className="mt-3 pt-3 border-t border-[#E3DDD1] dark:border-[#232725] grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px]">
-                    <label className="flex items-start gap-2 p-2 rounded border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 cursor-pointer select-none">
+                  <div className="mt-3 pt-3 border-t border-[var(--line)] grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px]">
+                    <label className="flex items-start gap-2 p-2 rounded border border-[var(--accent)]/30 bg-[var(--accent)]/5 cursor-pointer select-none">
                       <input
                         type="checkbox"
                         disabled={isBatchRunning}
@@ -3830,11 +3917,11 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                           setSmartCompactPrompt(e.target.checked);
                           writeBoolPref('vanmaccac_batch_smart_compact_v1', e.target.checked);
                         }}
-                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                        className="mt-0.5 rounded accent-[var(--accent)]"
                       />
                       <span>
-                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
-                          Prompt gọn thông minh (Gemini)
+                        <strong className="text-[var(--ink)]">
+                          Prompt gọn thông minh
                         </strong>
                         <br />
                         <span className="text-[#666058] dark:text-[#9D978E]">
@@ -3843,7 +3930,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                       </span>
                     </label>
 
-                    <label className="flex items-start gap-2 p-2 rounded border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 cursor-pointer select-none">
+                    <label className="flex items-start gap-2 p-2 rounded border border-[var(--accent)]/30 bg-[var(--accent)]/5 cursor-pointer select-none">
                       <input
                         type="checkbox"
                         disabled={isBatchRunning}
@@ -3852,20 +3939,20 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                           setBatchPackEnabled(e.target.checked);
                           writeBoolPref('vanmaccac_batch_pack_v1', e.target.checked);
                         }}
-                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                        className="mt-0.5 rounded accent-[var(--accent)]"
                       />
                       <span>
-                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                        <strong className="text-[var(--ink)]">
                           Gộp chương ngắn (Batch Pack)
                         </strong>
                         <br />
                         <span className="text-[#666058] dark:text-[#9D978E]">
-                          Gộp 2–3 chương ngắn (≤7.500 ký tự) / 1 request để nhân RPD
+                          Gemini: 2–3 ch (≤7.5k) · Xingchi: 2 ch (≤5.2k) / 1 req
                         </span>
                       </span>
                     </label>
 
-                    <label className="flex items-start gap-2 p-2 rounded border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/70 dark:bg-[#141715] cursor-pointer select-none">
+                    <label className="flex items-start gap-2 p-2 rounded border border-[var(--line)] bg-[var(--card)]/70 cursor-pointer select-none">
                       <input
                         type="checkbox"
                         disabled={isBatchRunning}
@@ -3874,10 +3961,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                           setPreScanTermsBeforeBatch(e.target.checked);
                           writeBoolPref('vanmaccac_batch_prescan_v1', e.target.checked);
                         }}
-                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                        className="mt-0.5 rounded accent-[var(--accent)]"
                       />
                       <span>
-                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                        <strong className="text-[var(--ink)]">
                           Tiền quét thuật ngữ cả đợt
                         </strong>
                         <br />
@@ -3887,7 +3974,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                       </span>
                     </label>
 
-                    <label className="flex items-start gap-2 p-2 rounded border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/70 dark:bg-[#141715] cursor-pointer select-none">
+                    <label className="flex items-start gap-2 p-2 rounded border border-[var(--line)] bg-[var(--card)]/70 cursor-pointer select-none">
                       <input
                         type="checkbox"
                         disabled={isBatchRunning}
@@ -3896,10 +3983,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                           setAsyncRepairQueueEnabled(e.target.checked);
                           writeBoolPref('vanmaccac_batch_async_repair_v1', e.target.checked);
                         }}
-                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                        className="mt-0.5 rounded accent-[var(--accent)]"
                       />
                       <span>
-                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                        <strong className="text-[var(--ink)]">
                           Hàng đợi vá Hán tự tách riêng
                         </strong>
                         <br />
@@ -3909,7 +3996,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                       </span>
                     </label>
 
-                    <label className="flex items-start gap-2 p-2 rounded border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/70 dark:bg-[#141715] cursor-pointer select-none">
+                    <label className="flex items-start gap-2 p-2 rounded border border-[var(--line)] bg-[var(--card)]/70 cursor-pointer select-none">
                       <input
                         type="checkbox"
                         disabled={isBatchRunning}
@@ -3918,10 +4005,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                           setParallelChunksEnabled(e.target.checked);
                           writeBoolPref('vanmaccac_batch_parallel_chunks_v1', e.target.checked);
                         }}
-                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                        className="mt-0.5 rounded accent-[var(--accent)]"
                       />
                       <span>
-                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                        <strong className="text-[var(--ink)]">
                           Song song cấp phân đoạn (Chunk)
                         </strong>
                         <br />
@@ -3931,7 +4018,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                       </span>
                     </label>
 
-                    <label className="flex items-start gap-2 p-2 rounded border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/70 dark:bg-[#141715] cursor-pointer select-none">
+                    <label className="flex items-start gap-2 p-2 rounded border border-[var(--line)] bg-[var(--card)]/70 cursor-pointer select-none">
                       <input
                         type="checkbox"
                         disabled={isBatchRunning}
@@ -3940,10 +4027,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                           setAdaptiveThrottleEnabled(e.target.checked);
                           writeBoolPref('vanmaccac_batch_aimd_v1', e.target.checked);
                         }}
-                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                        className="mt-0.5 rounded accent-[var(--accent)]"
                       />
                       <span>
-                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                        <strong className="text-[var(--ink)]">
                           Tự điều tiết tốc độ (AIMD)
                         </strong>
                         <br />
@@ -3954,7 +4041,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     </label>
 
                     <label
-                      className={`flex items-start gap-2 p-2 rounded border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5]/70 dark:bg-[#141715] select-none ${
+                      className={`flex items-start gap-2 p-2 rounded border border-[var(--line)] bg-[var(--card)]/70 select-none ${
                         canUseHybridPool ? 'cursor-pointer' : 'opacity-55 cursor-not-allowed'
                       }`}
                     >
@@ -3966,10 +4053,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                           setHybridPoolEnabled(e.target.checked);
                           writeBoolPref('vanmaccac_batch_hybrid_pool_v1', e.target.checked);
                         }}
-                        className="mt-0.5 rounded accent-[#2C5E4F]"
+                        className="mt-0.5 rounded accent-[var(--accent)]"
                       />
                       <span>
-                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                        <strong className="text-[var(--ink)]">
                           Chạy lai Index-Translate + Gemini
                         </strong>
                         <br />
@@ -3983,11 +4070,11 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   </div>
                 </div>
 
-                <div className="pt-2 border-t border-[#E3DDD1] dark:border-[#232725]">
+                <div className="pt-2 border-t border-[var(--line)]">
                   <div className="text-[11px] font-medium text-[#666058] dark:text-[#9D978E] mb-1">
                     Quy tắc nền mặc định:
                   </div>
-                  <pre className="p-2.5 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/60 dark:bg-[#141715] text-[11px] leading-relaxed text-[#57524C] dark:text-[#9D978E] whitespace-pre-wrap font-sans-ui max-h-36 overflow-y-auto">
+                  <pre className="p-2.5 rounded-md border border-[var(--line)] bg-[var(--card-2)]/60 text-[11px] leading-relaxed text-[#57524C] dark:text-[#9D978E] whitespace-pre-wrap font-sans-ui max-h-36 overflow-y-auto">
                     {DEFAULT_XIANXIA_MASTER_RULES}
                   </pre>
                 </div>
@@ -3996,16 +4083,16 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
 
             {/* Collapsible Live System Instruction Preview */}
             {showPromptPreview && (
-              <div className="p-4 rounded-md border border-[#2C5E4F]/30 bg-[#FBF9F5] dark:bg-[#0D0F0E] space-y-2">
+              <div className="p-4 rounded-md border border-[var(--accent)]/30 bg-[var(--page)] space-y-2">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-[#2C5E4F] dark:text-[#6EE7B7]">
+                  <span className="font-semibold text-[var(--accent-text)]">
                     System Instruction thực tế sẽ gửi AI khi dịch &ldquo;{novel.title}&rdquo;
                   </span>
                   <span className="text-[11px] text-[#666058] dark:text-[#9D978E] tabular-nums">
                     {livePromptPreview.systemInstruction.length.toLocaleString('vi-VN')} ký tự
                   </span>
                 </div>
-                <pre className="text-[11px] leading-relaxed text-[#57524C] dark:text-[#A8A29B] whitespace-pre-wrap font-sans-ui max-h-60 overflow-y-auto">
+                <pre className="text-[11px] leading-relaxed text-[var(--muted)] whitespace-pre-wrap font-sans-ui max-h-60 overflow-y-auto">
                   {livePromptPreview.systemInstruction}
                 </pre>
               </div>
@@ -4063,22 +4150,22 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
           return (
             <section
               aria-live="polite"
-              className="p-5 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8] dark:bg-[#141715] space-y-4"
+              className="p-5 rounded-md border border-[var(--line)] bg-[var(--card-2)] space-y-4"
             >
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="space-y-1 min-w-0 flex-1">
                   <div className="flex items-center gap-2.5">
                     {isBatchRunning ? (
-                      <Loader2 className="w-4 h-4 animate-spin text-[#2C5E4F] dark:text-[#6EE7B7] shrink-0" />
+                      <Loader2 className="w-4 h-4 animate-spin text-[var(--accent-text)] shrink-0" />
                     ) : isDone ? (
-                      <CheckCircle2 className="w-4 h-4 text-[#2C5E4F] dark:text-[#6EE7B7] shrink-0" />
+                      <CheckCircle2 className="w-4 h-4 text-[var(--accent-text)] shrink-0" />
                     ) : isError ? (
-                      <AlertTriangle className="w-4 h-4 text-[#9A3412] dark:text-[#FCA5A5] shrink-0" />
+                      <AlertTriangle className="w-4 h-4 text-[var(--bad)] shrink-0" />
                     ) : (
                       <PauseCircle className="w-4 h-4 text-[#78716C] dark:text-[#A8A29B] shrink-0" />
                     )}
 
-                    <h2 className="font-display text-xl font-semibold text-[#1C1917] dark:text-[#EAE6DF] truncate">
+                    <h2 className="font-display text-xl font-semibold text-[var(--ink)] truncate">
                       {batchProgress.phase === 'prescan' &&
                         `Pha 1/3 · Đang tiền quét thuật ngữ cho cụm ${Math.min(6, batchProgress.total)} chương...`}
                       {batchProgress.phase === 'translating' &&
@@ -4098,7 +4185,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   <div className="flex flex-wrap items-center gap-2 text-xs text-[#666058] dark:text-[#9D978E] tabular-nums pl-6">
                     <span>
                       Tiến độ:{' '}
-                      <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                      <strong className="text-[var(--ink)]">
                         {batchProgress.done}/{batchProgress.total} chương
                       </strong>
                     </span>
@@ -4128,7 +4215,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     {batchProgress.effectiveWorkers > 1 && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="font-medium text-[#2C5E4F] dark:text-[#6EE7B7]">
+                        <span className="font-medium text-[var(--accent-text)]">
                           {batchProgress.effectiveWorkers}/{batchProgress.targetWorkers} luồng
                         </span>
                       </>
@@ -4162,7 +4249,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     {batchProgress.failed > 0 && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="text-[#9A3412] dark:text-[#FCA5A5] font-medium">
+                        <span className="text-[var(--bad)] font-medium">
                           {batchProgress.failed} lỗi
                         </span>
                       </>
@@ -4174,10 +4261,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   <span
                     className={`font-display text-3xl font-semibold tabular-nums leading-none ${
                       isError
-                        ? 'text-[#9A3412] dark:text-[#FCA5A5]'
+                        ? 'text-[var(--bad)]'
                         : isPaused
-                        ? 'text-[#57524C] dark:text-[#A8A29B]'
-                        : 'text-[#2C5E4F] dark:text-[#6EE7B7]'
+                        ? 'text-[var(--muted)]'
+                        : 'text-[var(--accent-text)]'
                     }`}
                   >
                     {pct}%
@@ -4189,7 +4276,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                       onClick={() => {
                         cancelRef.current = true;
                       }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md bg-[#9A3412] text-[#FBF9F5] hover:bg-[#7C2D12] transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md bg-[#9A3412] text-[var(--accent-ink)] hover:bg-[#7C2D12] transition-colors cursor-pointer"
                     >
                       <Square className="w-3 h-3 fill-current" />
                       <span>Dừng dịch</span>
@@ -4199,7 +4286,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                       type="button"
                       onClick={() => setBatchProgress(null)}
                       aria-label="Đóng bảng tiến trình"
-                      className="p-1.5 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#666058] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
+                      className="p-1.5 rounded-md border border-[var(--line-2)] text-[#666058] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
                     >
                       <X className="w-4 h-4" />
                     </button>
@@ -4222,7 +4309,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                         ? 'bg-[#9A3412] dark:bg-[#E07A5F]'
                         : isPaused
                         ? 'bg-[#78716C] dark:bg-[#9D978E]'
-                        : 'bg-[#2C5E4F] dark:bg-[#5B9A84]'
+                        : 'bg-[var(--accent)]'
                     }`}
                   />
                 </div>
@@ -4242,13 +4329,13 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                       return (
                         <div
                           key={w.workerId}
-                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[11px] min-w-0"
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-[var(--line-2)] bg-[var(--page)] text-[11px] min-w-0"
                         >
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="font-mono-code font-semibold text-[#2C5E4F] dark:text-[#6EE7B7] shrink-0">
+                            <span className="font-mono-code font-semibold text-[var(--accent-text)] shrink-0">
                               {label}
                             </span>
-                            <span className="truncate text-[#1C1917] dark:text-[#EAE6DF]">
+                            <span className="truncate text-[var(--ink)]">
                               {w.chapterTitle}
                             </span>
                           </div>
@@ -4266,9 +4353,9 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     {batchProgress.steps.map((step, sIdx) => {
                       const colorClass =
                         step.status === 'done'
-                          ? 'bg-[#2C5E4F] dark:bg-[#5B9A84]'
+                          ? 'bg-[var(--accent)]'
                           : step.status === 'running' || step.status === 'cleaning'
-                          ? 'bg-[#2C5E4F]/55 dark:bg-[#6EE7B7]/70'
+                          ? 'bg-[var(--accent)]/55 dark:bg-[#6EE7B7]/70'
                           : step.status === 'error'
                           ? 'bg-[#9A3412] dark:bg-[#E07A5F]'
                           : 'bg-[#DDD6C8] dark:bg-[#2B302E]';
@@ -4320,11 +4407,11 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                       ? (batchTokenStats.calls / batchProgress.done).toFixed(2)
                       : null;
                   return (
-                    <div className="pt-2 border-t border-[#E3DDD1] dark:border-[#232725] space-y-2 text-[11px]">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[#57524C] dark:text-[#A8A29B] tabular-nums">
+                    <div className="pt-2 border-t border-[var(--line)] space-y-2 text-[11px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--muted)] tabular-nums">
                         <span>
                           Ước tính token:{' '}
-                          <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                          <strong className="text-[var(--ink)]">
                             ~{batchTokenStats.inputTokens.toLocaleString()} vào / ~
                             {batchTokenStats.outputTokens.toLocaleString()} ra
                           </strong>{' '}
@@ -4332,7 +4419,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                           {avgReqPerChapter !== null && (
                             <>
                               {' '}· TB{' '}
-                              <strong className="text-[#2C5E4F] dark:text-[#6EE7B7]">
+                              <strong className="text-[var(--accent-text)]">
                                 {avgReqPerChapter} req/chương
                               </strong>
                             </>
@@ -4348,7 +4435,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                                 </span>
                               )}
                               {exhaustedActiveCount > 0 && (
-                                <span className="text-[#9A3412] dark:text-[#FCA5A5] font-medium">
+                                <span className="text-[var(--bad)] font-medium">
                                   Hết RPD ngày: {exhaustedActiveCount} key
                                 </span>
                               )}
@@ -4356,7 +4443,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                           )}
                           <span>
                             Chi phí ước tính:{' '}
-                            <strong className="text-[#2C5E4F] dark:text-[#6EE7B7]">
+                            <strong className="text-[var(--accent-text)]">
                               ~$
                               {(
                                 (batchTokenStats.inputTokens * 0.15 +
@@ -4376,10 +4463,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                               title={log.message || log.status}
                               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono-code text-[10px] border ${
                                 log.status === 'success'
-                                  ? 'border-[#2C5E4F]/30 bg-[#2C5E4F]/8 text-[#2C5E4F] dark:text-[#6EE7B7]'
+                                  ? 'border-[var(--accent)]/30 bg-[var(--accent)]/8 text-[var(--accent-text)]'
                                   : log.rateLimited
                                   ? 'border-[#B45309]/35 bg-[#B45309]/10 text-[#B45309] dark:text-[#FDBA74]'
-                                  : 'border-[#9A3412]/35 bg-[#9A3412]/10 text-[#9A3412] dark:text-[#FCA5A5]'
+                                  : 'border-[#9A3412]/35 bg-[#9A3412]/10 text-[var(--bad)]'
                               }`}
                             >
                               <span>{log.maskedKey}</span>
@@ -4408,12 +4495,12 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
         })()}
 
       {notice && !batchProgress && (
-        <div className="px-4 py-2.5 text-xs rounded-md border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-[#2C5E4F] dark:text-[#6EE7B7]">
+        <div className="px-4 py-2.5 text-xs rounded-md border border-[var(--accent)]/30 bg-[var(--accent)]/5 text-[var(--accent-text)]">
           {notice}
         </div>
       )}
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-md border border-[#9A3412]/30 bg-[#9A3412]/5 text-[#9A3412] dark:text-[#FCA5A5]">
+        <div className="px-4 py-2.5 text-xs rounded-md border border-[#9A3412]/30 bg-[#9A3412]/5 text-[var(--bad)]">
           {errorMsg}
         </div>
       )}
@@ -4422,10 +4509,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
         <div
           className={`px-4 py-2.5 rounded-md border text-xs flex items-center justify-between gap-3 ${
             autoSyncBanner.status === 'syncing'
-              ? 'border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-[#2C5E4F] dark:text-[#6EE7B7]'
+              ? 'border-[var(--accent)]/30 bg-[var(--accent)]/5 text-[var(--accent-text)]'
               : autoSyncBanner.status === 'ok'
-              ? 'border-[#2C5E4F]/40 bg-[#2C5E4F]/10 text-[#2C5E4F] dark:text-[#6EE7B7]'
-              : 'border-[#9A3412]/35 bg-[#9A3412]/5 text-[#9A3412] dark:text-[#FCA5A5]'
+              ? 'border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--accent-text)]'
+              : 'border-[#9A3412]/35 bg-[#9A3412]/5 text-[var(--bad)]'
           }`}
         >
           <div className="flex items-center gap-2 min-w-0">
@@ -4455,9 +4542,9 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
         checkpoint &&
         checkpoint.novelId === novel.id &&
         (checkpoint.pendingChapterIds.length > 0 || checkpoint.failedChapterIds.length > 0) && (
-          <div className="p-4 rounded-md border border-[#2C5E4F]/35 dark:border-[#5B9A84]/40 bg-[#F5F1E8] dark:bg-[#141715] flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="p-4 rounded-md border border-[var(--accent)]/35 bg-[var(--card-2)] flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="space-y-0.5">
-              <div className="font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+              <div className="font-semibold text-[var(--ink)]">
                 Phát hiện phiên dịch hàng loạt chưa hoàn tất cho &ldquo;{novel.title}&rdquo;
               </div>
               <div className="text-[#666058] dark:text-[#9D978E] tabular-nums">
@@ -4471,7 +4558,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleStartBatchTranslation(checkpoint.pendingChapterIds)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#5B9A84] dark:text-[#0D0F0E] font-medium whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[var(--accent)] text-[var(--accent-ink)] font-medium whitespace-nowrap cursor-pointer"
                 >
                   <Play className="w-3 h-3 fill-current" />
                   <span>Dịch tiếp {checkpoint.pendingChapterIds.length} chương còn lại</span>
@@ -4481,7 +4568,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleStartBatchTranslation(checkpoint.failedChapterIds)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[#9A3412] text-[#FBF9F5] dark:bg-[#E07A5F] dark:text-[#0D0F0E] font-medium whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[#9A3412] text-[var(--accent-ink)] dark:bg-[#E07A5F]  font-medium whitespace-nowrap cursor-pointer"
                 >
                   <RotateCcw className="w-3 h-3" />
                   <span>Thử lại {checkpoint.failedChapterIds.length} chương lỗi</span>
@@ -4490,7 +4577,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
               <button
                 type="button"
                 onClick={() => saveCheckpoint(null)}
-                className="px-3 py-1.5 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#666058] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
+                className="px-3 py-1.5 rounded-md border border-[var(--line-2)] text-[#666058] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
               >
                 Xóa tiến trình
               </button>
@@ -4500,15 +4587,15 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
 
       {/* Chapter Queue Table & Live Output Preview */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <section className="lg:col-span-7 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#111412] overflow-hidden">
+        <section className="lg:col-span-7 rounded-md border border-[var(--line)] bg-[var(--card)] dark:bg-[#111412] overflow-hidden">
           {/* Header Row 1: Quick Selection & Batch Translate CTA */}
-          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8] dark:bg-[#161A18]">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-[var(--line)] bg-[var(--card-2)] dark:bg-[#161A18]">
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <button
                 type="button"
                 disabled={isBatchRunning}
                 onClick={selectUntranslated}
-                className="px-2.5 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer"
+                className="px-2.5 py-1 rounded border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer"
               >
                 Chưa dịch
               </button>
@@ -4516,7 +4603,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                 type="button"
                 disabled={isBatchRunning}
                 onClick={selectWithLeftover}
-                className="px-2.5 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#9A3412] dark:text-[#E07A5F] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer"
+                className="px-2.5 py-1 rounded border border-[var(--line-2)] text-[#9A3412] dark:text-[#E07A5F] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer"
               >
                 Còn Hán tự sót
               </button>
@@ -4524,7 +4611,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                 type="button"
                 disabled={isBatchRunning}
                 onClick={selectAllWithRaw}
-                className="px-2.5 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer"
+                className="px-2.5 py-1 rounded border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer"
               >
                 Chọn tất cả
               </button>
@@ -4532,7 +4619,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                 type="button"
                 disabled={isBatchRunning}
                 onClick={invertVisibleSelection}
-                className="px-2.5 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer"
+                className="px-2.5 py-1 rounded border border-[var(--line-2)] text-[var(--muted)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer"
               >
                 Đảo chọn
               </button>
@@ -4540,7 +4627,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                 type="button"
                 disabled={isBatchRunning || selectedChapterIds.size === 0}
                 onClick={() => setSelectedChapterIds(new Set())}
-                className="px-2.5 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#666058] dark:text-[#9D978E] disabled:opacity-45 cursor-pointer"
+                className="px-2.5 py-1 rounded border border-[var(--line-2)] text-[#666058] dark:text-[#9D978E] disabled:opacity-45 cursor-pointer"
               >
                 Bỏ chọn
               </button>
@@ -4553,7 +4640,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   disabled={isBatchRunning || extractingTerms}
                   onClick={() => void handleExtractTermsFromRaw()}
                   title="Dùng AI quét trước các chương Raw đã chọn (hoặc 3 chương chưa dịch đầu) để rút trích tên nhân vật, cảnh giới, tông môn vào Từ điển"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[#2C5E4F]/45 text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/10 disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[var(--accent)]/45 text-[var(--accent-text)] hover:bg-[var(--accent)]/10 disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {extractingTerms ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -4570,7 +4657,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                 value={concurrency}
                 onChange={(e) => updateConcurrency(Number(e.target.value))}
                 title="Chọn số chương dịch song song cùng lúc"
-                className="px-2 py-2 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] disabled:opacity-45 cursor-pointer"
+                className="px-2 py-2 text-xs rounded-md border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] disabled:opacity-45 cursor-pointer"
               >
                 <option value={1}>1 luồng</option>
                 <option value={2}>2 luồng</option>
@@ -4584,7 +4671,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                 type="button"
                 disabled={isBatchRunning || selectedChapterIds.size === 0}
                 onClick={() => void handleStartBatchTranslation()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] disabled:opacity-45 dark:bg-[#5B9A84] dark:text-[#0D0F0E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] disabled:opacity-45 dark:bg-[#5B9A84]  transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
                 <span className="tabular-nums">
@@ -4595,9 +4682,9 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
           </div>
 
           {showExtractedPanel && extractedTerms.length > 0 && (
-            <div className="px-5 py-4 border-b border-[#E3DDD1] dark:border-[#232725] bg-[#2C5E4F]/[0.04] space-y-3">
+            <div className="px-5 py-4 border-b border-[var(--line)] bg-[var(--accent)]/[0.04] space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                <div className="font-semibold text-[var(--ink)]">
                   AI đề xuất {extractedTerms.length} tên riêng &amp; cảnh giới từ Raw (đã chọn{' '}
                   {extractedTerms.filter((t) => t.selected).length})
                 </div>
@@ -4610,14 +4697,14 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                         return prev.map((item) => ({ ...item, selected: !allOn }));
                       })
                     }
-                    className="px-2.5 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[11px] text-[#57524C] dark:text-[#A8A29B] cursor-pointer"
+                    className="px-2.5 py-1 rounded border border-[var(--line-2)] text-[11px] text-[var(--muted)] cursor-pointer"
                   >
                     Đảo chọn tất cả
                   </button>
                   <button
                     type="button"
                     onClick={handleCommitExtractedTerms}
-                    className="px-3 py-1 rounded bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#5B9A84] dark:text-[#0D0F0E] text-[11px] font-semibold cursor-pointer"
+                    className="px-3 py-1 rounded bg-[var(--accent)] text-[var(--accent-ink)] text-[11px] font-semibold cursor-pointer"
                   >
                     Thêm vào Từ điển ({extractedTerms.filter((t) => t.selected).length})
                   </button>
@@ -4638,8 +4725,8 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     key={`${term.hanzi}-${idx}`}
                     className={`flex items-center gap-2 p-2 rounded border text-xs ${
                       term.selected
-                        ? 'border-[#2C5E4F]/40 bg-[#FBF9F5] dark:bg-[#141715]'
-                        : 'border-[#E3DDD1] dark:border-[#232725] opacity-60 bg-[#F5F1E8]/50 dark:bg-[#0F1210]'
+                        ? 'border-[var(--accent)]/40 bg-[var(--card)]'
+                        : 'border-[var(--line)] opacity-60 bg-[#F5F1E8]/50 dark:bg-[#0F1210]'
                     }`}
                   >
                     <input
@@ -4652,7 +4739,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                           )
                         )
                       }
-                      className="rounded accent-[#2C5E4F] shrink-0"
+                      className="rounded accent-[var(--accent)] shrink-0"
                     />
                     <span className="font-semibold text-[#9A3412] dark:text-[#E07A5F] shrink-0">
                       {term.hanzi}
@@ -4667,7 +4754,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                           )
                         )
                       }
-                      className="min-w-0 flex-1 px-1.5 py-0.5 rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-transparent text-[#1C1917] dark:text-[#EAE6DF] text-xs"
+                      className="min-w-0 flex-1 px-1.5 py-0.5 rounded border border-[var(--line-2)] bg-transparent text-[var(--ink)] text-xs"
                     />
                     <select
                       value={term.category}
@@ -4680,7 +4767,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                           )
                         )
                       }
-                      className="px-1 py-0.5 rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[10.5px] text-[#57524C] dark:text-[#A8A29B] shrink-0"
+                      className="px-1 py-0.5 rounded border border-[var(--line-2)] bg-[var(--card)] text-[10.5px] text-[var(--muted)] shrink-0"
                     >
                       <option value="Nhân Vật">Nhân Vật</option>
                       <option value="Cảnh Giới">Cảnh Giới</option>
@@ -4695,7 +4782,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
           )}
 
           {/* Header Row 2: Sorting, Status Filtering & Search */}
-          <div className="px-5 py-3 border-b border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#121513] space-y-2.5">
+          <div className="px-5 py-3 border-b border-[var(--line)] bg-[var(--card)] dark:bg-[#121513] space-y-2.5">
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
               <div className="sm:col-span-5 flex items-center gap-1.5">
                 <select
@@ -4703,7 +4790,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   disabled={isBatchRunning}
                   value={sortMode}
                   onChange={(e) => setSortMode(e.target.value as ChapterSortMode)}
-                  className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#F5F1E8]/60 dark:bg-[#171B19] text-[#1C1917] dark:text-[#EAE6DF]"
+                  className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[var(--line-2)] bg-[#F5F1E8]/60 dark:bg-[#171B19] text-[var(--ink)]"
                 >
                   {CHAPTER_SORT_OPTIONS.map((opt) => (
                     <option key={opt.id} value={opt.id}>
@@ -4717,7 +4804,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   onClick={handleToggleSortDirection}
                   title="Đảo chiều sắp xếp"
                   aria-label="Đảo chiều sắp xếp"
-                  className="p-1.5 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#F5F1E8]/60 dark:bg-[#171B19] text-[#57524C] dark:text-[#A8A29B] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] disabled:opacity-45 cursor-pointer shrink-0"
+                  className="p-1.5 rounded-md border border-[var(--line-2)] bg-[#F5F1E8]/60 dark:bg-[#171B19] text-[var(--muted)] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] disabled:opacity-45 cursor-pointer shrink-0"
                 >
                   <ArrowUpDown className="w-3.5 h-3.5" />
                 </button>
@@ -4728,7 +4815,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   aria-label="Lọc trạng thái chương"
                   value={filterStatus}
                   onChange={(e) => setFilterStatus(e.target.value as ChapterFilterStatus)}
-                  className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#F5F1E8]/60 dark:bg-[#171B19] text-[#1C1917] dark:text-[#EAE6DF]"
+                  className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[var(--line-2)] bg-[#F5F1E8]/60 dark:bg-[#171B19] text-[var(--ink)]"
                 >
                   {CHAPTER_FILTER_OPTIONS.map((opt) => (
                     <option key={opt.id} value={opt.id}>
@@ -4745,7 +4832,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   value={queueSearch}
                   onChange={(e) => setQueueSearch(e.target.value)}
                   placeholder="Tìm số hoặc tên chương..."
-                  className="w-full pl-8 pr-7 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#F5F1E8]/60 dark:bg-[#171B19] text-[#1C1917] dark:text-[#EAE6DF]"
+                  className="w-full pl-8 pr-7 py-1.5 text-xs rounded-md border border-[var(--line-2)] bg-[#F5F1E8]/60 dark:bg-[#171B19] text-[var(--ink)]"
                 />
                 {queueSearch && (
                   <button
@@ -4763,7 +4850,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
             {/* Header Row 3: Fast Range Expression Selector */}
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <div className="relative flex-1 min-w-[210px]">
-                <Hash className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#6EE7B7] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Hash className="w-3.5 h-3.5 text-[var(--accent-text)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   disabled={isBatchRunning}
@@ -4776,17 +4863,17 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     }
                   }}
                   placeholder="Chọn nhanh khoảng chương (VD: 1-50, 68, 80-)"
-                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF] disabled:opacity-50"
+                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)] disabled:opacity-50"
                 />
               </div>
 
-              <label className="inline-flex items-center gap-1.5 text-[11px] text-[#57524C] dark:text-[#A8A29B] cursor-pointer select-none whitespace-nowrap">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--muted)] cursor-pointer select-none whitespace-nowrap">
                 <input
                   type="checkbox"
                   disabled={isBatchRunning}
                   checked={rangeOnlyUntranslated}
                   onChange={(e) => setRangeOnlyUntranslated(e.target.checked)}
-                  className="rounded accent-[#2C5E4F]"
+                  className="rounded accent-[var(--accent)]"
                 />
                 <span>Chỉ chưa dịch</span>
               </label>
@@ -4796,7 +4883,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   type="button"
                   disabled={isBatchRunning || !rangeInput.trim()}
                   onClick={() => applyRangeSelection('replace')}
-                  className="px-2.5 py-1.5 text-xs font-medium rounded-md bg-[#2C5E4F]/10 dark:bg-[#5B9A84]/20 text-[#2C5E4F] dark:text-[#6EE7B7] border border-[#2C5E4F]/30 hover:bg-[#2C5E4F]/15 disabled:opacity-45 cursor-pointer"
+                  className="px-2.5 py-1.5 text-xs font-medium rounded-md bg-[var(--accent)]/12 text-[var(--accent-text)] border border-[var(--accent)]/30 hover:bg-[var(--accent)]/15 disabled:opacity-45 cursor-pointer"
                 >
                   Chọn khoảng
                 </button>
@@ -4805,7 +4892,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   disabled={isBatchRunning || !rangeInput.trim()}
                   onClick={() => applyRangeSelection('add')}
                   title="Cộng thêm khoảng chương này vào danh sách đã chọn"
-                  className="px-2 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer"
+                  className="px-2 py-1.5 text-xs rounded-md border border-[var(--line-2)] text-[var(--ink)] hover:bg-[#F3EFE6] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer"
                 >
                   + Thêm
                 </button>
@@ -4814,7 +4901,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   disabled={isBatchRunning || !rangeInput.trim()}
                   onClick={() => applyRangeSelection('remove')}
                   title="Loại bỏ khoảng chương này khỏi danh sách đã chọn"
-                  className="px-2 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#666058] dark:text-[#9D978E] hover:bg-[#F3EFE6] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer"
+                  className="px-2 py-1.5 text-xs rounded-md border border-[var(--line-2)] text-[#666058] dark:text-[#9D978E] hover:bg-[#F3EFE6] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer"
                 >
                   - Bỏ
                 </button>
@@ -4831,11 +4918,11 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
 
               {rangePreview ? (
                 rangePreview.valid ? (
-                  <span className="text-[#2C5E4F] dark:text-[#6EE7B7] font-medium">
+                  <span className="text-[var(--accent-text)] font-medium">
                     Khớp {rangePreview.matchedIds.length} chương hợp lệ (nhấn Enter để chọn)
                   </span>
                 ) : (
-                  <span className="text-[#9A3412] dark:text-[#FCA5A5]">{rangePreview.error}</span>
+                  <span className="text-[var(--bad)]">{rangePreview.error}</span>
                 )
               ) : (
                 <span>Mẹo: Giữ Shift + Click ô tick để chọn liền một đoạn chương</span>
@@ -4854,7 +4941,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                       setFilterStatus('all');
                       setQueueSearch('');
                     }}
-                    className="text-[#2C5E4F] dark:text-[#6EE7B7] hover:underline cursor-pointer"
+                    className="text-[var(--accent-text)] hover:underline cursor-pointer"
                   >
                     Đặt lại bộ lọc &amp; tìm kiếm
                   </button>
@@ -4872,7 +4959,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   <div
                     key={ch.id}
                     className={`flex items-center justify-between gap-3 px-5 py-3 text-sm [content-visibility:auto] [contain-intrinsic-size:auto_64px] ${
-                      isRunning ? 'bg-[#2C5E4F]/5 dark:bg-[#5B9A84]/10' : ''
+                      isRunning ? 'bg-[var(--accent)]/12' : ''
                     }`}
                   >
                     <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -4888,10 +4975,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                           shiftHeldRef.current = false;
                           handleToggleChapterClick(ch.id, useShift);
                         }}
-                        className="rounded accent-[#2C5E4F] cursor-pointer"
+                        className="rounded accent-[var(--accent)] cursor-pointer"
                       />
                       <div className="min-w-0 flex-1">
-                        <div className="font-medium text-[#1C1917] dark:text-[#EAE6DF] truncate">
+                        <div className="font-medium text-[var(--ink)] truncate">
                           {ch.title}
                         </div>
                         <div className="flex flex-wrap items-center gap-2 text-xs text-[#666058] dark:text-[#9D978E] tabular-nums">
@@ -4904,7 +4991,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                           </span>
                           <span aria-hidden="true">·</span>
                           {isRunning ? (
-                            <span className="text-[#2C5E4F] dark:text-[#6EE7B7] font-medium">
+                            <span className="text-[var(--accent-text)] font-medium">
                               {batchProgress?.phase === 'cleaning'
                                 ? batchProgress.statusDetail || 'Đang làm sạch văn bản...'
                                 : batchProgress && batchProgress.totalChunks > 1
@@ -4912,7 +4999,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                                 : 'Đang dịch...'}
                             </span>
                           ) : err ? (
-                            <span className="text-[#9A3412] dark:text-[#FCA5A5] truncate max-w-[220px]">
+                            <span className="text-[var(--bad)] truncate max-w-[220px]">
                               Lỗi: {err}
                             </span>
                           ) : !metric?.hasTrans ? (
@@ -4922,7 +5009,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                               Đã dịch · Còn {metric.leftoverCount} Hán tự sót
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 text-[#2C5E4F] dark:text-[#6EE7B7]">
+                            <span className="inline-flex items-center gap-1 text-[var(--accent-text)]">
                               <CheckCircle2 className="w-3 h-3" />
                               <span>Thuần Việt (0 sót)</span>
                             </span>
@@ -4935,7 +5022,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onOpenChapter(novel.id, ch.id, 'auditor')}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:text-[#9A3412] cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--line-2)] text-[var(--muted)] hover:text-[#9A3412] cursor-pointer"
                       >
                         <SearchCheck className="w-3 h-3" />
                         <span>Rà soát</span>
@@ -4943,7 +5030,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onOpenChapter(novel.id, ch.id, 'reader')}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#2C5E4F] dark:text-[#5B9A84] cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--line-2)] text-[var(--accent-text)] cursor-pointer"
                       >
                         <BookOpen className="w-3 h-3" />
                         <span>Đọc</span>
@@ -4954,11 +5041,11 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
               })
             )}
             {remainingQueueCount > 0 && (
-              <div className="px-5 py-3 text-center bg-[#F7F4EE]/60 dark:bg-[#141715]/60">
+              <div className="px-5 py-3 text-center bg-[var(--card-2)]/60">
                 <button
                   type="button"
                   onClick={() => setVisibleQueueLimit((prev) => prev + 120)}
-                  className="px-4 py-1.5 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#161A18] text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#F1EDE4] dark:hover:bg-[#1E2320] cursor-pointer"
+                  className="px-4 py-1.5 text-xs font-medium rounded-md border border-[var(--line-2)] bg-[var(--card)] dark:bg-[#161A18] text-[var(--accent-text)] hover:bg-[#F1EDE4] dark:hover:bg-[#1E2320] cursor-pointer"
                 >
                   Hiển thị thêm ({remainingQueueCount} chương còn lại)
                 </button>
@@ -4968,10 +5055,10 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
         </section>
 
         {/* Right Pane: Live Translation Preview / Compare */}
-        <section className="lg:col-span-5 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#111412] overflow-hidden">
-          <div className="px-5 py-3 border-b border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8] dark:bg-[#161A18] flex flex-wrap items-center justify-between gap-2">
+        <section className="lg:col-span-5 rounded-md border border-[var(--line)] bg-[var(--card)] dark:bg-[#111412] overflow-hidden">
+          <div className="px-5 py-3 border-b border-[var(--line)] bg-[var(--card-2)] dark:bg-[#161A18] flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
-              <h2 className="text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF] truncate">
+              <h2 className="text-xs font-semibold text-[var(--ink)] truncate">
                 {lastPreview
                   ? `Bản dịch vừa hoàn tất: ${lastPreview.title}`
                   : 'Xem trước bản dịch vừa tạo'}
@@ -4992,7 +5079,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     type="button"
                     disabled={suggestingTerms}
                     onClick={() => void handleSuggestGlossaryTerms()}
-                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-[#2C5E4F]/35 text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/10 disabled:opacity-50 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-[var(--accent)]/35 text-[var(--accent-text)] hover:bg-[var(--accent)]/10 disabled:opacity-50 cursor-pointer"
                   >
                     {suggestingTerms ? (
                       <Loader2 className="w-3 h-3 animate-spin" />
@@ -5006,7 +5093,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                   <button
                     type="button"
                     onClick={handleQuickStripHanziPreview}
-                    className="px-2 py-1 text-[11px] font-medium rounded border border-[#9A3412]/35 text-[#9A3412] dark:text-[#FCA5A5] hover:bg-[#9A3412]/10 cursor-pointer"
+                    className="px-2 py-1 text-[11px] font-medium rounded border border-[#9A3412]/35 text-[var(--bad)] hover:bg-[#9A3412]/10 cursor-pointer"
                   >
                     Lọc ngoặc Hán tự
                   </button>
@@ -5021,7 +5108,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                         lastPreview.leftoverCount > 0 ? 'auditor' : 'reader'
                       )
                     }
-                    className="px-2 py-1 text-[11px] font-medium rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1F2421] cursor-pointer"
+                    className="px-2 py-1 text-[11px] font-medium rounded border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] dark:hover:bg-[#1F2421] cursor-pointer"
                   >
                     {lastPreview.leftoverCount > 0 ? 'Mở Rà soát' : 'Đọc ngay'}
                   </button>
@@ -5032,7 +5119,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     onClick={() => setPreviewMode('translated')}
                     className={`px-2 py-0.5 text-[11px] font-medium rounded cursor-pointer ${
                       previewMode === 'translated'
-                        ? 'bg-[#FBF9F5] dark:bg-[#2A302C] text-[#1C1917] dark:text-[#EAE6DF]'
+                        ? 'bg-[var(--card)] dark:bg-[#2A302C] text-[var(--ink)]'
                         : 'text-[#666058] dark:text-[#9D978E]'
                     }`}
                   >
@@ -5043,7 +5130,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     onClick={() => setPreviewMode('compare')}
                     className={`px-2 py-0.5 text-[11px] font-medium rounded cursor-pointer ${
                       previewMode === 'compare'
-                        ? 'bg-[#FBF9F5] dark:bg-[#2A302C] text-[#1C1917] dark:text-[#EAE6DF]'
+                        ? 'bg-[var(--card)] dark:bg-[#2A302C] text-[var(--ink)]'
                         : 'text-[#666058] dark:text-[#9D978E]'
                     }`}
                   >
@@ -5055,9 +5142,9 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
           </div>
 
           {suggestedTerms.length > 0 && onAddGlossaryEntry && (
-            <div className="px-5 py-3 border-b border-[#E3DDD1] dark:border-[#232725] bg-[#2C5E4F]/5 space-y-2">
+            <div className="px-5 py-3 border-b border-[var(--line)] bg-[var(--accent)]/5 space-y-2">
               <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-[#2C5E4F] dark:text-[#6EE7B7]">
+                <span className="font-semibold text-[var(--accent-text)]">
                   Thuật ngữ AI gợi ý ({suggestedTerms.filter((t) => !t.added).length} mới)
                 </span>
                 <button
@@ -5071,7 +5158,7 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     setSuggestedTerms((prev) => prev.map((t) => ({ ...t, added: true })));
                     setNotice(`Đã thêm ${suggestedTerms.length} thuật ngữ vào từ điển của "${novel.title}".`);
                   }}
-                  className="px-2.5 py-1 text-[11px] font-semibold rounded bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#5B9A84] dark:text-[#0D0F0E] cursor-pointer"
+                  className="px-2.5 py-1 text-[11px] font-semibold rounded bg-[var(--accent)] text-[var(--accent-ink)] cursor-pointer"
                 >
                   Thêm tất cả
                 </button>
@@ -5090,8 +5177,8 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     }}
                     className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] rounded-full border cursor-pointer disabled:opacity-55 ${
                       term.added
-                        ? 'border-[#2C5E4F]/25 bg-[#2C5E4F]/10 text-[#2C5E4F] dark:text-[#6EE7B7]'
-                        : 'border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#161A18] hover:border-[#2C5E4F]'
+                        ? 'border-[var(--accent)]/25 bg-[var(--accent)]/10 text-[var(--accent-text)]'
+                        : 'border-[var(--line-2)] bg-[var(--card)] dark:bg-[#161A18] hover:border-[#2C5E4F]'
                     }`}
                   >
                     <span className="font-medium">{term.hanzi}</span>
@@ -5116,15 +5203,15 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
                     <div className="font-semibold text-[#666058] dark:text-[#9D978E]">
                       Bản gốc tiếng Trung (Raw)
                     </div>
-                    <div className="p-3 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/50 dark:bg-[#141715] leading-relaxed text-[#57524C] dark:text-[#A8A29B] whitespace-pre-wrap max-h-52 overflow-y-auto">
+                    <div className="p-3 rounded-md border border-[var(--line)] bg-[var(--card-2)]/50 leading-relaxed text-[var(--muted)] whitespace-pre-wrap max-h-52 overflow-y-auto">
                       {lastPreview.rawText}
                     </div>
                   </div>
                   <div className="space-y-1">
-                    <div className="font-semibold text-[#2C5E4F] dark:text-[#6EE7B7]">
+                    <div className="font-semibold text-[var(--accent-text)]">
                       Bản dịch tiếng Việt
                     </div>
-                    <div className="font-display text-[17px] leading-[1.8] text-[#1C1917] dark:text-[#EAE6DF] whitespace-pre-wrap">
+                    <div className="font-display text-[17px] leading-[1.8] text-[var(--ink)] whitespace-pre-wrap">
                       {lastPreview.translatedText}
                     </div>
                   </div>

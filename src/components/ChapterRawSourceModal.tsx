@@ -264,9 +264,9 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
     >
       <div className="w-full max-w-6xl h-[100dvh] sm:h-[min(92dvh,860px)] flex flex-col rounded-none sm:rounded-[22px] border-0 sm:border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="px-4 sm:px-6 py-3 sm:py-3.5 border-b border-[#E3DDD1] dark:border-[#232725] flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-6 py-3 sm:py-3.5 border-b border-[var(--line)] flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs text-[#2C5E4F] dark:text-[#5B9A84] font-medium min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs text-[var(--accent-text)] font-medium min-w-0">
               <Database className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">Nguồn Dữ Liệu Chung Supabase</span>
               <span aria-hidden="true" className="hidden sm:inline">·</span>
@@ -284,7 +284,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
             </div>
             <h2
               id="chapter-raw-modal-title"
-              className="font-display text-lg sm:text-2xl font-semibold text-[#1C1917] dark:text-[#EAE6DF] truncate leading-snug"
+              className="font-display text-lg sm:text-2xl font-semibold text-[var(--ink)] truncate leading-snug"
             >
               Kho Truyện Raw Từ Website Nguồn
             </h2>
@@ -297,7 +297,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
               disabled={loadingList || importing}
               aria-label="Làm mới danh sách"
               title="Làm mới"
-              className="inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E] transition-colors cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md border border-[var(--line-2)] hover:bg-[var(--card-2)]  transition-colors cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingList ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">Làm mới</span>
@@ -306,7 +306,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Đóng"
-              className="p-1.5 rounded-md text-[#666058] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E] cursor-pointer"
+              className="p-1.5 rounded-md text-[#666058] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] hover:bg-[var(--card-2)]  cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -315,7 +315,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
 
         {/* Mobile / Small Window Pane Switcher (< lg) */}
         <div
-          className="lg:hidden grid grid-cols-2 border-b border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/70 dark:bg-[#111412] shrink-0"
+          className="lg:hidden grid grid-cols-2 border-b border-[var(--line)] bg-[#F5F1E8]/70 dark:bg-[#111412] shrink-0"
           role="tablist"
           aria-label="Chuyển đổi danh sách và cấu hình nhập"
         >
@@ -326,14 +326,14 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
             onClick={() => setMobilePane('list')}
             className={`relative flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium transition-colors cursor-pointer ${
               mobilePane === 'list'
-                ? 'text-[#2C5E4F] dark:text-[#6EE7B7] bg-[var(--card)]'
+                ? 'text-[var(--accent-text)] bg-[var(--card)]'
                 : 'text-[#666058] dark:text-[#9D978E]'
             }`}
           >
             <List className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">Nguồn ({rawNovels.length})</span>
             {mobilePane === 'list' && (
-              <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[#2C5E4F] dark:bg-[#5B9A84]" />
+              <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[var(--accent)]" />
             )}
           </button>
           <button
@@ -343,7 +343,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
             onClick={() => setMobilePane('config')}
             className={`relative flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium transition-colors cursor-pointer ${
               mobilePane === 'config'
-                ? 'text-[#2C5E4F] dark:text-[#6EE7B7] bg-[var(--card)]'
+                ? 'text-[var(--accent-text)] bg-[var(--card)]'
                 : 'text-[#666058] dark:text-[#9D978E]'
             }`}
           >
@@ -353,7 +353,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
               {selectedRawNovel ? ` · ${estimatedSelectedCount} ch` : ''}
             </span>
             {mobilePane === 'config' && (
-              <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[#2C5E4F] dark:bg-[#5B9A84]" />
+              <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[var(--accent)]" />
             )}
           </button>
         </div>
@@ -366,7 +366,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
               mobilePane === 'list' ? 'flex' : 'hidden lg:flex'
             }`}
           >
-            <div className="p-3 sm:p-4 border-b border-[#E3DDD1] dark:border-[#232725] space-y-2.5 shrink-0">
+            <div className="p-3 sm:p-4 border-b border-[var(--line)] space-y-2.5 shrink-0">
               <div className="flex items-center justify-between gap-2 text-xs text-[#666058] dark:text-[#9D978E]">
                 <span className="tabular-nums truncate">
                   {rawNovels.length} đầu truyện · {totalRawChaptersCount.toLocaleString('vi-VN')} chương raw
@@ -383,7 +383,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Lọc theo slug hoặc tên chương đầu..."
-                  className="w-full pl-8 pr-3 py-2 sm:py-1.5 text-sm sm:text-xs rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#FFFFFF] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF] focus:outline-none focus:border-[#2C5E4F] dark:focus:border-[#5B9A84]"
+                  className="w-full pl-8 pr-3 py-2 sm:py-1.5 text-sm sm:text-xs rounded-md border border-[var(--line)] bg-[#FFFFFF]  text-[var(--ink)] focus:outline-none focus:border-[var(--accent)] dark:focus:border-[#5B9A84]"
                 />
               </div>
             </div>
@@ -391,7 +391,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
             <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-[#EAE4D8] dark:divide-[#1F2422]">
               {loadingList ? (
                 <div className="p-8 text-center text-xs text-[#666058] dark:text-[#9D978E] space-y-2">
-                  <Loader2 className="w-5 h-5 animate-spin mx-auto text-[#2C5E4F] dark:text-[#5B9A84]" />
+                  <Loader2 className="w-5 h-5 animate-spin mx-auto text-[var(--accent-text)]" />
                   <p>Đang quét danh sách truyện từ bảng chapter_raw...</p>
                 </div>
               ) : listError ? (
@@ -434,21 +434,21 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                       }}
                       className={`w-full text-left px-4 py-3 transition-colors cursor-pointer space-y-1 ${
                         isSelected
-                          ? 'bg-[#EFEAE0] dark:bg-[#1C211E]'
-                          : 'hover:bg-[#F5F1E8] dark:hover:bg-[#181C1A]'
+                          ? 'bg-[var(--card-2)] dark:bg-[#1C211E]'
+                          : 'hover:bg-[var(--card-2)] dark:hover:bg-[#181C1A]'
                       }`}
                     >
                       <div className="flex items-baseline justify-between gap-2 min-w-0">
-                        <span className="font-display text-[15px] sm:text-base font-semibold text-[#1C1917] dark:text-[#EAE6DF] truncate min-w-0">
+                        <span className="font-display text-[15px] sm:text-base font-semibold text-[var(--ink)] truncate min-w-0">
                           {linkedNovel ? linkedNovel.title : item.suggestedTitle}
                         </span>
-                        <span className="text-xs font-mono tabular-nums text-[#2C5E4F] dark:text-[#5B9A84] shrink-0">
+                        <span className="text-xs font-mono tabular-nums text-[var(--accent-text)] shrink-0">
                           {item.chapterCount} ch
                         </span>
                       </div>
 
                       {item.firstTitleZh && (
-                        <p className="text-xs text-[#57524C] dark:text-[#A8A29B] truncate">
+                        <p className="text-xs text-[var(--muted)] truncate">
                           Chương đầu: {item.firstTitleZh}
                         </p>
                       )}
@@ -472,7 +472,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                       </div>
 
                       {linkedNovel && (
-                        <p className="text-[11px] text-[#2C5E4F] dark:text-[#5B9A84] font-medium">
+                        <p className="text-[11px] text-[var(--accent-text)] font-medium">
                           Đã liên kết trong Tàng Kinh Các ({linkedNovel.chapters.length} chương)
                         </p>
                       )}
@@ -493,7 +493,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
             <button
               type="button"
               onClick={() => setMobilePane('list')}
-              className="lg:hidden inline-flex items-center gap-1 -mt-1 text-xs font-medium text-[#2C5E4F] dark:text-[#6EE7B7] hover:underline cursor-pointer"
+              className="lg:hidden inline-flex items-center gap-1 -mt-1 text-xs font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
               <span>Chọn truyện khác trong kho nguồn</span>
@@ -505,14 +505,14 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setMobilePane('list')}
-                  className="lg:hidden px-3.5 py-2 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FFFFFF] dark:bg-[#1C211E] cursor-pointer"
+                  className="lg:hidden px-3.5 py-2 text-xs font-medium rounded-md border border-[var(--line-2)] bg-[#FFFFFF] dark:bg-[#1C211E] cursor-pointer"
                 >
                   Xem danh sách nguồn
                 </button>
               </div>
             ) : (
               <>
-                <div className="space-y-1.5 border-b border-[#E3DDD1] dark:border-[#232725] pb-3.5 min-w-0">
+                <div className="space-y-1.5 border-b border-[var(--line)] pb-3.5 min-w-0">
                   <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-1 sm:gap-2 min-w-0">
                     <span className="text-xs font-mono text-[#666058] dark:text-[#9D978E] break-all sm:truncate">
                       slug: {selectedRawNovel.novelSlug}
@@ -524,7 +524,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                       </span>
                     )}
                   </div>
-                  <div className="text-xs text-[#57524C] dark:text-[#A8A29B] tabular-nums">
+                  <div className="text-xs text-[var(--muted)] tabular-nums">
                     Kho nguồn có {selectedRawNovel.chapterCount} chương (từ chương{' '}
                     {selectedRawNovel.minChapterIndex} đến {selectedRawNovel.maxChapterIndex}) ·{' '}
                     {selectedRawNovel.totalWords.toLocaleString('vi-VN')} chữ Hán
@@ -533,16 +533,16 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
 
                 {/* Target Mode */}
                 <div className="space-y-2">
-                  <label className="block text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                  <label className="block text-xs font-medium text-[var(--ink)]">
                     Đích nhập truyện
                   </label>
-                  <div className="grid grid-cols-2 sm:inline-flex w-full sm:w-auto rounded-md border border-[#D6CFC2] dark:border-[#2B302E] p-0.5 bg-[#F3EFE6] dark:bg-[#0D0F0E]">
+                  <div className="grid grid-cols-2 sm:inline-flex w-full sm:w-auto rounded-md border border-[var(--line-2)] p-0.5 bg-[#F3EFE6] ">
                     <button
                       type="button"
                       onClick={() => setMode('new_novel')}
                       className={`px-3 py-2 sm:py-1.5 text-xs font-medium rounded-sm transition-colors cursor-pointer ${
                         mode === 'new_novel'
-                          ? 'bg-[#FFFFFF] dark:bg-[#1C211E] text-[#1C1917] dark:text-[#EAE6DF] shadow-xs'
+                          ? 'bg-[#FFFFFF] dark:bg-[#1C211E] text-[var(--ink)] shadow-xs'
                           : 'text-[#666058] dark:text-[#9D978E]'
                       }`}
                     >
@@ -554,7 +554,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                       onClick={() => setMode('add_chapter')}
                       className={`px-3 py-2 sm:py-1.5 text-xs font-medium rounded-sm transition-colors cursor-pointer disabled:opacity-40 ${
                         mode === 'add_chapter'
-                          ? 'bg-[#FFFFFF] dark:bg-[#1C211E] text-[#1C1917] dark:text-[#EAE6DF] shadow-xs'
+                          ? 'bg-[#FFFFFF] dark:bg-[#1C211E] text-[var(--ink)] shadow-xs'
                           : 'text-[#666058] dark:text-[#9D978E]'
                       }`}
                     >
@@ -566,7 +566,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                 {mode === 'new_novel' ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
                     <div className="sm:col-span-2 space-y-1">
-                      <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B]">
+                      <label className="block text-xs font-medium text-[var(--muted)]">
                         Tên truyện (Tiếng Việt)
                       </label>
                       <input
@@ -574,11 +574,11 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                         value={novelTitle}
                         onChange={(e) => setNovelTitle(e.target.value)}
                         placeholder="Ví dụ: Hỗn Độn Thần Đỉnh..."
-                        className="w-full px-3 py-2 text-sm rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FFFFFF] dark:bg-[#0D0F0E] focus:outline-none focus:border-[#2C5E4F]"
+                        className="w-full px-3 py-2 text-sm rounded-md border border-[var(--line-2)] bg-[#FFFFFF]  focus:outline-none focus:border-[var(--accent)]"
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B]">
+                      <label className="block text-xs font-medium text-[var(--muted)]">
                         Tên gốc truyện (Hán tự — tùy chọn)
                       </label>
                       <input
@@ -586,11 +586,11 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                         value={chineseTitle}
                         onChange={(e) => setChineseTitle(e.target.value)}
                         placeholder="Để trống nếu chưa rõ"
-                        className="w-full px-3 py-2 text-sm sm:text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FFFFFF] dark:bg-[#0D0F0E] focus:outline-none focus:border-[#2C5E4F]"
+                        className="w-full px-3 py-2 text-sm sm:text-xs rounded-md border border-[var(--line-2)] bg-[#FFFFFF]  focus:outline-none focus:border-[var(--accent)]"
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B]">
+                      <label className="block text-xs font-medium text-[var(--muted)]">
                         Tác giả
                       </label>
                       <input
@@ -598,31 +598,31 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                         value={author}
                         onChange={(e) => setAuthor(e.target.value)}
                         placeholder="Chưa rõ tác giả"
-                        className="w-full px-3 py-2 text-sm sm:text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FFFFFF] dark:bg-[#0D0F0E] focus:outline-none focus:border-[#2C5E4F]"
+                        className="w-full px-3 py-2 text-sm sm:text-xs rounded-md border border-[var(--line-2)] bg-[#FFFFFF]  focus:outline-none focus:border-[var(--accent)]"
                       />
                     </div>
                     <div className="sm:col-span-2 space-y-1">
-                      <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B]">
+                      <label className="block text-xs font-medium text-[var(--muted)]">
                         Thể loại / Cảnh giới
                       </label>
                       <input
                         type="text"
                         value={realmTag}
                         onChange={(e) => setRealmTag(e.target.value)}
-                        className="w-full px-3 py-2 text-sm sm:text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FFFFFF] dark:bg-[#0D0F0E] focus:outline-none focus:border-[#2C5E4F]"
+                        className="w-full px-3 py-2 text-sm sm:text-xs rounded-md border border-[var(--line-2)] bg-[#FFFFFF]  focus:outline-none focus:border-[var(--accent)]"
                       />
                     </div>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
                     <div className="space-y-1 min-w-0">
-                      <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B]">
+                      <label className="block text-xs font-medium text-[var(--muted)]">
                         Chọn truyện đích
                       </label>
                       <select
                         value={existingNovelId}
                         onChange={(e) => setExistingNovelId(e.target.value)}
-                        className="w-full px-3 py-2 text-sm sm:text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FFFFFF] dark:bg-[#0D0F0E] focus:outline-none focus:border-[#2C5E4F]"
+                        className="w-full px-3 py-2 text-sm sm:text-xs rounded-md border border-[var(--line-2)] bg-[#FFFFFF]  focus:outline-none focus:border-[var(--accent)]"
                       >
                         {novels.map((n) => (
                           <option key={n.id} value={n.id}>
@@ -632,7 +632,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                       </select>
                     </div>
                     <div className="space-y-1 min-w-0">
-                      <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B]">
+                      <label className="block text-xs font-medium text-[var(--muted)]">
                         Khi gặp chương trùng số
                       </label>
                       <select
@@ -640,7 +640,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                         onChange={(e) =>
                           setDuplicateStrategy(e.target.value as RawDuplicateStrategy)
                         }
-                        className="w-full px-3 py-2 text-sm sm:text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FFFFFF] dark:bg-[#0D0F0E] focus:outline-none focus:border-[#2C5E4F]"
+                        className="w-full px-3 py-2 text-sm sm:text-xs rounded-md border border-[var(--line-2)] bg-[#FFFFFF]  focus:outline-none focus:border-[var(--accent)]"
                       >
                         <option value="skip_duplicates">Bỏ qua chương đã có</option>
                         <option value="overwrite_raw_keep_translation">
@@ -653,12 +653,12 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                 )}
 
                 {/* Chapter Range Selection */}
-                <div className="space-y-3 pt-3 border-t border-[#E3DDD1] dark:border-[#232725]">
+                <div className="space-y-3 pt-3 border-t border-[var(--line)]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                    <label className="text-xs font-medium text-[var(--ink)]">
                       Khoảng chương tải về
                     </label>
-                    <span className="text-xs text-[#2C5E4F] dark:text-[#5B9A84] tabular-nums font-medium">
+                    <span className="text-xs text-[var(--accent-text)] tabular-nums font-medium">
                       Ước tính: {estimatedSelectedCount} chương
                     </span>
                   </div>
@@ -674,7 +674,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                         max={selectedRawNovel.maxChapterIndex}
                         value={fromChapter}
                         onChange={(e) => setFromChapter(Number(e.target.value) || 1)}
-                        className="w-full px-3 py-2 sm:py-1.5 text-sm font-mono tabular-nums rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FFFFFF] dark:bg-[#0D0F0E]"
+                        className="w-full px-3 py-2 sm:py-1.5 text-sm font-mono tabular-nums rounded-md border border-[var(--line-2)] bg-[#FFFFFF] "
                       />
                     </div>
                     <div className="space-y-1">
@@ -687,7 +687,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                         max={selectedRawNovel.maxChapterIndex}
                         value={toChapter}
                         onChange={(e) => setToChapter(Number(e.target.value) || 1)}
-                        className="w-full px-3 py-2 sm:py-1.5 text-sm font-mono tabular-nums rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FFFFFF] dark:bg-[#0D0F0E]"
+                        className="w-full px-3 py-2 sm:py-1.5 text-sm font-mono tabular-nums rounded-md border border-[var(--line-2)] bg-[#FFFFFF] "
                       />
                     </div>
                   </div>
@@ -701,8 +701,8 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                       }}
                       className={`px-2.5 py-1.5 sm:py-1 text-xs rounded-md border cursor-pointer tabular-nums ${
                         isFullNovelRange
-                          ? 'border-[#2C5E4F] dark:border-[#5B9A84] bg-[#2C5E4F]/10 dark:bg-[#5B9A84]/15 text-[#2C5E4F] dark:text-[#6EE7B7] font-medium'
-                          : 'border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E]'
+                          ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent-text)] font-medium'
+                          : 'border-[var(--line-2)] hover:bg-[var(--card-2)] '
                       }`}
                     >
                       Toàn bộ ({selectedRawNovel.chapterCount} chương)
@@ -714,7 +714,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                         setFromChapter(start);
                         setToChapter(Math.min(selectedRawNovel.maxChapterIndex, start + 199));
                       }}
-                      className="px-2.5 py-1.5 sm:py-1 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E] cursor-pointer"
+                      className="px-2.5 py-1.5 sm:py-1 text-xs rounded-md border border-[var(--line-2)] hover:bg-[var(--card-2)]  cursor-pointer"
                     >
                       200 chương đầu
                     </button>
@@ -725,7 +725,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                         setFromChapter(start);
                         setToChapter(Math.min(selectedRawNovel.maxChapterIndex, start + 49));
                       }}
-                      className="px-2.5 py-1.5 sm:py-1 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E] cursor-pointer"
+                      className="px-2.5 py-1.5 sm:py-1 text-xs rounded-md border border-[var(--line-2)] hover:bg-[var(--card-2)]  cursor-pointer"
                     >
                       50 chương đầu
                     </button>
@@ -739,8 +739,8 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                 </div>
 
                 {/* Post-import action */}
-                <div className="space-y-2 pt-3 border-t border-[#E3DDD1] dark:border-[#232725] pb-1">
-                  <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B]">
+                <div className="space-y-2 pt-3 border-t border-[var(--line)] pb-1">
+                  <label className="block text-xs font-medium text-[var(--muted)]">
                     Sau khi nhập xong
                   </label>
                   <div className="flex flex-wrap gap-2">
@@ -755,8 +755,8 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
                         onClick={() => setOpenTarget(opt.id)}
                         className={`px-3 py-1.5 text-xs rounded-md border transition-colors cursor-pointer ${
                           openTarget === opt.id
-                            ? 'border-[#2C5E4F] dark:border-[#5B9A84] bg-[#2C5E4F]/10 dark:bg-[#5B9A84]/15 text-[#2C5E4F] dark:text-[#6EE7B7] font-medium'
-                            : 'border-[#D6CFC2] dark:border-[#2B302E] text-[#666058] dark:text-[#9D978E]'
+                            ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent-text)] font-medium'
+                            : 'border-[var(--line-2)] text-[#666058] dark:text-[#9D978E]'
                         }`}
                       >
                         {opt.label}
@@ -777,7 +777,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-4 sm:px-6 py-3 sm:py-3.5 border-t border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/70 dark:bg-[#111412] flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-4 shrink-0 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        <div className="px-4 sm:px-6 py-3 sm:py-3.5 border-t border-[var(--line)] bg-[#F5F1E8]/70 dark:bg-[#111412] flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-4 shrink-0 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           <span className="hidden md:inline text-xs text-[#666058] dark:text-[#9D978E] truncate">
             Liên kết tự động qua <span className="font-mono">novel_slug</span> &amp;{' '}
             <span className="font-mono">raw_chapter_id</span>
@@ -788,7 +788,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
               type="button"
               onClick={onClose}
               disabled={importing}
-              className="px-4 py-2.5 sm:py-2 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E] cursor-pointer shrink-0"
+              className="px-4 py-2.5 sm:py-2 text-xs font-medium rounded-md border border-[var(--line-2)] text-[var(--muted)] hover:bg-[var(--card-2)]  cursor-pointer shrink-0"
             >
               Đóng
             </button>
@@ -796,7 +796,7 @@ export const ChapterRawSourceModal: React.FC<ChapterRawSourceModalProps> = ({
               type="button"
               disabled={!selectedRawNovel || importing || estimatedSelectedCount <= 0}
               onClick={() => void handleConfirmImport()}
-              className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 sm:px-5 py-2.5 sm:py-2 text-xs font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] dark:bg-[#5B9A84] dark:text-[#0D0F0E] dark:hover:bg-[#6DAE97] transition-colors cursor-pointer disabled:opacity-50"
+              className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 sm:px-5 py-2.5 sm:py-2 text-xs font-medium rounded-md bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] dark:hover:bg-[#6DAE97] transition-colors cursor-pointer disabled:opacity-50"
             >
               {importing ? (
                 <>

@@ -2,6 +2,13 @@ import type { ChapterDeleteMode, GlossaryEntry, NovelMediaItem } from '../types/
 
 export type OutboxFieldScope = 'translated' | 'raw' | 'both';
 
+export interface OutboxConflictMeta {
+  cloudUpdatedAt: number;
+  cloudLen: number;
+  localLen: number;
+  cloudTitle: string;
+}
+
 export interface OutboxChapterEntry {
   key: string; // `${novelId}::${chapterId}`
   novelId: string;
@@ -17,6 +24,7 @@ export interface OutboxChapterEntry {
   fields: OutboxFieldScope;
   updatedAt: number;
   baseUpdatedAt?: number;
+  conflictMeta?: OutboxConflictMeta;
   attempts: number;
   nextRetryAt: number;
   lastError?: string;
@@ -216,9 +224,30 @@ export function scheduleOutboxFlush(delayMs = 800): void {
   }, Math.max(0, delayMs));
 }
 
-function isConflictError(msg?: string): boolean {
+export function isConflictError(msg?: string): boolean {
   if (!msg) return false;
   return msg.toLowerCase().includes('xung đột');
+}
+
+function isEntryConflicted(entry: OutboxChapterEntry): boolean {
+  return Boolean(entry.conflictMeta) || (entry.attempts > 0 && isConflictError(entry.lastError));
+}
+
+function refreshGlobalErrorFromMemory(): void {
+  let firstErr: string | null = null;
+  memoryEntries.forEach((e) => {
+    if (!firstErr && e.attempts > 0 && e.lastError) {
+      firstErr = e.lastError;
+    }
+  });
+  if (!firstErr) {
+    memoryOps.forEach((op) => {
+      if (!firstErr && op.attempts > 0 && op.lastError) {
+        firstErr = op.lastError;
+      }
+    });
+  }
+  lastGlobalError = firstErr;
 }
 
 function buildSnapshot(): OutboxSnapshot {
@@ -232,10 +261,8 @@ function buildSnapshot(): OutboxSnapshot {
   let conflictCount = 0;
 
   for (const e of entries) {
-    if (e.attempts > 0 && e.lastError) {
-      if (isConflictError(e.lastError)) conflictCount++;
-      else failedCount++;
-    }
+    if (isEntryConflicted(e)) conflictCount++;
+    else if (e.attempts > 0 && e.lastError) failedCount++;
     if (e.nextRetryAt <= now) dueCount++;
   }
   for (const op of ops) {
@@ -508,7 +535,11 @@ export async function enqueueOutboxChapters(
       sourceUrl: item.sourceUrl ?? existing?.sourceUrl,
       fields: nextFields,
       updatedAt: item.updatedAt || now,
-      baseUpdatedAt: existing?.baseUpdatedAt ?? item.baseUpdatedAt,
+      baseUpdatedAt:
+        existing && !isEntryConflicted(existing)
+          ? existing.baseUpdatedAt ?? item.baseUpdatedAt
+          : item.baseUpdatedAt ?? existing?.baseUpdatedAt,
+      conflictMeta: undefined,
       attempts: 0,
       nextRetryAt: now,
       lastError: undefined,
@@ -830,8 +861,83 @@ export async function removeOutboxEntry(novelId: string, chapterId: string): Pro
   const key = makeKey(novelId, chapterId);
   if (!memoryEntries.has(key)) return;
   memoryEntries.delete(key);
+  refreshGlobalErrorFromMemory();
   emitSnapshot();
   await idbDeleteStoreKeys(STORE_CHAPTERS, [key]).catch(() => {});
+}
+
+export async function removeOutboxChaptersForIds(
+  novelId: string,
+  chapterIds: string[],
+  maxUpdatedAt?: number
+): Promise<number> {
+  if (!novelId || chapterIds.length === 0) return 0;
+  const keysToDelete: string[] = [];
+  for (const chapterId of chapterIds) {
+    const key = makeKey(novelId, chapterId);
+    const entry = memoryEntries.get(key);
+    if (!entry) continue;
+    if (typeof maxUpdatedAt === 'number' && entry.updatedAt > maxUpdatedAt) continue;
+    memoryEntries.delete(key);
+    keysToDelete.push(key);
+  }
+  if (keysToDelete.length > 0) {
+    refreshGlobalErrorFromMemory();
+    emitSnapshot();
+    await idbDeleteStoreKeys(STORE_CHAPTERS, keysToDelete).catch(() => {});
+  }
+  return keysToDelete.length;
+}
+
+export async function clearOutboxChapters(options?: {
+  novelId?: string;
+  onlyConflicts?: boolean;
+  maxUpdatedAt?: number;
+}): Promise<number> {
+  const keysToDelete: string[] = [];
+  memoryEntries.forEach((entry, key) => {
+    if (options?.novelId && entry.novelId !== options.novelId) return;
+    if (options?.onlyConflicts && !isEntryConflicted(entry)) return;
+    if (typeof options?.maxUpdatedAt === 'number' && entry.updatedAt > options.maxUpdatedAt) {
+      return;
+    }
+    keysToDelete.push(key);
+  });
+  for (const key of keysToDelete) {
+    memoryEntries.delete(key);
+  }
+  if (keysToDelete.length > 0) {
+    refreshGlobalErrorFromMemory();
+    emitSnapshot();
+    await idbDeleteStoreKeys(STORE_CHAPTERS, keysToDelete).catch(() => {});
+  }
+  return keysToDelete.length;
+}
+
+export async function clearAllOutbox(maxUpdatedAt?: number): Promise<number> {
+  const chKeys: string[] = [];
+  memoryEntries.forEach((entry, key) => {
+    if (typeof maxUpdatedAt === 'number' && entry.updatedAt > maxUpdatedAt) return;
+    chKeys.push(key);
+  });
+  for (const key of chKeys) {
+    memoryEntries.delete(key);
+  }
+  const opKeys: string[] = [];
+  memoryOps.forEach((op, key) => {
+    if (typeof maxUpdatedAt === 'number' && op.updatedAt > maxUpdatedAt) return;
+    opKeys.push(key);
+  });
+  for (const key of opKeys) {
+    memoryOps.delete(key);
+  }
+  if (chKeys.length > 0 || opKeys.length > 0) {
+    refreshGlobalErrorFromMemory();
+    emitSnapshot();
+    if (chKeys.length > 0) await idbDeleteStoreKeys(STORE_CHAPTERS, chKeys).catch(() => {});
+    if (opKeys.length > 0) await idbDeleteStoreKeys(STORE_OPS, opKeys).catch(() => {});
+  }
+  return chKeys.length + opKeys.length;
 }
 
 export async function resetOutboxRetryTimers(novelId?: string): Promise<void> {
@@ -839,11 +945,12 @@ export async function resetOutboxRetryTimers(novelId?: string): Promise<void> {
   const updatedChapters: OutboxChapterEntry[] = [];
   memoryEntries.forEach((entry) => {
     if (novelId && entry.novelId !== novelId) return;
-    if (entry.nextRetryAt > now || entry.lastError) {
+    if (entry.nextRetryAt > now || entry.lastError || entry.conflictMeta) {
       const next: OutboxChapterEntry = {
         ...entry,
         nextRetryAt: now,
         lastError: undefined,
+        conflictMeta: undefined,
       };
       memoryEntries.set(entry.key, next);
       updatedChapters.push(next);
@@ -879,12 +986,19 @@ export async function resetOutboxRetryTimers(novelId?: string): Promise<void> {
 export interface OutboxFlushHandlerResult {
   syncedChapterIds: string[];
   conflictChapterIds?: string[];
+  conflictDetails?: Record<string, OutboxConflictMeta>;
   novelCreated?: boolean;
 }
 
 export async function flushOutbox(
   uploader: (novelId: string, batch: OutboxChapterEntry[]) => Promise<OutboxFlushHandlerResult>,
-  options?: { novelId?: string; forceAll?: boolean; opExecutors?: OutboxOpExecutors }
+  options?: {
+    novelId?: string;
+    forceAll?: boolean;
+    forceOverwrite?: boolean;
+    skipConflicts?: boolean;
+    opExecutors?: OutboxOpExecutors;
+  }
 ): Promise<FlushResult> {
   if (flushing) {
     flushQueuedWhileBusy = true;
@@ -912,7 +1026,8 @@ export async function flushOutbox(
   const candidateChapters: OutboxChapterEntry[] = [];
   memoryEntries.forEach((entry) => {
     if (options?.novelId && entry.novelId !== options.novelId) return;
-    if (!options?.forceAll && entry.nextRetryAt > now) return;
+    if (options?.skipConflicts && isEntryConflicted(entry)) return;
+    if (!options?.forceAll && !options?.forceOverwrite && entry.nextRetryAt > now) return;
     candidateChapters.push(entry);
   });
 
@@ -1092,12 +1207,16 @@ export async function flushOutbox(
               syncedCount++;
             } else if (conflictSet.has(entry.chapterId)) {
               conflictCount++;
+              const detail = res.conflictDetails?.[entry.chapterId];
+              const diffSummary = detail
+                ? ` (máy: ${detail.localLen} ký tự · DB: ${detail.cloudLen} ký tự)`
+                : '';
               const next: OutboxChapterEntry = {
                 ...(current || entry),
+                conflictMeta: detail,
                 attempts: (current?.attempts ?? entry.attempts) + 1,
                 nextRetryAt: Date.now() + 60_000,
-                lastError:
-                  'Phát hiện phiên bản mới hơn trên database (xung đột 2 tab/thiết bị). Hãy tải lại hoặc đồng bộ ghi đè thủ công.',
+                lastError: `Bản trên DB mới hơn và khác nội dung${diffSummary} — phát hiện xung đột phiên bản.`,
               };
               memoryEntries.set(entry.key, next);
               conflictsToUpdate.push(next);
@@ -1144,9 +1263,9 @@ export async function flushOutbox(
       }
     }
 
+    refreshGlobalErrorFromMemory();
     if (syncedCount > 0 && failedCount === 0 && conflictCount === 0) {
       lastFlushedAt = Date.now();
-      lastGlobalError = null;
     } else if (syncedCount > 0) {
       lastFlushedAt = Date.now();
     }

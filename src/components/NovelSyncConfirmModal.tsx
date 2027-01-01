@@ -59,7 +59,7 @@ function getStatusLabel(novel: Novel): { text: string; toneClass: string } {
   }
   return {
     text: 'Đã đồng bộ',
-    toneClass: 'text-[#2C5E4F] dark:text-[#5B9A84]',
+    toneClass: 'text-[var(--accent-text)]',
   };
 }
 
@@ -197,11 +197,18 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
         onProgress: setDiffProgress,
       });
       setDiffResult(res);
+      const syncedChapterIds = [
+        ...(syncAdded ? diffPlan.added.map((c) => c.id) : []),
+        ...(syncModified ? diffPlan.modified.map((c) => c.id) : []),
+        ...selectedConflictIds,
+        ...(syncDeleted ? diffPlan.deleted.map((c) => c.id) : []),
+      ];
       onSynced(novel.id, {
         targetNovelId: res.targetNovelId,
         syncedAt: res.syncedAt,
         chaptersUploaded: res.chaptersAdded + res.chaptersUpdated + res.conflictsResolved,
         chaptersDeleted: res.chaptersDeleted,
+        syncedChapterIds,
         ...(res.updatedCoverImage !== undefined
           ? { syncedNovel: { ...novel, coverImage: res.updatedCoverImage || undefined } }
           : {}),
@@ -256,9 +263,9 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
       <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-[22px] border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] shadow-2xl">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-[#E3DDD1] dark:border-[#232725] flex items-center justify-between gap-4">
+        <div className="px-6 py-4 border-b border-[var(--line)] flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
-            <CloudUpload className="w-5 h-5 text-[#2C5E4F] dark:text-[#5B9A84]" />
+            <CloudUpload className="w-5 h-5 text-[var(--accent-text)]" />
             <div>
               <h2 className="font-display text-2xl font-semibold leading-tight">
                 Đồng Bộ Thay Đổi Lên Database
@@ -273,7 +280,7 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
             disabled={syncing}
             onClick={onClose}
             aria-label="Đóng cửa sổ"
-            className="p-1.5 rounded-md text-[#666058] hover:text-[#1C1917] dark:text-[#9D978E] dark:hover:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] disabled:opacity-40 cursor-pointer"
+            className="p-1.5 rounded-md text-[#666058] hover:text-[#1C1917] dark:text-[#9D978E] dark:hover:text-[#EAE6DF] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] disabled:opacity-40 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -281,9 +288,9 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
 
         <div className="p-6 space-y-4">
           {/* Local Summary */}
-          <div className="p-3.5 rounded-lg border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/70 dark:bg-[#0D0F0E]/60 flex items-center justify-between gap-3">
+          <div className="p-3.5 rounded-lg border border-[var(--line)] bg-[#F5F1E8]/70  flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <div className="font-display text-lg font-semibold text-[#1C1917] dark:text-[#EAE6DF] truncate">
+              <div className="font-display text-lg font-semibold text-[var(--ink)] truncate">
                 {novel.title}
               </div>
               <div className="text-[11px] text-[#666058] dark:text-[#9D978E] tabular-nums">
@@ -296,13 +303,13 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
           </div>
 
           {channelMode === 'unconfigured' && (
-            <div className="p-4 rounded-md border border-[#9A3412]/35 bg-[#9A3412]/5 text-xs text-[#9A3412] dark:text-[#FCA5A5]">
+            <div className="p-4 rounded-md border border-[#9A3412]/35 bg-[#9A3412]/5 text-xs text-[var(--bad)]">
               Chưa cấu hình Supabase / DATABASE_URL trên bản triển khai này.
             </div>
           )}
 
           {channelMode === 'checking' && (
-            <div className="p-4 rounded-md border border-[#E3DDD1] dark:border-[#232725] flex items-center gap-2.5 text-xs text-[#666058] dark:text-[#9D978E]">
+            <div className="p-4 rounded-md border border-[var(--line)] flex items-center gap-2.5 text-xs text-[#666058] dark:text-[#9D978E]">
               <Loader2 className="w-4 h-4 animate-spin text-[#2C5E4F]" />
               <span>Đang kiểm tra kết nối Database...</span>
             </div>
@@ -312,14 +319,14 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
           {(channelMode === 'client' || channelMode === 'server') && !hasResult && (
             <div className="space-y-3">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-[#57524C] dark:text-[#A8A29B]">
+                <span className="font-medium text-[var(--muted)]">
                   Đối chiếu thay đổi ({channelMode === 'server' ? 'Máy chủ' : 'Supabase trực tiếp'})
                 </span>
                 <button
                   type="button"
                   disabled={inspectLoading || syncing}
                   onClick={() => void runInspect(novel)}
-                  className="inline-flex items-center gap-1 text-[#2C5E4F] dark:text-[#5B9A84] hover:underline disabled:opacity-40 cursor-pointer"
+                  className="inline-flex items-center gap-1 text-[var(--accent-text)] hover:underline disabled:opacity-40 cursor-pointer"
                 >
                   <RefreshCw className={`w-3 h-3 ${inspectLoading ? 'animate-spin' : ''}`} />
                   <span>So sánh lại</span>
@@ -327,20 +334,20 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
               </div>
 
               {inspectLoading ? (
-                <div className="p-4 rounded-md border border-[#E3DDD1] dark:border-[#232725] flex items-center gap-2.5 text-xs text-[#666058] dark:text-[#9D978E]">
+                <div className="p-4 rounded-md border border-[var(--line)] flex items-center gap-2.5 text-xs text-[#666058] dark:text-[#9D978E]">
                   <Loader2 className="w-4 h-4 animate-spin text-[#2C5E4F]" />
                   <span>Đang quét metadata để tìm chương thêm/sửa/xóa...</span>
                 </div>
               ) : inspectError ? (
-                <div className="p-3.5 rounded-md border border-[#9A3412]/35 bg-[#9A3412]/5 text-xs text-[#9A3412] dark:text-[#FCA5A5]">
+                <div className="p-3.5 rounded-md border border-[#9A3412]/35 bg-[#9A3412]/5 text-xs text-[var(--bad)]">
                   {inspectError}
                 </div>
               ) : diffPlan ? (
                 <div className="space-y-3">
                   {/* Stat Strip */}
                   <div className="grid grid-cols-5 gap-2 text-center text-[11px] tabular-nums">
-                    <div className="p-2 rounded-md border border-[#2C5E4F]/25 bg-[#2C5E4F]/5">
-                      <div className="font-display text-base font-semibold text-[#2C5E4F] dark:text-[#6EE7B7]">
+                    <div className="p-2 rounded-md border border-[var(--accent)]/25 bg-[var(--accent)]/5">
+                      <div className="font-display text-base font-semibold text-[var(--accent-text)]">
                         +{diffPlan.added.length}
                       </div>
                       <div className="text-[#666058] dark:text-[#9D978E]">Thêm mới</div>
@@ -352,7 +359,7 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
                       <div className="text-[#666058] dark:text-[#9D978E]">Sửa đổi</div>
                     </div>
                     <div className="p-2 rounded-md border border-[#9A3412]/25 bg-[#9A3412]/5">
-                      <div className="font-display text-base font-semibold text-[#9A3412] dark:text-[#FCA5A5]">
+                      <div className="font-display text-base font-semibold text-[var(--bad)]">
                         −{diffPlan.deleted.length}
                       </div>
                       <div className="text-[#666058] dark:text-[#9D978E]">Đã xóa</div>
@@ -363,8 +370,8 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
                       </div>
                       <div className="text-[#666058] dark:text-[#9D978E]">Xung đột</div>
                     </div>
-                    <div className="p-2 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#FAF7F1] dark:bg-[#141715]">
-                      <div className="font-display text-base font-semibold text-[#57524C] dark:text-[#A8A29B]">
+                    <div className="p-2 rounded-md border border-[var(--line)] bg-[#FAF7F1] ">
+                      <div className="font-display text-base font-semibold text-[var(--muted)]">
                         {diffPlan.unchangedCount}
                       </div>
                       <div className="text-[#666058] dark:text-[#9D978E]">Không đổi</div>
@@ -372,25 +379,25 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
                   </div>
 
                   {!novelDiffHasChanges(diffPlan) ? (
-                    <div className="p-4 rounded-md border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 flex items-center gap-2.5 text-xs text-[#2C5E4F] dark:text-[#6EE7B7]">
+                    <div className="p-4 rounded-md border border-[var(--accent)]/30 bg-[var(--accent)]/5 flex items-center gap-2.5 text-xs text-[var(--accent-text)]">
                       <Database className="w-4 h-4 shrink-0" />
                       <span>Bản trên máy và Database đã khớp hoàn toàn, không có thay đổi nào cần gửi.</span>
                     </div>
                   ) : (
                     <div className="space-y-2 text-xs">
                       {!diffPlan.existsOnCloud && (
-                        <div className="px-3 py-2 rounded-md border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-[#2C5E4F] dark:text-[#6EE7B7]">
+                        <div className="px-3 py-2 rounded-md border border-[var(--accent)]/30 bg-[var(--accent)]/5 text-[var(--accent-text)]">
                           Truyện chưa có trên DB — sẽ khởi tạo đầu truyện mới và đẩy các chương hiện có.
                         </div>
                       )}
 
                       {diffPlan.existsOnCloud && diffPlan.metaChanged && (
-                        <label className="flex items-start gap-2.5 p-2.5 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#FAF7F1] dark:bg-[#141715] cursor-pointer">
+                        <label className="flex items-start gap-2.5 p-2.5 rounded-md border border-[var(--line)] bg-[#FAF7F1]  cursor-pointer">
                           <input
                             type="checkbox"
                             checked={syncMeta}
                             onChange={(e) => setSyncMeta(e.target.checked)}
-                            className="mt-0.5 accent-[#2C5E4F]"
+                            className="mt-0.5 accent-[var(--accent)]"
                           />
                           <div>
                             <div className="font-medium">Cập nhật thông tin truyện</div>
@@ -402,28 +409,28 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
                       )}
 
                       {diffPlan.added.length > 0 && (
-                        <label className="flex items-center justify-between gap-2 p-2.5 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#FAF7F1] dark:bg-[#141715] cursor-pointer">
+                        <label className="flex items-center justify-between gap-2 p-2.5 rounded-md border border-[var(--line)] bg-[#FAF7F1]  cursor-pointer">
                           <span className="flex items-center gap-2.5">
                             <input
                               type="checkbox"
                               checked={syncAdded}
                               onChange={(e) => setSyncAdded(e.target.checked)}
-                              className="accent-[#2C5E4F]"
+                              className="accent-[var(--accent)]"
                             />
                             <span className="font-medium">Thêm {diffPlan.added.length} chương mới lên DB</span>
                           </span>
-                          <span className="text-[11px] text-[#2C5E4F] dark:text-[#6EE7B7]">Mặc định bật</span>
+                          <span className="text-[11px] text-[var(--accent-text)]">Mặc định bật</span>
                         </label>
                       )}
 
                       {diffPlan.modified.length > 0 && (
-                        <label className="flex items-center justify-between gap-2 p-2.5 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#FAF7F1] dark:bg-[#141715] cursor-pointer">
+                        <label className="flex items-center justify-between gap-2 p-2.5 rounded-md border border-[var(--line)] bg-[#FAF7F1]  cursor-pointer">
                           <span className="flex items-center gap-2.5">
                             <input
                               type="checkbox"
                               checked={syncModified}
                               onChange={(e) => setSyncModified(e.target.checked)}
-                              className="accent-[#2C5E4F]"
+                              className="accent-[var(--accent)]"
                             />
                             <span className="font-medium">
                               Cập nhật {diffPlan.modified.length} chương đã sửa (chỉ gửi cột đổi)
@@ -442,7 +449,7 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
                             className="mt-0.5 accent-[#9A3412]"
                           />
                           <div className="space-y-0.5">
-                            <div className="font-medium text-[#9A3412] dark:text-[#FCA5A5] inline-flex items-center gap-1">
+                            <div className="font-medium text-[var(--bad)] inline-flex items-center gap-1">
                               <Trash2 className="w-3.5 h-3.5" />
                               Xóa {diffPlan.deleted.length} chương trên DB (không còn trên máy)
                             </div>
@@ -496,7 +503,7 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
                           <button
                             type="button"
                             onClick={() => setShowDetails((v) => !v)}
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2C5E4F] dark:text-[#5B9A84] hover:underline cursor-pointer"
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
                           >
                             {showDetails ? (
                               <ChevronUp className="w-3.5 h-3.5" />
@@ -508,7 +515,7 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
                             </span>
                           </button>
                           {showDetails && (
-                            <div className="mt-2 max-h-44 overflow-y-auto rounded-md border border-[#E3DDD1] dark:border-[#232725] divide-y divide-[#E3DDD1] dark:divide-[#232725] bg-white dark:bg-[#141715]">
+                            <div className="mt-2 max-h-44 overflow-y-auto rounded-md border border-[var(--line)] divide-y divide-[#E3DDD1] dark:divide-[#232725] bg-white ">
                               {previewItems.map((item) => (
                                 <div
                                   key={`${item.kind}-${item.id}`}
@@ -521,11 +528,11 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
                                   <span
                                     className={`shrink-0 font-medium ${
                                       item.kind === 'added'
-                                        ? 'text-[#2C5E4F] dark:text-[#6EE7B7]'
+                                        ? 'text-[var(--accent-text)]'
                                         : item.kind === 'modified'
                                         ? 'text-[#B45309] dark:text-[#FBBF24]'
                                         : item.kind === 'deleted'
-                                        ? 'text-[#9A3412] dark:text-[#FCA5A5]'
+                                        ? 'text-[var(--bad)]'
                                         : 'text-[#92400E] dark:text-[#FCD34D]'
                                     }`}
                                   >
@@ -546,8 +553,8 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
 
           {/* Sync Progress */}
           {syncing && (diffProgress || overwriteProgress) && (
-            <div className="p-3.5 rounded-md border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 space-y-2 text-xs">
-              <div className="flex items-center justify-between gap-2 font-medium text-[#2C5E4F] dark:text-[#6EE7B7]">
+            <div className="p-3.5 rounded-md border border-[var(--accent)]/30 bg-[var(--accent)]/5 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2 font-medium text-[var(--accent-text)]">
                 <span className="inline-flex items-center gap-2">
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   <span>
@@ -566,7 +573,7 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
               </div>
               <div className="h-1.5 w-full rounded-full bg-[#E3DDD1] dark:bg-[#232725] overflow-hidden">
                 <div
-                  className="h-full bg-[#2C5E4F] dark:bg-[#5B9A84] transition-all duration-200"
+                  className="h-full bg-[var(--accent)] transition-all duration-200"
                   style={{ width: `${progressPercent}%` }}
                 />
               </div>
@@ -574,14 +581,14 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
           )}
 
           {syncError && (
-            <div className="px-4 py-3 text-xs rounded-md border border-[#9A3412]/35 bg-[#9A3412]/5 text-[#9A3412] dark:text-[#FCA5A5]">
+            <div className="px-4 py-3 text-xs rounded-md border border-[#9A3412]/35 bg-[#9A3412]/5 text-[var(--bad)]">
               {syncError}
             </div>
           )}
 
           {diffResult && (
-            <div className="p-4 rounded-md border border-[#2C5E4F]/35 bg-[#2C5E4F]/8 space-y-1 text-xs">
-              <div className="flex items-center gap-2 font-semibold text-[#2C5E4F] dark:text-[#6EE7B7]">
+            <div className="p-4 rounded-md border border-[var(--accent)]/35 bg-[var(--accent)]/8 space-y-1 text-xs">
+              <div className="flex items-center gap-2 font-semibold text-[var(--accent-text)]">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>Đã đồng bộ phần thay đổi thành công</span>
               </div>
@@ -598,8 +605,8 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
           )}
 
           {overwriteResult && (
-            <div className="p-4 rounded-md border border-[#2C5E4F]/35 bg-[#2C5E4F]/8 space-y-1 text-xs">
-              <div className="flex items-center gap-2 font-semibold text-[#2C5E4F] dark:text-[#6EE7B7]">
+            <div className="p-4 rounded-md border border-[var(--accent)]/35 bg-[var(--accent)]/8 space-y-1 text-xs">
+              <div className="flex items-center gap-2 font-semibold text-[var(--accent-text)]">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>Đã ghi đè toàn bộ truyện lên Supabase</span>
               </div>
@@ -627,7 +634,7 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
               </button>
               {showForceOverwrite && (
                 <div className="mt-2 p-3 rounded-md border border-[#9A3412]/35 bg-[#9A3412]/5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                  <span className="text-[#9A3412] dark:text-[#FCA5A5]">
+                  <span className="text-[var(--bad)]">
                     Chỉ dùng khi cần sửa dữ liệu lệch: tải lại toàn bộ {novel.chapters.length} chương và xóa chương thừa trên DB.
                   </span>
                   <button
@@ -644,12 +651,12 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
           )}
 
           {/* Footer Buttons */}
-          <div className="pt-3 border-t border-[#E3DDD1] dark:border-[#232725] flex flex-wrap items-center justify-end gap-2.5">
+          <div className="pt-3 border-t border-[var(--line)] flex flex-wrap items-center justify-end gap-2.5">
             {hasResult ? (
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 text-xs font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] dark:bg-[#5B9A84] dark:text-[#0D0F0E] cursor-pointer whitespace-nowrap"
+                className="px-4 py-2 text-xs font-medium rounded-md bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] cursor-pointer whitespace-nowrap"
               >
                 Hoàn tất &amp; Đóng
               </button>
@@ -659,7 +666,7 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
                   type="button"
                   disabled={syncing}
                   onClick={onClose}
-                  className="px-4 py-2 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                  className="px-4 py-2 text-xs font-medium rounded-md border border-[var(--line-2)] text-[var(--muted)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] disabled:opacity-40 cursor-pointer whitespace-nowrap"
                 >
                   Hủy
                 </button>
@@ -668,7 +675,7 @@ export const NovelSyncConfirmModal: React.FC<NovelSyncConfirmModalProps> = ({
                     type="button"
                     disabled={syncing || inspectLoading || !diffPlan || selectedActionCount === 0}
                     onClick={() => void handleSmartDiffSync()}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] disabled:opacity-45 dark:bg-[#5B9A84] dark:text-[#0D0F0E] dark:hover:bg-[#6DAE97] cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] disabled:opacity-45 dark:bg-[#5B9A84]  dark:hover:bg-[#6DAE97] cursor-pointer whitespace-nowrap"
                   >
                     {syncing ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />

@@ -1911,7 +1911,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </div>
           </div>
         ) : (
-          <p className="font-display text-2xl text-[#1C1917] dark:text-[#EAE6DF]">
+          <p className="font-display text-2xl text-[var(--ink)]">
             Chưa có chương truyện nào được chọn.
           </p>
         )}
@@ -2863,7 +2863,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             type="checkbox"
             checked={ttsAutoNextChapter}
             onChange={(e) => setTtsAutoNextChapter(e.target.checked)}
-            className="rounded accent-[#2C5E4F]"
+            className="rounded accent-[var(--accent)]"
           />
           <span>Tự đọc sang chương sau</span>
         </label>
@@ -4851,14 +4851,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   onChange={(e) =>
                     setSettings((s) => ({ ...s, fontFamily: e.target.value }))
                   }
-                  className="bg-transparent text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF] max-w-[155px] focus:outline-none cursor-pointer"
+                  className="bg-transparent text-xs font-medium text-[var(--ink)] max-w-[155px] focus:outline-none cursor-pointer"
                   title="Chọn phông chữ đọc truyện"
                 >
                   {BUILTIN_READER_FONTS.map((f) => (
                     <option
                       key={f.id}
                       value={f.id}
-                      className="bg-[#FAF7F2] dark:bg-[#171A18]"
+                      className="bg-[var(--card)]"
                     >
                       {f.label}
                     </option>
@@ -4867,7 +4867,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     <option
                       key={cf.id}
                       value={cf.id}
-                      className="bg-[#FAF7F2] dark:bg-[#171A18]"
+                      className="bg-[var(--card)]"
                     >
                       {cf.name}
                     </option>
@@ -4875,7 +4875,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 </select>
               </div>
 
-              <div className="inline-flex items-center gap-1 border border-[#D6CFC2] dark:border-[#2B302E] rounded-lg px-2 py-1 bg-[#FBF9F5] dark:bg-[#141715]">
+              <div className="inline-flex items-center gap-1 border border-[var(--line-2)] rounded-lg px-2 py-1 bg-[var(--card)]">
                 <button
                   type="button"
                   onClick={() =>
@@ -4884,7 +4884,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       fontSize: clampReaderFontSize(s.fontSize - 1),
                     }))
                   }
-                  className="px-1.5 text-xs font-medium text-[#57524C] dark:text-[#A8A29B] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
+                  className="px-1.5 text-xs font-medium text-[var(--muted)] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
                   title="Giảm cỡ chữ"
                 >
                   A-
@@ -4905,9 +4905,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     }}
                     aria-label="Cỡ chữ tùy ý (px)"
                     title={`Nhập cỡ chữ tùy ý (${MIN_READER_FONT_SIZE}–${MAX_READER_FONT_SIZE}px)`}
-                    className="w-9 text-center text-xs font-mono-code text-[#1C1917] dark:text-[#EAE6DF] bg-transparent tabular-nums focus:outline-none"
+                    className="w-9 text-center text-xs font-mono-code text-[var(--ink)] bg-transparent tabular-nums focus:outline-none"
                   />
-                  <span className="text-[11px] text-[#6B655E] dark:text-[#9D978E] pr-0.5">
+                  <span className="text-[11px] text-[var(--muted)] pr-0.5">
                     px
                   </span>
                 </div>
@@ -4919,7 +4919,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       fontSize: clampReaderFontSize(s.fontSize + 1),
                     }))
                   }
-                  className="px-1.5 text-xs font-medium text-[#57524C] dark:text-[#A8A29B] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
+                  className="px-1.5 text-xs font-medium text-[var(--muted)] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
                   title="Tăng cỡ chữ"
                 >
                   A+
@@ -4931,8 +4931,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 onClick={() => setShowTypographyBar((v) => !v)}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   showTypographyBar
-                    ? 'bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E]'
-                    : 'border border-[#2C5E4F]/35 dark:border-[#4D8B76]/40 text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/8 dark:hover:bg-[#4D8B76]/12'
+                    ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                    : 'border border-[var(--accent)]/35 text-[var(--accent-text)] hover:bg-[var(--accent)]/18'
                 }`}
                 title="Mở bảng tùy chỉnh phông chữ & cỡ chữ nhanh ngay trên trang đọc"
               >
@@ -4943,7 +4943,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <button
                 type="button"
                 onClick={() => setIsSettingsOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 title="Cài đặt nâng cao giao diện đọc (Phím S)"
               >
                 <Settings2 className="w-3.5 h-3.5" />
@@ -4953,7 +4953,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <button
                 type="button"
                 onClick={toggleZenMode}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 title="Đọc toàn màn hình tập trung (Phím F)"
               >
                 <Maximize2 className="w-3.5 h-3.5" />
@@ -4964,7 +4964,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 type="button"
                 onClick={onToggleDark}
                 aria-label="Chuyển chế độ Tuyên Chỉ / Đêm Mặc Thạch"
-                className="p-2 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors cursor-pointer"
+                className="p-2 rounded-lg border border-[var(--line-2)] text-[var(--muted)] hover:bg-[var(--card-2)] transition-colors cursor-pointer"
                 title={isDark ? 'Chuyển sang giấy Tuyên Chỉ sáng' : 'Chuyển sang Mặc Thạch tối'}
               >
                 {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -4973,10 +4973,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <button
                 type="button"
                 onClick={() => setIsSearchOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 title="Tìm kiếm từ khóa xuyên suốt toàn bộ chương (Phím /)"
               >
-                <Search className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#5B9A84]" />
+                <Search className="w-3.5 h-3.5 text-[var(--accent-text)]" />
                 <span>Tìm trong truyện</span>
               </button>
 
@@ -4984,10 +4984,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 <button
                   type="button"
                   onClick={() => openFindReplaceModal('')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   title="Tìm và thay thế cụm từ xuyên suốt toàn bộ truyện (Phím Ctrl+H)"
                 >
-                  <Replace className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#5B9A84]" />
+                  <Replace className="w-3.5 h-3.5 text-[var(--accent-text)]" />
                   <span>Tìm &amp; Thay</span>
                 </button>
               )}
@@ -4997,8 +4997,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 onClick={() => setShowTtsBar((v) => !v)}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   showTtsBar || ttsStatus !== 'idle'
-                    ? 'bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E]'
-                    : 'border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19]'
+                    ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                    : 'border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)]'
                 }`}
                 title="Nghe truyện bằng giọng đọc trình duyệt (Web Speech API)"
               >
@@ -5011,8 +5011,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 onClick={handleToggleAutoScrollBar}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   showAutoScrollBar || autoScrollActive
-                    ? 'bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E]'
-                    : 'border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19]'
+                    ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                    : 'border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)]'
                 }`}
                 title="Cuộn trang tự động với thanh chỉnh tốc độ đọc (Phím A)"
               >
@@ -5038,10 +5038,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <button
                 type="button"
                 onClick={() => setIsBookmarksOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
                 title="Mở Sổ tay dấu trang & ghi chú cá nhân (Phím B)"
               >
-                <Bookmark className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#4D8B76]" />
+                <Bookmark className="w-3.5 h-3.5 text-[var(--accent-text)]" />
                 <span>
                   Dấu trang
                   {(novelProgress?.bookmarks.length || 0) > 0
@@ -5055,8 +5055,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 onClick={handleCopyChapterLink}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   linkCopied
-                    ? 'border-[#2C5E4F] dark:border-[#4D8B76] text-[#2C5E4F] dark:text-[#6EE7B7] bg-[#2C5E4F]/8 dark:bg-[#4D8B76]/12'
-                    : 'border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19]'
+                    ? 'border-[var(--accent)] text-[var(--accent-text)] bg-[var(--accent)]/12'
+                    : 'border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)]'
                 }`}
                 title="Sao chép đường dẫn chia sẻ chương này"
               >
@@ -5068,7 +5068,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onExportNovel(novel.id, chapter.id)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Xuất file</span>
@@ -5079,7 +5079,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsRevisionsOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--muted)] hover:bg-[var(--card-2)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   title="Xem & khôi phục 5 bản lưu gần nhất của chương"
                 >
                   <History className="w-3.5 h-3.5" />
@@ -5093,8 +5093,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   onClick={() => setShowTranslateBar((v) => !v)}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     showTranslateBar
-                      ? 'bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E]'
-                      : 'border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19]'
+                      ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                      : 'border border-[var(--line-2)] text-[var(--muted)] hover:bg-[var(--card-2)]'
                   }`}
                 >
                   <Sparkles className="w-3.5 h-3.5" />
@@ -5118,16 +5118,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
           {/* Inline Quick Font & Arbitrary Font Size Customizer Bar */}
           {showTypographyBar && (
-            <div className="p-4 sm:p-5 rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/80 dark:bg-[#141715] space-y-4">
+            <div className="p-4 sm:p-5 rounded-xl border border-[var(--line)] bg-[var(--card-2)]/80 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs text-[#6B655E] dark:text-[#9D978E]">
+                <div className="text-xs text-[var(--muted)]">
                   Xem trước trực tiếp trên trang truyện · Chọn phông chữ &amp; cỡ chữ tùy ý
                 </div>
                 <div className="flex items-center gap-3">
                   <button
                     type="button"
                     onClick={() => setIsSettingsOpen(true)}
-                    className="text-xs text-[#2C5E4F] dark:text-[#6EE7B7] hover:underline cursor-pointer"
+                    className="text-xs text-[var(--accent-text)] hover:underline cursor-pointer"
                   >
                     Mở cài đặt nâng cao (Màu giấy, lề, Drop Cap...) →
                   </button>
@@ -5145,7 +5145,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
                 {/* Font family visual cards */}
                 <div className="lg:col-span-7 space-y-2">
-                  <div className="text-xs font-medium text-[#57524C] dark:text-[#A8A29B]">
+                  <div className="text-xs font-medium text-[var(--muted)]">
                     Phông chữ đọc truyện
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -5159,8 +5159,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                           style={{ fontFamily: f.cssFamily }}
                           className={`px-3 py-1.5 rounded-lg border text-sm transition-colors cursor-pointer whitespace-nowrap ${
                             active
-                              ? 'border-[#2C5E4F] dark:border-[#5B9A84] bg-[#2C5E4F]/10 dark:bg-[#5B9A84]/15 text-[#1C1917] dark:text-[#EAE6DF] font-semibold'
-                              : 'border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#57524C] dark:text-[#A8A29B] hover:border-[#2C5E4F]/50'
+                              ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--ink)] font-semibold'
+                              : 'border-[var(--line-2)] bg-[var(--page)] text-[var(--muted)] hover:border-[var(--accent)]/50'
                           }`}
                           title={f.note}
                         >
@@ -5178,8 +5178,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                           style={{ fontFamily: `"${cf.family}", serif` }}
                           className={`px-3 py-1.5 rounded-lg border text-sm transition-colors cursor-pointer whitespace-nowrap ${
                             active
-                              ? 'border-[#2C5E4F] dark:border-[#5B9A84] bg-[#2C5E4F]/10 dark:bg-[#5B9A84]/15 text-[#1C1917] dark:text-[#EAE6DF] font-semibold'
-                              : 'border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#57524C] dark:text-[#A8A29B]'
+                              ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--ink)] font-semibold'
+                              : 'border-[var(--line-2)] bg-[var(--page)] text-[var(--muted)]'
                           }`}
                         >
                           {cf.name}
@@ -5192,10 +5192,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 {/* Arbitrary font size slider + direct input + quick sizes */}
                 <div className="lg:col-span-5 space-y-2.5">
                   <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-medium text-[#57524C] dark:text-[#A8A29B]">
+                    <span className="font-medium text-[var(--muted)]">
                       Cỡ chữ tùy ý ({MIN_READER_FONT_SIZE}–{MAX_READER_FONT_SIZE}px)
                     </span>
-                    <div className="inline-flex items-center gap-1 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] px-2 py-0.5">
+                    <div className="inline-flex items-center gap-1 rounded-md border border-[var(--line-2)] bg-[var(--page)] px-2 py-0.5">
                       <input
                         type="number"
                         min={MIN_READER_FONT_SIZE}
@@ -5210,9 +5210,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                           }
                         }}
                         aria-label="Nhập số cỡ chữ tùy ý"
-                        className="w-10 text-center font-mono-code text-xs text-[#1C1917] dark:text-[#EAE6DF] bg-transparent tabular-nums focus:outline-none"
+                        className="w-10 text-center font-mono-code text-xs text-[var(--ink)] bg-transparent tabular-nums focus:outline-none"
                       />
-                      <span className="text-[11px] text-[#6B655E] dark:text-[#9D978E]">px</span>
+                      <span className="text-[11px] text-[var(--muted)]">px</span>
                     </div>
                   </div>
 
@@ -5226,7 +5226,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       setSettings((s) => ({ ...s, fontSize: Number(e.target.value) }))
                     }
                     aria-label="Thanh trượt cỡ chữ"
-                    className="w-full accent-[#2C5E4F] dark:accent-[#4D8B76] cursor-pointer"
+                    className="w-full accent-[var(--accent)] dark:accent-[#4D8B76] cursor-pointer"
                   />
 
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -5237,8 +5237,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         onClick={() => setSettings((s) => ({ ...s, fontSize: sz }))}
                         className={`px-2 py-0.5 text-[11px] font-mono-code rounded border tabular-nums cursor-pointer transition-colors ${
                           settings.fontSize === sz
-                            ? 'border-[#2C5E4F] dark:border-[#5B9A84] bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E]'
-                            : 'border-[#D6CFC2] dark:border-[#2B302E] text-[#6B655E] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF]'
+                            ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]'
+                            : 'border-[var(--line-2)] text-[var(--muted)] hover:text-[#1C1917] dark:hover:text-[#EAE6DF]'
                         }`}
                       >
                         {sz}px
@@ -5252,12 +5252,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
           {/* Collapsible Translation Bar (Translator permission) */}
           {hasTranslatePerm && (showTranslateBar || !chapter.translatedText.trim()) && (
-            <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/70 dark:bg-[#141715]">
-              <div className="flex flex-wrap items-center gap-3 text-xs text-[#57524C] dark:text-[#A8A29B]">
-                <Languages className="w-4 h-4 text-[#2C5E4F] dark:text-[#4D8B76]" />
+            <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 rounded-xl border border-[var(--line)] bg-[var(--card-2)]/70">
+              <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--muted)]">
+                <Languages className="w-4 h-4 text-[var(--accent-text)]" />
                 <span>
                   Nguồn dịch:{' '}
-                  <strong className="font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                  <strong className="font-medium text-[var(--ink)]">
                     {aiConfig.primarySlot.provider === 'gemini'
                       ? `Gemini (${aiConfig.primarySlot.model})`
                       : aiConfig.primarySlot.provider === 'index_translate'
@@ -5279,10 +5279,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   aria-label="Văn phong dịch"
                   value={style === 'literary' ? 'chinh_van' : style}
                   onChange={(e) => handleStyleChange(e.target.value as TranslationStyle)}
-                  className="bg-transparent border-b border-[#D6CFC2] dark:border-[#2B302E] py-0.5 text-xs text-[#1C1917] dark:text-[#EAE6DF] focus:outline-none cursor-pointer"
+                  className="bg-transparent border-b border-[var(--line-2)] py-0.5 text-xs text-[var(--ink)] focus:outline-none cursor-pointer"
                 >
                   {TRANSLATION_STYLE_META.map((item) => (
-                    <option key={item.id} value={item.id} className="bg-[#FAF7F2] dark:bg-[#171A18]">
+                    <option key={item.id} value={item.id} className="bg-[var(--card)]">
                       {item.label}
                     </option>
                   ))}
@@ -5290,7 +5290,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 {activeReferenceSample && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span className="text-[#2C5E4F] dark:text-[#6EE7B7]">
+                    <span className="text-[var(--accent-text)]">
                       Mẫu: {activeReferenceSample.novelTitle}
                     </span>
                   </>
@@ -5298,12 +5298,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
-                <label className="inline-flex items-center gap-1.5 text-xs text-[#57524C] dark:text-[#A8A29B] cursor-pointer select-none">
+                <label className="inline-flex items-center gap-1.5 text-xs text-[var(--muted)] cursor-pointer select-none">
                   <input
                     type="checkbox"
                     checked={confirmDiffBeforeOverwrite}
                     onChange={(e) => setConfirmDiffBeforeOverwrite(e.target.checked)}
-                    className="rounded accent-[#2C5E4F]"
+                    className="rounded accent-[var(--accent)]"
                   />
                   <span>Xem Diff trước khi ghi đè</span>
                 </label>
@@ -5312,7 +5312,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   type="button"
                   onClick={handleTranslateChapter}
                   disabled={translating || !chapter.rawText.trim()}
-                  className="inline-flex items-center gap-2 px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] disabled:opacity-50 dark:bg-[#4D8B76] dark:text-[#0D0F0E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-2 px-4 py-1.5 text-xs font-medium rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] disabled:opacity-50 dark:bg-[#4D8B76]  transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {translating ? (
                     <>
@@ -5334,7 +5334,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   <button
                     type="button"
                     onClick={handleCancelTranslateChapter}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#9A3412]/40 text-[#9A3412] dark:text-[#FCA5A5] hover:bg-[#9A3412]/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#9A3412]/40 text-[var(--bad)] hover:bg-[#9A3412]/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                     <span>Hủy</span>
@@ -5347,7 +5347,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           {ttsDeck}
 
           {statusMsg && (
-            <div className="px-4 py-2.5 text-xs rounded-lg border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-[#2C5E4F] dark:text-[#6EE7B7] flex items-center justify-between gap-2">
+            <div className="px-4 py-2.5 text-xs rounded-lg border border-[var(--accent)]/30 bg-[var(--accent)]/5 text-[var(--accent-text)] flex items-center justify-between gap-2">
               <span>{statusMsg}</span>
               <button
                 type="button"
@@ -5361,7 +5361,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           )}
 
           {errorMsg && (
-            <div className="px-4 py-2.5 text-xs rounded-lg border border-[#9A3412]/30 bg-[#9A3412]/5 text-[#9A3412] dark:text-[#FCA5A5] flex items-center justify-between gap-2">
+            <div className="px-4 py-2.5 text-xs rounded-lg border border-[#9A3412]/30 bg-[#9A3412]/5 text-[var(--bad)] flex items-center justify-between gap-2">
               <span>{errorMsg}</span>
               <button
                 type="button"

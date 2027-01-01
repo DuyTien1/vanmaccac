@@ -21,7 +21,6 @@ import {
 } from 'lucide-react';
 import type { AIConfig, AIModelSlot, AIProviderType, GeminiKeyItem } from '../types/xianxia';
 import { maskKeyString, parseBulkApiKeys, parseCodexToml } from '../utils/hanziScanner';
-import { AdminUsersPanel } from './AdminUsersPanel';
 import { FreeOpenAISettingsPanel } from './FreeOpenAISettingsPanel';
 import { IndexTranslateSettingsPanel } from './IndexTranslateSettingsPanel';
 import { DEFAULT_FREE_OPENAI_MODEL, getFreeOpenAIPreset } from '../utils/freeOpenAIPresets';
@@ -65,7 +64,6 @@ interface AISettingsViewProps {
   onRefreshDbVault?: () => Promise<void>;
   isActive?: boolean;
   canConfigApi?: boolean;
-  canManageUsers?: boolean;
 }
 
 const GEMINI_MODELS = [
@@ -85,19 +83,8 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
   dbVaultError = null,
   dbVaultLoading = false,
   onRefreshDbVault,
-  canConfigApi = true,
-  canManageUsers = true,
 }) => {
-  const [activeTab, setActiveTab] = useState<AIProviderType | 'admins'>(
-    canConfigApi ? aiConfig.activeProvider : 'admins'
-  );
-  useEffect(() => {
-    if (!canConfigApi && activeTab !== 'admins') {
-      setActiveTab('admins');
-    } else if (!canManageUsers && activeTab === 'admins') {
-      setActiveTab(aiConfig.activeProvider);
-    }
-  }, [canConfigApi, canManageUsers, activeTab, aiConfig.activeProvider]);
+  const [activeTab, setActiveTab] = useState<AIProviderType>(aiConfig.activeProvider);
   const [bulkKeysInput, setBulkKeysInput] = useState('');
   const [xingchiBulkKeysInput, setXingchiBulkKeysInput] = useState('');
   const [quickXingchiToken, setQuickXingchiToken] = useState('');
@@ -832,19 +819,26 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
     setStatusMsg(null);
     try {
       const models = await discoverXingchiModels(aiConfig.xingchi);
-      const mergedModels = Array.from(new Set([...models, ...DEFAULT_XINGCHI_MODELS]));
+      const nextCatalog =
+        models.length > 0 ? Array.from(new Set(models)) : [...DEFAULT_XINGCHI_MODELS];
+      const currentMissing =
+        models.length > 0 &&
+        Boolean(aiConfig.xingchi.model) &&
+        !nextCatalog.includes(aiConfig.xingchi.model);
       onChangeConfig((prev) => ({
         ...prev,
         xingchi: {
           ...prev.xingchi,
-          discoveredModels: mergedModels,
-          model: prev.xingchi.model || mergedModels[0] || 'gpt-6.1-sol',
+          discoveredModels: nextCatalog,
+          model: prev.xingchi.model || nextCatalog[0] || 'gpt-6.1-sol',
         },
       }));
       setStatusMsg(
         models.length > 0
-          ? `Đã tải ${models.length} model từ máy chủ XingchiAPI (${models.join(', ')}), tổng danh sách hiện có ${mergedModels.length} model.`
-          : `Không nhận thêm model mới từ máy chủ; giữ nguyên ${mergedModels.length} model mặc định (${mergedModels.join(', ')}).`
+          ? currentMissing
+            ? `Đã tải ${models.length} model từ XingchiAPI (${models.join(', ')}). Lưu ý: model đang chọn "${aiConfig.xingchi.model}" KHÔNG có trong danh mục key hiện tại — nên đổi sang "${nextCatalog[0]}".`
+            : `Đã tải ${models.length} model từ máy chủ XingchiAPI (${models.join(', ')}).`
+          : `Không nhận được danh mục model mới từ máy chủ; giữ mặc định (${nextCatalog.join(', ')}).`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Lỗi tải danh mục model XingchiAPI.');
@@ -941,7 +935,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
         <select
           value={slot.model}
           onChange={(e) => onChangeModel(e.target.value)}
-          className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+          className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
         >
           {options.map((m) => (
             <option key={m.id} value={m.id}>
@@ -961,7 +955,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
             onChange={(e) => {
               if (e.target.value !== '__custom__') onChangeModel(e.target.value);
             }}
-            className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+            className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
           >
             {INDEX_TRANSLATE_PRESET_MODELS.map((m) => (
               <option key={m.id} value={m.id}>
@@ -977,7 +971,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
             value={slot.model}
             onChange={(e) => onChangeModel(e.target.value)}
             placeholder="Mặc định: Index-Translate-35B-A3B"
-            className="w-full px-3 py-1.5 text-xs font-mono-code rounded-lg border border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+            className="w-full px-3 py-1.5 text-xs font-mono-code rounded-lg border border-[var(--line)] bg-[var(--page)] text-[var(--ink)]"
           />
         </div>
       );
@@ -994,7 +988,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
               onChange={(e) => {
                 if (e.target.value !== '__custom__') onChangeModel(e.target.value);
               }}
-              className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+              className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
             >
               {preset.suggestedModels.map((m) => (
                 <option key={m.id} value={m.id}>
@@ -1011,7 +1005,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
             value={slot.model}
             onChange={(e) => onChangeModel(e.target.value)}
             placeholder={preset.defaultModel || DEFAULT_FREE_OPENAI_MODEL}
-            className="w-full px-3 py-1.5 text-xs font-mono-code rounded-lg border border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+            className="w-full px-3 py-1.5 text-xs font-mono-code rounded-lg border border-[var(--line)] bg-[var(--page)] text-[var(--ink)]"
           />
         </div>
       );
@@ -1027,7 +1021,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
           onChange={(e) => {
             if (e.target.value !== '__custom__') onChangeModel(e.target.value);
           }}
-          className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+          className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
         >
           {discovered.map((m) => (
             <option key={m} value={m}>
@@ -1042,8 +1036,8 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
           type="text"
           value={slot.model}
           onChange={(e) => onChangeModel(e.target.value)}
-          placeholder="Nhập tên model XingchiAPI, vd: gpt-6.1-sol hoặc gpt-6.3-astra"
-          className="w-full px-3 py-1.5 text-xs font-mono-code rounded-lg border border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+          placeholder="Nhập tên model XingchiAPI, vd: gpt-6.1-sol"
+          className="w-full px-3 py-1.5 text-xs font-mono-code rounded-lg border border-[var(--line)] bg-[var(--page)] text-[var(--ink)]"
         />
       </div>
     );
@@ -1052,21 +1046,19 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
   const getKeyStatusLabel = (status: GeminiKeyItem['status']) => {
     switch (status) {
       case 'active':
-        return { text: 'Đang dùng', cls: 'text-[#2C5E4F] dark:text-[#6EE7B7]' };
+        return { text: 'Đang dùng', cls: 'text-[var(--accent-text)]' };
       case 'ready':
-        return { text: 'Sẵn sàng', cls: 'text-[#57524C] dark:text-[#A8A29B]' };
+        return { text: 'Sẵn sàng', cls: 'text-[var(--muted)]' };
       case 'quota_exhausted':
         return { text: 'Hết quota', cls: 'text-[#9A3412] dark:text-[#E07A5F]' };
       case 'invalid':
-        return { text: 'Không hợp lệ', cls: 'text-[#9A3412] dark:text-[#FCA5A5]' };
+        return { text: 'Không hợp lệ', cls: 'text-[var(--bad)]' };
     }
   };
 
   return (
     <div className="mx-auto max-w-[1440px] px-4 sm:px-7 py-6 sm:py-8 space-y-7">
-      {canConfigApi ? (
-        <>
-          <div className="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-[var(--line)]">
+      <div className="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-[var(--line)]">
         <div className="space-y-1.5">
           <div className="flex items-center gap-2 text-xs font-medium text-[var(--muted)]">
             <span className="font-semibold uppercase tracking-[0.06em] text-[var(--accent-text)]">
@@ -1144,7 +1136,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                       setPerfSnapshot(getAiPerformanceSnapshot());
                       setStatusMsg('Đã xóa toàn bộ thời gian tạm nghỉ (cooldown 429) của API Key.');
                     }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-[#9A3412]/30 text-[#9A3412] dark:text-[#FCA5A5] hover:bg-[#9A3412]/10 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-[#9A3412]/30 text-[var(--bad)] hover:bg-[#9A3412]/10 cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>Xóa cooldown ({cooldownEntries.length})</span>
@@ -1203,13 +1195,13 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                               <td className="px-3 py-2 text-right tabular-nums text-[var(--ink)]">
                                 {avgMs !== null ? `${avgMs} ms` : '—'}
                               </td>
-                              <td className="px-3 py-2 text-right tabular-nums text-[#2C5E4F] dark:text-[#6EE7B7] font-medium">
+                              <td className="px-3 py-2 text-right tabular-nums text-[var(--accent-text)] font-medium">
                                 {st.successCount}
                               </td>
                               <td className="px-3 py-2 text-right tabular-nums text-[var(--muted)]">
                                 {st.failCount}
                               </td>
-                              <td className="px-3 py-2 text-right tabular-nums text-[#9A3412] dark:text-[#FCA5A5]">
+                              <td className="px-3 py-2 text-right tabular-nums text-[var(--bad)]">
                                 {st.rateLimitCount}
                               </td>
                             </tr>
@@ -1222,13 +1214,13 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
 
                 {cooldownEntries.length > 0 && (
                   <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                    <span className="font-medium text-[#9A3412] dark:text-[#FCA5A5]">
+                    <span className="font-medium text-[var(--bad)]">
                       Key đang tạm nghỉ 429:
                     </span>
                     {cooldownEntries.slice(0, 10).map((entry) => (
                       <span
                         key={entry.id}
-                        className="px-2 py-0.5 rounded border border-[#9A3412]/30 bg-[#9A3412]/5 text-[#9A3412] dark:text-[#FCA5A5] font-mono-code tabular-nums"
+                        className="px-2 py-0.5 rounded border border-[#9A3412]/30 bg-[#9A3412]/5 text-[var(--bad)] font-mono-code tabular-nums"
                       >
                         {entry.id} · {entry.remainingSec}s (×{entry.strikes})
                       </span>
@@ -1277,19 +1269,19 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                     </span>
                   </span>
                 ) : dbVaultError ? (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#9A3412]/12 text-[#9A3412] dark:text-[#FCA5A5]">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#9A3412]/12 text-[var(--bad)]">
                     Lỗi kết nối Kho Key
                   </span>
                 ) : dbVaultInfo?.missingTable ? (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#9A3412]/12 text-[#9A3412] dark:text-[#FCA5A5]">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#9A3412]/12 text-[var(--bad)]">
                     Chưa chạy SQL Schema
                   </span>
                 ) : dbVaultInfo?.configured && !dbVaultInfo?.encryptionReady ? (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#9A3412]/12 text-[#9A3412] dark:text-[#FCA5A5]">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#9A3412]/12 text-[var(--bad)]">
                     Thiếu khóa mã hóa
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#9A3412]/12 text-[#9A3412] dark:text-[#FCA5A5]">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#9A3412]/12 text-[var(--bad)]">
                     Chưa kết nối Database Key Vault
                   </span>
                 )}
@@ -1306,7 +1298,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                   )}
                 </p>
               ) : dbVaultError ? (
-                <div className="text-xs text-[#9A3412] dark:text-[#FCA5A5] leading-relaxed space-y-1">
+                <div className="text-xs text-[var(--bad)] leading-relaxed space-y-1">
                   <p>
                     <strong>Chi tiết lỗi từ máy chủ:</strong> {dbVaultError}
                   </p>
@@ -1317,13 +1309,13 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                   </p>
                 </div>
               ) : dbVaultInfo?.missingTable ? (
-                <p className="text-xs text-[#9A3412] dark:text-[#FCA5A5] leading-relaxed">
+                <p className="text-xs text-[var(--bad)] leading-relaxed">
                   Supabase thiếu bảng <code className="font-mono-code">ai_provider_keys</code> /{' '}
                   <code className="font-mono-code">ai_settings</code>. Hãy mở Supabase SQL Editor và chạy toàn bộ file{' '}
                   <code className="font-mono-code">supabase/shared_schema.sql</code> rồi bấm Làm mới.
                 </p>
               ) : dbVaultInfo?.configured && !dbVaultInfo?.encryptionReady ? (
-                <p className="text-xs text-[#9A3412] dark:text-[#FCA5A5] leading-relaxed">
+                <p className="text-xs text-[var(--bad)] leading-relaxed">
                   Máy chủ đã kết nối Database nhưng chưa có <code className="font-mono-code">API_KEY_ENCRYPTION_SECRET</code> hợp lệ (cần tối thiểu 16 ký tự) để mã hóa AES-256-GCM.
                 </p>
               ) : (
@@ -1346,7 +1338,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                         <span>DATABASE_URL: {healthInfo.hasDatabaseUrl ? '✓ Đã nhận' : '✗ Chưa có'}</span>
                         <span>API_KEY_ENCRYPTION_SECRET: {healthInfo.hasDedicatedEncryptionSecret ? '✓ Đã nhận (>=16 ký tự)' : '✗ Chưa có / quá ngắn'}</span>
                       </div>
-                      <div className="font-sans text-[11px] text-[#9A3412] dark:text-[#FCA5A5] pt-0.5">
+                      <div className="font-sans text-[11px] text-[var(--bad)] pt-0.5">
                         Nếu bạn mới thêm/sửa trên Vercel (mục Environment Variables chỉ áp dụng sau khi build lại), hãy vào Vercel → Deployments → <strong>Redeploy</strong> và kiểm tra biến đã bật cho cả Production/Preview chưa.
                       </div>
                     </div>
@@ -1418,11 +1410,11 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                   Kết quả kiểm tra {keyTestReport.results.length} API Key (
                   {keyTestReport.source === 'local_cache' ? 'localStorage' : 'Database'})
                 </span>
-                <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-[#2C5E4F]/15 text-[#2C5E4F] dark:text-[#6EE7B7]">
+                <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-[var(--accent)]/15 text-[var(--accent-text)]">
                   {keyTestReport.results.filter((r) => r.status === 'ok').length} sống
                 </span>
                 {keyTestReport.results.some((r) => r.status !== 'ok') && (
-                  <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-[#9A3412]/15 text-[#9A3412] dark:text-[#FCA5A5]">
+                  <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-[#9A3412]/15 text-[var(--bad)]">
                     {keyTestReport.results.filter((r) => r.status !== 'ok').length} lỗi / hết quota
                   </span>
                 )}
@@ -1450,7 +1442,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                     type="button"
                     disabled={applyingTestAction !== null}
                     onClick={() => void handleFlagDeadKeysFromReport()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-[#9A3412]/35 bg-[var(--card)] text-[#9A3412] dark:text-[#FCA5A5] font-medium hover:bg-[#9A3412]/10 disabled:opacity-50 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-[#9A3412]/35 bg-[var(--card)] text-[var(--bad)] font-medium hover:bg-[#9A3412]/10 disabled:opacity-50 cursor-pointer"
                   >
                     {applyingTestAction === 'flag' ? (
                       <Loader2 className="w-3 h-3 animate-spin" />
@@ -1476,10 +1468,10 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
               {keyTestReport.results.map((item) => {
                 const badgeClass =
                   item.status === 'ok'
-                    ? 'bg-[#2C5E4F]/15 text-[#2C5E4F] dark:text-[#6EE7B7]'
+                    ? 'bg-[var(--accent)]/15 text-[var(--accent-text)]'
                     : item.status === 'quota_exhausted' || item.status === 'unavailable_503'
                     ? 'bg-[#B45309]/15 text-[#92400E] dark:text-[#FCD34D]'
-                    : 'bg-[#9A3412]/15 text-[#9A3412] dark:text-[#FCA5A5]';
+                    : 'bg-[#9A3412]/15 text-[var(--bad)]';
                 const statusLabel =
                   item.status === 'ok'
                     ? 'Sống'
@@ -1550,7 +1542,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
 
         {isDbVaultReady && totalLegacyKeys > 0 && (
           <div className="p-3.5 rounded-xl border border-[#9A3412]/30 bg-[#9A3412]/5 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5 text-xs text-[#9A3412] dark:text-[#FCA5A5]">
+            <div className="flex items-start gap-2.5 text-xs text-[var(--bad)]">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
                 Phát hiện <strong>{totalLegacyKeys} API Key</strong> cũ đang lưu dạng plaintext trong trình duyệt (<code className="font-mono-code">localStorage</code>). Bấm nút bên cạnh để mã hóa đẩy lên Database và xóa khỏi trình duyệt.
@@ -1579,17 +1571,17 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
         <div className="tendly-card p-5 border-2 border-[var(--accent)] space-y-3.5">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#2C5E4F] dark:text-[#6EE7B7]">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-text)]">
                 Ưu tiên 1 · Model Chính
               </span>
-              <h2 className="text-base font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+              <h2 className="text-base font-semibold text-[var(--ink)]">
                 Model AI Chính cho Website
               </h2>
             </div>
             <button
               type="button"
               onClick={() => setActiveTab(aiConfig.primarySlot.provider)}
-              className="text-xs text-[#2C5E4F] dark:text-[#6EE7B7] hover:underline cursor-pointer"
+              className="text-xs text-[var(--accent-text)] hover:underline cursor-pointer"
             >
               Mở cấu hình →
             </button>
@@ -1597,7 +1589,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
 
           <div className="space-y-2.5">
             <div>
-              <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+              <label className="block text-xs font-medium text-[var(--muted)] mb-1">
                 Provider
               </label>
               <select
@@ -1611,7 +1603,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                     primarySlot: { provider: nextProvider, model: nextModel },
                   }));
                 }}
-                className="w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                className="w-full px-3 py-2 text-xs font-medium rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
               >
                 <option value="gemini">Gemini Đa Key</option>
                 <option value="xingchi">XingchiAPI (Codex)</option>
@@ -1623,7 +1615,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+              <label className="block text-xs font-medium text-[var(--muted)] mb-1">
                 Model chính
               </label>
               {renderSlotModelControl(aiConfig.primarySlot, (model) =>
@@ -1635,19 +1627,19 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
             </div>
           </div>
 
-          <p className="text-[11px] text-[#6B655E] dark:text-[#9D978E]">
+          <p className="text-[11px] text-[var(--muted)]">
             Mọi tác vụ dịch chương, dịch hàng loạt, sửa lỗi chữ Hán đều gọi model này đầu tiên.
           </p>
         </div>
 
         {/* SECONDARY SLOT */}
-        <div className="p-5 rounded-xl border border-[#D6CFC2] dark:border-[#2B302E] bg-[#F7F4EE]/70 dark:bg-[#141715] space-y-3.5">
+        <div className="p-5 rounded-xl border border-[var(--line-2)] bg-[var(--card-2)]/70 space-y-3.5">
           <div className="flex items-center justify-between gap-2">
             <div>
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[#78716C] dark:text-[#A8A29B]">
                 Dự phòng · Model Phụ
               </span>
-              <h2 className="text-base font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+              <h2 className="text-base font-semibold text-[var(--ink)]">
                 Model AI Phụ (Chạy khi Model Chính lỗi)
               </h2>
             </div>
@@ -1655,7 +1647,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab(aiConfig.secondarySlot!.provider)}
-                className="text-xs text-[#2C5E4F] dark:text-[#6EE7B7] hover:underline cursor-pointer"
+                className="text-xs text-[var(--accent-text)] hover:underline cursor-pointer"
               >
                 Mở cấu hình →
               </button>
@@ -1664,7 +1656,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
 
           <div className="space-y-2.5">
             <div>
-              <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+              <label className="block text-xs font-medium text-[var(--muted)] mb-1">
                 Provider dự phòng
               </label>
               <select
@@ -1685,7 +1677,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                     secondarySlot: { provider: val, model: nextModel },
                   }));
                 }}
-                className="w-full px-3 py-2 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                className="w-full px-3 py-2 text-xs font-medium rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
               >
                 <option value="">-- Không dùng Model phụ --</option>
                 <option value="gemini">Gemini Đa Key</option>
@@ -1699,7 +1691,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
 
             {aiConfig.secondarySlot ? (
               <div>
-                <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+                <label className="block text-xs font-medium text-[var(--muted)] mb-1">
                   Model phụ
                 </label>
                 {renderSlotModelControl(aiConfig.secondarySlot, (model) =>
@@ -1713,86 +1705,58 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                 )}
               </div>
             ) : (
-              <div className="px-3 py-3 rounded-lg border border-dashed border-[#D6CFC2] dark:border-[#2B302E] text-xs text-[#78716C] dark:text-[#9D978E]">
+              <div className="px-3 py-3 rounded-lg border border-dashed border-[var(--line-2)] text-xs text-[#78716C] dark:text-[#9D978E]">
                 Chưa chọn Model phụ. Nếu Model chính gặp lỗi, hệ thống sẽ báo lỗi trực tiếp.
               </div>
             )}
           </div>
 
-          <label className="inline-flex items-center gap-2 text-[11px] text-[#57524C] dark:text-[#A8A29B] cursor-pointer">
+          <label className="inline-flex items-center gap-2 text-[11px] text-[var(--muted)] cursor-pointer">
             <input
               type="checkbox"
               checked={aiConfig.autoFallback}
               onChange={(e) =>
                 onChangeConfig((prev) => ({ ...prev, autoFallback: e.target.checked }))
               }
-              className="rounded accent-[#2C5E4F]"
+              className="rounded accent-[var(--accent)]"
             />
             <span>Kích hoạt tự động chuyển sang Model phụ khi Model chính lỗi</span>
           </label>
         </div>
       </div>
-        </>
-      ) : (
-        <div className="space-y-1.5 pb-5 border-b border-[var(--line)]">
-          <div className="flex items-center gap-2 text-xs font-medium text-[var(--muted)]">
-            <span className="font-semibold uppercase tracking-[0.06em] text-[var(--accent-text)]">
-              Quản Trị Hệ Thống
-            </span>
-          </div>
-          <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[var(--ink)]">
-            Tài khoản &amp; Phân quyền
-          </h1>
-          <p className="text-sm text-[var(--muted)]">
-            Quản lý tài khoản quản trị và cấp từng quyền độc lập: Biên tập, Dịch thuật, Cấu hình API.
-          </p>
-        </div>
-      )}
 
       {statusMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-lg border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-[#2C5E4F] dark:text-[#6EE7B7]">
+        <div className="px-4 py-2.5 text-xs rounded-lg border border-[var(--accent)]/30 bg-[var(--accent)]/5 text-[var(--accent-text)]">
           {statusMsg}
         </div>
       )}
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-lg border border-[#9A3412]/30 bg-[#9A3412]/5 text-[#9A3412] dark:text-[#FCA5A5]">
+        <div className="px-4 py-2.5 text-xs rounded-lg border border-[#9A3412]/30 bg-[#9A3412]/5 text-[var(--bad)]">
           {errorMsg}
         </div>
       )}
 
       {/* Detailed Tab Switcher */}
       <div className="space-y-1.5">
-        <div className="text-xs font-medium text-[#6B655E] dark:text-[#9D978E]">
+        <div className="text-xs font-medium text-[var(--muted)]">
           Cài đặt kết nối &amp; danh sách model của từng Provider:
         </div>
-        <div className="inline-flex flex-wrap items-center p-1 gap-0.5 rounded-lg bg-[#EFEAE0] dark:bg-[#1C201E]">
+        <div className="inline-flex flex-wrap items-center p-1 gap-0.5 rounded-lg bg-[var(--card-2)]">
           {(
             [
-              ...(canConfigApi
-                ? [
-                    { id: 'gemini' as const, label: `Kho Key Gemini (${aiConfig.geminiKeys.length})` },
-                    {
-                      id: 'xingchi' as const,
-                      label: `Kho Key XingchiAPI (${(aiConfig.xingchi.apiKeys || []).length})`,
-                    },
-                    {
-                      id: 'index_translate' as const,
-                      label: 'Index-Translate (Miễn phí)',
-                    },
-                    {
-                      id: 'free_openai' as const,
-                      label: `API Miễn Phí (${getFreeOpenAIPreset(aiConfig.freeOpenAI?.presetId).shortName})`,
-                    },
-                  ]
-                : []),
-              ...(canManageUsers
-                ? [
-                    {
-                      id: 'admins' as const,
-                      label: 'Tài khoản & Phân quyền',
-                    },
-                  ]
-                : []),
+              { id: 'gemini' as const, label: `Kho Key Gemini (${aiConfig.geminiKeys.length})` },
+              {
+                id: 'xingchi' as const,
+                label: `Kho Key XingchiAPI (${(aiConfig.xingchi.apiKeys || []).length})`,
+              },
+              {
+                id: 'index_translate' as const,
+                label: 'Index-Translate (Miễn phí)',
+              },
+              {
+                id: 'free_openai' as const,
+                label: `API Miễn Phí (${getFreeOpenAIPreset(aiConfig.freeOpenAI?.presetId).shortName})`,
+              },
             ]
           ).map((tab) => (
             <button
@@ -1800,8 +1764,8 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
               onClick={() => setActiveTab(tab.id)}
               className={`px-4 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
                 activeTab === tab.id
-                  ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF]'
-                  : 'text-[#6B655E] dark:text-[#9D978E]'
+                  ? 'bg-[var(--card)] text-[var(--ink)]'
+                  : 'text-[var(--muted)]'
               }`}
             >
               {tab.label}
@@ -1813,20 +1777,20 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
       {/* TAB 1: GEMINI MULTI-KEY VAULT */}
       {activeTab === 'gemini' && (
         <div className="space-y-6">
-          <div className="p-6 rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/60 dark:bg-[#141715] space-y-5">
+          <div className="p-6 rounded-xl border border-[var(--line)] bg-[var(--card-2)]/60 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
-                <h2 className="text-base font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                <h2 className="text-base font-semibold text-[var(--ink)]">
                   Model &amp; Cơ chế xoay vòng API Key
                 </h2>
-                <p className="text-xs text-[#6B655E] dark:text-[#9D978E] mt-0.5">
+                <p className="text-xs text-[var(--muted)] mt-0.5">
                   Khi key đang chạy gặp lỗi hết quota (429 / RESOURCE_EXHAUSTED) hoặc từ chối, hệ thống tự động nhảy sang key kế tiếp mà không ngắt quãng quá trình dịch.
                 </p>
               </div>
               <button
                 onClick={() => handleTestProvider('gemini')}
                 disabled={testingProvider === 'gemini'}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer"
               >
                 {testingProvider === 'gemini' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1839,7 +1803,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
               <div className="lg:col-span-6">
-                <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+                <label className="block text-xs font-medium text-[var(--muted)] mb-1">
                   Model Gemini
                 </label>
                 <select
@@ -1847,7 +1811,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                   onChange={(e) =>
                     onChangeConfig((prev) => ({ ...prev, geminiModel: e.target.value }))
                   }
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                 >
                   {GEMINI_MODELS.map((m) => (
                     <option key={m.id} value={m.id}>
@@ -1861,23 +1825,23 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setAsPrimarySlot('gemini', aiConfig.geminiModel)}
-                  className="px-3 py-2 text-xs font-medium rounded-lg border border-[#2C5E4F] text-[#2C5E4F] dark:border-[#4D8B76] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/10 cursor-pointer"
+                  className="px-3 py-2 text-xs font-medium rounded-lg border border-[var(--accent)] text-[var(--accent-text)] hover:bg-[var(--accent)]/10 cursor-pointer"
                 >
                   Đặt làm Model Chính
                 </button>
                 <button
                   type="button"
                   onClick={() => setAsSecondarySlot('gemini', aiConfig.geminiModel)}
-                  className="px-3 py-2 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+                  className="px-3 py-2 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--muted)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer"
                 >
                   Đặt làm Model Phụ
                 </button>
               </div>
             </div>
 
-            <div className="text-xs text-[#6B655E] dark:text-[#9D978E]">
+            <div className="text-xs text-[var(--muted)]">
               {healthInfo?.hasServerGeminiKey ? (
-                <span className="inline-flex items-center gap-1.5 text-[#2C5E4F] dark:text-[#6EE7B7]">
+                <span className="inline-flex items-center gap-1.5 text-[var(--accent-text)]">
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>Đã có GEMINI_API_KEY dự phòng trên máy chủ.</span>
                 </span>
@@ -1887,12 +1851,12 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
             </div>
 
             {/* Bulk Key Import */}
-            <div className="space-y-2 pt-2 border-t border-[#E5DFD3] dark:border-[#242826]">
+            <div className="space-y-2 pt-2 border-t border-[var(--line)]">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                <label className="text-xs font-medium text-[var(--ink)]">
                   Import hàng loạt Gemini API Key (mỗi dòng 1 key hoặc cách nhau bằng dấu phẩy)
                 </label>
-                <label className="inline-flex items-center gap-1 text-xs text-[#2C5E4F] dark:text-[#4D8B76] hover:underline cursor-pointer">
+                <label className="inline-flex items-center gap-1 text-xs text-[var(--accent-text)] hover:underline cursor-pointer">
                   <Upload className="w-3.5 h-3.5" />
                   <span>Nạp từ file .txt / .csv</span>
                   <input
@@ -1908,14 +1872,14 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                 value={bulkKeysInput}
                 onChange={(e) => setBulkKeysInput(e.target.value)}
                 placeholder={`AIzaSyA...\nAIzaSyB...\nAIzaSyC...`}
-                className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
               />
               <div className="flex justify-end">
                 <button
                   type="button"
                   disabled={vaultBusy}
                   onClick={() => void handleImportBulkKeys()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E] disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] disabled:opacity-50 cursor-pointer"
                 >
                   {vaultBusy ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1929,9 +1893,9 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
           </div>
 
           {/* Key Queue Table */}
-          <div className="rounded-xl border border-[#E5DFD3] dark:border-[#242826] overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-[#F7F4EE] dark:bg-[#161A18] border-b border-[#E5DFD3] dark:border-[#242826]">
-              <span className="text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF] tabular-nums">
+          <div className="rounded-xl border border-[var(--line)] overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-[var(--card-2)] dark:bg-[#161A18] border-b border-[var(--line)]">
+              <span className="text-xs font-semibold text-[var(--ink)] tabular-nums">
                 Hàng đợi Key ({aiConfig.geminiKeys.length})
               </span>
               <div className="flex items-center gap-2">
@@ -1939,7 +1903,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                   type="button"
                   disabled={vaultBusy}
                   onClick={() => void handleResetAllKeys('gemini')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:text-[#1C1917] cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-[var(--line-2)] text-[var(--muted)] hover:text-[#1C1917] cursor-pointer"
                 >
                   <RotateCcw className="w-3 h-3" />
                   <span>Khôi phục tất cả</span>
@@ -1948,7 +1912,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                   type="button"
                   disabled={vaultBusy}
                   onClick={() => void handleDeleteExhaustedKeys('gemini')}
-                  className="px-2.5 py-1 text-[11px] font-medium rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#9A3412] dark:text-[#E07A5F] cursor-pointer"
+                  className="px-2.5 py-1 text-[11px] font-medium rounded border border-[var(--line-2)] text-[#9A3412] dark:text-[#E07A5F] cursor-pointer"
                 >
                   Xóa key hết quota / lỗi
                 </button>
@@ -1956,13 +1920,13 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
             </div>
 
             {aiConfig.geminiKeys.length === 0 ? (
-              <div className="py-10 text-center text-xs text-[#6B655E] dark:text-[#9D978E]">
+              <div className="py-10 text-center text-xs text-[var(--muted)]">
                 Chưa có API Key nào trong kho. Hãy dán danh sách key ở khung trên để bắt đầu.
               </div>
             ) : (
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
-                  <tr className="border-b border-[#E5DFD3] dark:border-[#242826] text-[#6B655E] dark:text-[#9D978E]">
+                  <tr className="border-b border-[var(--line)] text-[var(--muted)]">
                     <th className="py-2.5 px-4">#</th>
                     <th className="py-2.5 px-4">API Key</th>
                     <th className="py-2.5 px-4">Lưu trữ</th>
@@ -1978,7 +1942,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                     return (
                       <tr key={item.id}>
                         <td className="py-2.5 px-4 font-mono-code text-[#6B655E]">{idx + 1}</td>
-                        <td className="py-2.5 px-4 font-mono-code text-[#1C1917] dark:text-[#EAE6DF]">
+                        <td className="py-2.5 px-4 font-mono-code text-[var(--ink)]">
                           {item.masked}
                         </td>
                         <td className="py-2.5 px-4">
@@ -1988,7 +1952,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                               Database
                             </span>
                           ) : (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#9A3412]/10 text-[#9A3412] dark:text-[#FCA5A5]">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#9A3412]/10 text-[var(--bad)]">
                               Trình duyệt
                             </span>
                           )}
@@ -1997,7 +1961,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                         <td className="py-2.5 px-4 text-right font-mono-code">
                           {item.usageCount}
                         </td>
-                        <td className="py-2.5 px-4 text-[#6B655E] dark:text-[#9D978E] max-w-[200px] truncate">
+                        <td className="py-2.5 px-4 text-[var(--muted)] max-w-[200px] truncate">
                           {item.lastError || '—'}
                         </td>
                         <td className="py-2.5 px-4 text-right space-x-2 whitespace-nowrap">
@@ -2005,7 +1969,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                             type="button"
                             disabled={vaultBusy}
                             onClick={() => void handlePrioritizeKey('gemini', item)}
-                            className="text-[#2C5E4F] dark:text-[#4D8B76] hover:underline cursor-pointer"
+                            className="text-[var(--accent-text)] hover:underline cursor-pointer"
                           >
                             Ưu tiên
                           </button>
@@ -2031,13 +1995,13 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
 
       {/* TAB 2: XINGCHIAPI */}
       {activeTab === 'xingchi' && (
-        <div className="p-6 rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/60 dark:bg-[#141715] space-y-5">
+        <div className="p-6 rounded-xl border border-[var(--line)] bg-[var(--card-2)]/60 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+              <h2 className="text-base font-semibold text-[var(--ink)]">
                 XingchiAPI (OpenAI Wire API: responses)
               </h2>
-              <p className="text-xs text-[#6B655E] dark:text-[#9D978E] mt-0.5">
+              <p className="text-xs text-[var(--muted)] mt-0.5">
                 Hỗ trợ giao thức `responses`, các model `gpt-6.1-sol` và `gpt-6.3-astra`, tự động gửi header nhận diện Codex CLI (`codex_cli_rs`), lấy danh mục từ `/v1/models` và `x-openai-actor-authorization`.
               </p>
             </div>
@@ -2046,7 +2010,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowTomlBox((v) => !v)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] cursor-pointer"
               >
                 <FileCode2 className="w-3.5 h-3.5" />
                 <span>Dán cấu hình Codex TOML</span>
@@ -2055,7 +2019,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                 type="button"
                 onClick={() => handleTestProvider('xingchi')}
                 disabled={testingProvider === 'xingchi'}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E] cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] cursor-pointer"
               >
                 {testingProvider === 'xingchi' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2068,8 +2032,8 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
           </div>
 
           {showTomlBox && (
-            <div className="p-4 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] space-y-3">
-              <p className="text-xs text-[#57524C] dark:text-[#A8A29B]">
+            <div className="p-4 rounded-lg border border-[var(--line-2)] bg-[var(--page)] space-y-3">
+              <p className="text-xs text-[var(--muted)]">
                 Dán trực tiếp đoạn cấu hình Codex (`model`, `base_url`, `wire_api`, `experimental_bearer_token`, `http_headers`):
               </p>
               <textarea
@@ -2077,13 +2041,13 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                 value={tomlInput}
                 onChange={(e) => setTomlInput(e.target.value)}
                 placeholder={`model = "gpt-6.1-sol"\nbase_url = "https://api.xingchiapi.com/v1"\nmodel_catalog_url = "https://api.xingchiapi.com/v1/models"\nwire_api = "responses"\nexperimental_bearer_token = "sk-..."\nhttp_headers = { "x-openai-actor-authorization" = "local-image-extension" }`}
-                className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-transparent text-[#1C1917] dark:text-[#EAE6DF]"
+                className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[var(--line-2)] bg-transparent text-[var(--ink)]"
               />
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setShowTomlBox(false)}
-                  className="px-3 py-1.5 text-xs rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] cursor-pointer"
+                  className="px-3 py-1.5 text-xs rounded-lg border border-[var(--line-2)] cursor-pointer"
                 >
                   Đóng
                 </button>
@@ -2091,7 +2055,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                   type="button"
                   disabled={vaultBusy}
                   onClick={() => void handleApplyToml()}
-                  className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E] disabled:opacity-50 cursor-pointer"
+                  className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] disabled:opacity-50 cursor-pointer"
                 >
                   Áp dụng cấu hình TOML
                 </button>
@@ -2101,7 +2065,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+              <label className="block text-xs font-medium text-[var(--muted)] mb-1">
                 Base URL
               </label>
               <input
@@ -2113,12 +2077,12 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                     xingchi: { ...prev.xingchi, baseUrl: e.target.value },
                   }))
                 }
-                className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+              <label className="block text-xs font-medium text-[var(--muted)] mb-1">
                 Model Catalog URL
               </label>
               <input
@@ -2130,12 +2094,12 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                     xingchi: { ...prev.xingchi, modelCatalogUrl: e.target.value },
                   }))
                 }
-                className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+              <label className="block text-xs font-medium text-[var(--muted)] mb-1">
                 Thêm nhanh 1 Bearer Token (`sk-...`)
               </label>
               <div className="flex items-center gap-2">
@@ -2150,13 +2114,13 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                     }
                   }}
                   placeholder="Nhập 1 key sk-... rồi bấm Thêm"
-                  className="flex-1 px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                  className="flex-1 px-3 py-2 text-xs font-mono-code rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                 />
                 <button
                   type="button"
                   disabled={vaultBusy}
                   onClick={() => void handleImportXingchiKeys(quickXingchiToken, true)}
-                  className="px-3 py-2 text-xs font-medium rounded-lg border border-[#2C5E4F] text-[#2C5E4F] dark:border-[#4D8B76] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/10 whitespace-nowrap disabled:opacity-50 cursor-pointer"
+                  className="px-3 py-2 text-xs font-medium rounded-lg border border-[var(--accent)] text-[var(--accent-text)] hover:bg-[var(--accent)]/10 whitespace-nowrap disabled:opacity-50 cursor-pointer"
                 >
                   Thêm vào kho
                 </button>
@@ -2164,7 +2128,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+              <label className="block text-xs font-medium text-[var(--muted)] mb-1">
                 Wire API
               </label>
               <select
@@ -2178,7 +2142,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                     },
                   }))
                 }
-                className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
               >
                 <option value="responses">responses (/v1/responses — Bắt buộc cho XingchiAPI)</option>
                 <option value="chat">chat (/v1/chat/completions — Chỉ cho relay khác)</option>
@@ -2189,7 +2153,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
           <div className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
               <div className="sm:col-span-5">
-                <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+                <label className="block text-xs font-medium text-[var(--muted)] mb-1">
                   Model XingchiAPI
                 </label>
                 <input
@@ -2201,8 +2165,8 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                       xingchi: { ...prev.xingchi, model: e.target.value },
                     }))
                   }
-                  placeholder="gpt-6.1-sol hoặc gpt-6.3-astra"
-                  className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                  placeholder="vd: gpt-6.1-sol"
+                  className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                 />
               </div>
 
@@ -2212,7 +2176,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                 );
                 return (
                   <div className="sm:col-span-4">
-                    <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+                    <label className="block text-xs font-medium text-[var(--muted)] mb-1">
                       Chọn từ danh mục ({xingchiModels.length})
                     </label>
                     <select
@@ -2224,7 +2188,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                           xingchi: { ...prev.xingchi, model: e.target.value },
                         }));
                       }}
-                      className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                      className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                     >
                       <option value="">-- Chọn model --</option>
                       {xingchiModels.map((m) => (
@@ -2242,7 +2206,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                   type="button"
                   onClick={handleFetchXingchiModels}
                   disabled={discoveringXingchi}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] cursor-pointer"
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] cursor-pointer"
                 >
                   {discoveringXingchi ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2254,18 +2218,100 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
               </div>
             </div>
 
+            {(() => {
+              const catalog = aiConfig.xingchi.discoveredModels || [];
+              const curModel = (aiConfig.xingchi.model || '').trim();
+              const isMissing = catalog.length > 0 && curModel && !catalog.includes(curModel);
+              const suggested = catalog.includes('gpt-6.1-sol') ? 'gpt-6.1-sol' : catalog[0];
+              if (!isMissing || !suggested) return null;
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[#9A3412]/35 bg-[#9A3412]/8 text-xs text-[var(--bad)]">
+                  <span>
+                    Model <strong>{curModel}</strong> không có trong danh mục <code>/v1/models</code> đã tải (dễ gặp lỗi HTTP 404).
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeConfig((prev) => ({
+                        ...prev,
+                        xingchi: { ...prev.xingchi, model: suggested },
+                      }))
+                    }
+                    className="px-2.5 py-1 rounded-md border border-[#9A3412]/40 hover:bg-[#9A3412]/15 font-medium cursor-pointer"
+                  >
+                    Đổi sang {suggested}
+                  </button>
+                </div>
+              );
+            })()}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <label className="flex items-start gap-2.5 p-2.5 rounded-lg border border-[var(--line)] bg-[var(--page)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={aiConfig.xingchi.stream !== false}
+                  onChange={(e) =>
+                    onChangeConfig((prev) => ({
+                      ...prev,
+                      xingchi: { ...prev.xingchi, stream: e.target.checked },
+                    }))
+                  }
+                  className="mt-0.5 rounded accent-[var(--accent)]"
+                />
+                <span className="text-xs leading-snug">
+                  <strong className="text-[var(--ink)]">
+                    Bật Streaming (<code>stream=true</code>)
+                  </strong>
+                  <br />
+                  <span className="text-[11px] text-[#666058] dark:text-[#9D978E]">
+                    Khuyên dùng (bắt buộc trên api.xingchiapi.com để tránh lỗi HTTP 403).
+                  </span>
+                </span>
+              </label>
+
+              <div className="p-2.5 rounded-lg border border-[var(--line)] bg-[var(--page)] space-y-1">
+                <label className="block text-xs font-medium text-[var(--ink)]">
+                  Mức suy nghĩ (<code>reasoning.effort</code>)
+                </label>
+                <select
+                  value={aiConfig.xingchi.reasoningEffort || 'auto'}
+                  onChange={(e) =>
+                    onChangeConfig((prev) => ({
+                      ...prev,
+                      xingchi: {
+                        ...prev.xingchi,
+                        reasoningEffort: e.target.value as
+                          | 'auto'
+                          | 'none'
+                          | 'minimal'
+                          | 'low'
+                          | 'medium',
+                      },
+                    }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[var(--line-2)] bg-white  text-[var(--ink)]"
+                >
+                  <option value="auto">Tự động (theo mặc định server)</option>
+                  <option value="low">Thấp (low — nhanh, đỡ tốn token)</option>
+                  <option value="minimal">Tối thiểu (minimal — siêu nhanh nếu hỗ trợ)</option>
+                  <option value="none">Tắt (none — tự bỏ qua nếu model không hỗ trợ)</option>
+                  <option value="medium">Trung bình (medium)</option>
+                </select>
+              </div>
+            </div>
+
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 onClick={() => setAsPrimarySlot('xingchi', aiConfig.xingchi.model)}
-                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-[#2C5E4F] text-[#2C5E4F] dark:border-[#4D8B76] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/10 cursor-pointer"
+                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--accent)] text-[var(--accent-text)] hover:bg-[var(--accent)]/10 cursor-pointer"
               >
                 Đặt làm Model Chính
               </button>
               <button
                 type="button"
                 onClick={() => setAsSecondarySlot('xingchi', aiConfig.xingchi.model)}
-                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--muted)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer"
               >
                 Đặt làm Model Phụ
               </button>
@@ -2273,15 +2319,15 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
           </div>
 
           {/* Custom HTTP Headers */}
-          <div className="pt-3 border-t border-[#E5DFD3] dark:border-[#242826] space-y-2">
-            <div className="text-xs font-medium text-[#57524C] dark:text-[#A8A29B]">
+          <div className="pt-3 border-t border-[var(--line)] space-y-2">
+            <div className="text-xs font-medium text-[var(--muted)]">
               HTTP Headers tùy chỉnh (`http_headers`)
             </div>
             <div className="space-y-1.5">
               {Object.entries(aiConfig.xingchi.httpHeaders).map(([k, v]) => (
                 <div
                   key={k}
-                  className="flex items-center justify-between gap-3 px-3 py-1.5 rounded-md bg-[#FBF9F5] dark:bg-[#0D0F0E] border border-[#E5DFD3] dark:border-[#242826] text-xs font-mono-code"
+                  className="flex items-center justify-between gap-3 px-3 py-1.5 rounded-md bg-[var(--page)] border border-[var(--line)] text-xs font-mono-code"
                 >
                   <span className="truncate">
                     {k}: {v}
@@ -2309,14 +2355,14 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                 value={customHeaderKey}
                 onChange={(e) => setCustomHeaderKey(e.target.value)}
                 placeholder="Header key"
-                className="flex-1 min-w-[140px] px-2.5 py-1.5 text-xs font-mono-code rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E]"
+                className="flex-1 min-w-[140px] px-2.5 py-1.5 text-xs font-mono-code rounded-md border border-[var(--line-2)] bg-[var(--page)]"
               />
               <input
                 type="text"
                 value={customHeaderVal}
                 onChange={(e) => setCustomHeaderVal(e.target.value)}
                 placeholder="Header value"
-                className="flex-1 min-w-[140px] px-2.5 py-1.5 text-xs font-mono-code rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E]"
+                className="flex-1 min-w-[140px] px-2.5 py-1.5 text-xs font-mono-code rounded-md border border-[var(--line-2)] bg-[var(--page)]"
               />
               <button
                 type="button"
@@ -2335,7 +2381,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                   setCustomHeaderKey('');
                   setCustomHeaderVal('');
                 }}
-                className="px-3 py-1.5 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] cursor-pointer"
+                className="px-3 py-1.5 text-xs font-medium rounded-md border border-[var(--line-2)] cursor-pointer"
               >
                 Thêm Header
               </button>
@@ -2343,17 +2389,17 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
           </div>
 
           {/* XingchiAPI Multi-Key Bulk Importer */}
-          <div className="pt-4 border-t border-[#E5DFD3] dark:border-[#242826] space-y-2.5">
+          <div className="pt-4 border-t border-[var(--line)] space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <label className="text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                <label className="text-xs font-medium text-[var(--ink)]">
                   Import hàng loạt XingchiAPI Key (mỗi dòng 1 key hoặc cách nhau bằng dấu phẩy)
                 </label>
-                <p className="text-[11px] text-[#6B655E] dark:text-[#9D978E]">
+                <p className="text-[11px] text-[var(--muted)]">
                   Khi key đang chạy hết quota (429), hết credit (402) hoặc bị từ chối (401/403), hệ thống tự động chuyển tuần tự sang key kế tiếp.
                 </p>
               </div>
-              <label className="inline-flex items-center gap-1 text-xs text-[#2C5E4F] dark:text-[#4D8B76] hover:underline cursor-pointer">
+              <label className="inline-flex items-center gap-1 text-xs text-[var(--accent-text)] hover:underline cursor-pointer">
                 <Upload className="w-3.5 h-3.5" />
                 <span>Nạp từ file .txt / .csv</span>
                 <input
@@ -2366,7 +2412,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
             </div>
 
             {healthInfo?.hasServerXingchiKey && (
-              <div className="text-xs inline-flex items-center gap-1.5 text-[#2C5E4F] dark:text-[#6EE7B7]">
+              <div className="text-xs inline-flex items-center gap-1.5 text-[var(--accent-text)]">
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>Đã có XINGCHI_API_KEY dự phòng trên máy chủ.</span>
               </div>
@@ -2377,14 +2423,14 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
               value={xingchiBulkKeysInput}
               onChange={(e) => setXingchiBulkKeysInput(e.target.value)}
               placeholder={`sk-xingchi-key-1...\nsk-xingchi-key-2...\nsk-xingchi-key-3...`}
-              className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+              className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
             />
             <div className="flex justify-end">
               <button
                 type="button"
                 disabled={vaultBusy}
                 onClick={() => void handleImportXingchiKeys(xingchiBulkKeysInput, false)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E] disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] disabled:opacity-50 cursor-pointer"
               >
                 {vaultBusy ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2399,9 +2445,9 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
           </div>
 
           {/* XingchiAPI Key Queue Table */}
-          <div className="rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5] dark:bg-[#111412] overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-[#F7F4EE] dark:bg-[#161A18] border-b border-[#E5DFD3] dark:border-[#242826]">
-              <span className="text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF] tabular-nums">
+          <div className="rounded-xl border border-[var(--line)] bg-[var(--card)] dark:bg-[#111412] overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-[var(--card-2)] dark:bg-[#161A18] border-b border-[var(--line)]">
+              <span className="text-xs font-semibold text-[var(--ink)] tabular-nums">
                 Hàng đợi Key XingchiAPI ({(aiConfig.xingchi.apiKeys || []).length})
               </span>
               <div className="flex items-center gap-2">
@@ -2409,7 +2455,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                   type="button"
                   disabled={vaultBusy}
                   onClick={() => void handleResetAllKeys('xingchi')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:text-[#1C1917] cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-[var(--line-2)] text-[var(--muted)] hover:text-[#1C1917] cursor-pointer"
                 >
                   <RotateCcw className="w-3 h-3" />
                   <span>Khôi phục tất cả</span>
@@ -2418,7 +2464,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                   type="button"
                   disabled={vaultBusy}
                   onClick={() => void handleDeleteExhaustedKeys('xingchi')}
-                  className="px-2.5 py-1 text-[11px] font-medium rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#9A3412] dark:text-[#E07A5F] cursor-pointer"
+                  className="px-2.5 py-1 text-[11px] font-medium rounded border border-[var(--line-2)] text-[#9A3412] dark:text-[#E07A5F] cursor-pointer"
                 >
                   Xóa key hết quota / lỗi
                 </button>
@@ -2426,13 +2472,13 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
             </div>
 
             {(aiConfig.xingchi.apiKeys || []).length === 0 ? (
-              <div className="py-10 text-center text-xs text-[#6B655E] dark:text-[#9D978E]">
+              <div className="py-10 text-center text-xs text-[var(--muted)]">
                 Chưa có API Key XingchiAPI nào trong kho. Hãy dán danh sách key hoặc cấu hình TOML ở trên để bắt đầu.
               </div>
             ) : (
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
-                  <tr className="border-b border-[#E5DFD3] dark:border-[#242826] text-[#6B655E] dark:text-[#9D978E]">
+                  <tr className="border-b border-[var(--line)] text-[var(--muted)]">
                     <th className="py-2.5 px-4">#</th>
                     <th className="py-2.5 px-4">API Key</th>
                     <th className="py-2.5 px-4">Lưu trữ</th>
@@ -2448,7 +2494,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                     return (
                       <tr key={item.id}>
                         <td className="py-2.5 px-4 font-mono-code text-[#6B655E]">{idx + 1}</td>
-                        <td className="py-2.5 px-4 font-mono-code text-[#1C1917] dark:text-[#EAE6DF]">
+                        <td className="py-2.5 px-4 font-mono-code text-[var(--ink)]">
                           {item.masked}
                         </td>
                         <td className="py-2.5 px-4">
@@ -2458,7 +2504,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                               Database
                             </span>
                           ) : (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#9A3412]/10 text-[#9A3412] dark:text-[#FCA5A5]">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#9A3412]/10 text-[var(--bad)]">
                               Trình duyệt
                             </span>
                           )}
@@ -2467,7 +2513,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                         <td className="py-2.5 px-4 text-right font-mono-code">
                           {item.usageCount}
                         </td>
-                        <td className="py-2.5 px-4 text-[#6B655E] dark:text-[#9D978E] max-w-[200px] truncate">
+                        <td className="py-2.5 px-4 text-[var(--muted)] max-w-[200px] truncate">
                           {item.lastError || '—'}
                         </td>
                         <td className="py-2.5 px-4 text-right space-x-2 whitespace-nowrap">
@@ -2475,7 +2521,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
                             type="button"
                             disabled={vaultBusy}
                             onClick={() => void handlePrioritizeKey('xingchi', item)}
-                            className="text-[#2C5E4F] dark:text-[#4D8B76] hover:underline cursor-pointer"
+                            className="text-[var(--accent-text)] hover:underline cursor-pointer"
                           >
                             Ưu tiên
                           </button>
@@ -2526,9 +2572,6 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
           onError={setErrorMsg}
         />
       )}
-
-      {/* TAB 5: MULTI-ADMIN ACCOUNTS & PERMISSIONS (OWNER ONLY) */}
-      {activeTab === 'admins' && canManageUsers && <AdminUsersPanel />}
     </div>
   );
 };

@@ -60,6 +60,8 @@ export interface VaultSettingsPayload {
     wireApi: 'responses' | 'chat';
     httpHeaders: Record<string, string>;
     discoveredModels: string[];
+    stream?: boolean;
+    reasoningEffort?: 'auto' | 'none' | 'minimal' | 'low' | 'medium';
   };
   indexTranslate: {
     baseUrl: string;
@@ -571,6 +573,14 @@ function sanitizeSettingsPayload(raw: unknown): VaultSettingsPayload | null {
       wireApi: rawXingchi.wireApi === 'chat' ? 'chat' : 'responses',
       httpHeaders: safeHeaders,
       discoveredModels,
+      stream: typeof rawXingchi.stream === 'boolean' ? rawXingchi.stream : true,
+      reasoningEffort:
+        rawXingchi.reasoningEffort === 'none' ||
+        rawXingchi.reasoningEffort === 'minimal' ||
+        rawXingchi.reasoningEffort === 'low' ||
+        rawXingchi.reasoningEffort === 'medium'
+          ? rawXingchi.reasoningEffort
+          : 'auto',
     },
     indexTranslate: (() => {
       const clampNum = (val: unknown, min: number, max: number, fallback: number): number => {

@@ -207,9 +207,9 @@ export const NovelMediaModal: React.FC<NovelMediaModalProps> = ({
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs">
         <div className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-[22px] border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] shadow-2xl overflow-hidden">
           {/* Header */}
-          <div className="px-6 py-4 border-b border-[#E3DDD1] dark:border-[#232725] flex items-center justify-between gap-4 shrink-0">
+          <div className="px-6 py-4 border-b border-[var(--line)] flex items-center justify-between gap-4 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
-              <ImagePlus className="w-5 h-5 text-[#2C5E4F] dark:text-[#5B9A84] shrink-0" />
+              <ImagePlus className="w-5 h-5 text-[var(--accent-text)] shrink-0" />
               <div className="min-w-0">
                 <h2 className="font-display text-2xl font-semibold leading-tight truncate">
                   Ảnh Bìa &amp; Album — {novel.title}
@@ -223,7 +223,7 @@ export const NovelMediaModal: React.FC<NovelMediaModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Đóng quản lý ảnh"
-              className="p-1.5 rounded-md text-[#666058] hover:text-[#1C1917] dark:text-[#9D978E] dark:hover:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer shrink-0"
+              className="p-1.5 rounded-md text-[#666058] hover:text-[#1C1917] dark:text-[#9D978E] dark:hover:text-[#EAE6DF] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
@@ -248,12 +248,12 @@ export const NovelMediaModal: React.FC<NovelMediaModalProps> = ({
                 }}
                 className={`lg:col-span-7 p-4 rounded-md border border-dashed transition-colors flex flex-wrap items-center justify-between gap-3 ${
                   isDragging
-                    ? 'border-[#2C5E4F] bg-[#2C5E4F]/5 dark:border-[#5B9A84]'
-                    : 'border-[#D6CFC2] dark:border-[#2B302E] bg-[#F5F1E8]/60 dark:bg-[#0D0F0E]/60'
+                    ? 'border-[#2C5E4F] bg-[var(--accent)]/5 dark:border-[#5B9A84]'
+                    : 'border-[var(--line-2)] bg-[#F5F1E8]/60 '
                 }`}
               >
                 <div className="space-y-1 min-w-0">
-                  <div className="text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                  <div className="text-xs font-semibold text-[var(--ink)]">
                     Tải ảnh từ máy hoặc dán ảnh (Ctrl + V)
                   </div>
                   <p className="text-[11px] text-[#666058] dark:text-[#9D978E]">
@@ -278,7 +278,7 @@ export const NovelMediaModal: React.FC<NovelMediaModalProps> = ({
                   type="button"
                   disabled={processing}
                   onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] disabled:opacity-50 dark:bg-[#5B9A84] dark:text-[#0D0F0E] cursor-pointer whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] disabled:opacity-50 dark:bg-[#5B9A84]  cursor-pointer whitespace-nowrap shrink-0"
                 >
                   {processing ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -290,9 +290,9 @@ export const NovelMediaModal: React.FC<NovelMediaModalProps> = ({
               </div>
 
               {/* URL Input */}
-              <div className="lg:col-span-5 p-4 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/40 dark:bg-[#0D0F0E]/40 space-y-2">
-                <div className="text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF] flex items-center gap-1.5">
-                  <Link2 className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#5B9A84]" />
+              <div className="lg:col-span-5 p-4 rounded-md border border-[var(--line)] bg-[#F5F1E8]/40  space-y-2">
+                <div className="text-xs font-semibold text-[var(--ink)] flex items-center gap-1.5">
+                  <Link2 className="w-3.5 h-3.5 text-[var(--accent-text)]" />
                   <span>Hoặc thêm từ URL ảnh</span>
                 </div>
                 <div className="flex items-center gap-2">
@@ -301,13 +301,13 @@ export const NovelMediaModal: React.FC<NovelMediaModalProps> = ({
                     value={urlInput}
                     onChange={(e) => setUrlInput(e.target.value)}
                     placeholder="https://..."
-                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] focus:outline-none focus:border-[#2C5E4F]"
+                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-md border border-[var(--line-2)] bg-[var(--card)] focus:outline-none focus:border-[var(--accent)]"
                   />
                   <button
                     type="button"
                     disabled={processing || !urlInput.trim()}
                     onClick={() => void handleAddUrl()}
-                    className="px-3 py-1.5 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer whitespace-nowrap"
+                    className="px-3 py-1.5 text-xs font-medium rounded-md border border-[var(--line-2)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] disabled:opacity-45 cursor-pointer whitespace-nowrap"
                   >
                     Thêm URL
                   </button>
@@ -316,14 +316,14 @@ export const NovelMediaModal: React.FC<NovelMediaModalProps> = ({
             </div>
 
             {errorMsg && (
-              <div className="px-4 py-2.5 text-xs rounded-md border border-[#9A3412]/35 bg-[#9A3412]/5 text-[#9A3412] dark:text-[#FCA5A5]">
+              <div className="px-4 py-2.5 text-xs rounded-md border border-[#9A3412]/35 bg-[#9A3412]/5 text-[var(--bad)]">
                 {errorMsg}
               </div>
             )}
 
             {/* Adaptive Masonry Preview Grid */}
             {items.length === 0 ? (
-              <div className="p-10 rounded-md border border-dashed border-[#D6CFC2] dark:border-[#2B302E] text-center text-xs text-[#666058] dark:text-[#9D978E]">
+              <div className="p-10 rounded-md border border-dashed border-[var(--line-2)] text-center text-xs text-[#666058] dark:text-[#9D978E]">
                 Truyện này chưa có ảnh bìa hoặc ảnh minh họa nào. Hãy tải ảnh lên từ máy hoặc dán ảnh (Ctrl+V).
               </div>
             ) : (
@@ -333,14 +333,14 @@ export const NovelMediaModal: React.FC<NovelMediaModalProps> = ({
                   return (
                     <div
                       key={item.id}
-                      className={`break-inside-avoid rounded-md border overflow-hidden bg-[#F5F1E8]/50 dark:bg-[#0D0F0E]/60 ${
+                      className={`break-inside-avoid rounded-md border overflow-hidden bg-[#F5F1E8]/50  ${
                         item.isCover
-                          ? 'border-[#2C5E4F] dark:border-[#5B9A84] ring-1 ring-[#2C5E4F]/30 dark:ring-[#5B9A84]/30'
-                          : 'border-[#E3DDD1] dark:border-[#232725]'
+                          ? 'border-[var(--accent)] ring-1 ring-[#2C5E4F]/30 dark:ring-[#5B9A84]/30'
+                          : 'border-[var(--line)]'
                       }`}
                     >
                       <div
-                        className="relative w-full bg-[#EFEAE0] dark:bg-[#181C1A] overflow-hidden cursor-zoom-in group"
+                        className="relative w-full bg-[var(--card-2)] dark:bg-[#181C1A] overflow-hidden cursor-zoom-in group"
                         style={{ aspectRatio: String(clampedRatio) }}
                         onClick={() => setLightboxIndex(idx)}
                       >
@@ -372,7 +372,7 @@ export const NovelMediaModal: React.FC<NovelMediaModalProps> = ({
                             {formatOrientationLabel(item.width, item.height)}
                           </span>
                           {item.isCover && (
-                            <span className="px-2 py-0.5 text-[11px] font-medium rounded-sm bg-[#2C5E4F] text-[#FBF9F5]">
+                            <span className="px-2 py-0.5 text-[11px] font-medium rounded-sm bg-[var(--accent)] text-[var(--accent-ink)]">
                               Ảnh bìa chính
                             </span>
                           )}
@@ -394,7 +394,7 @@ export const NovelMediaModal: React.FC<NovelMediaModalProps> = ({
                             );
                           }}
                           placeholder="Chú thích ảnh (ví dụ: Minh họa nhân vật, Bìa quyển 1...)"
-                          className="w-full px-2.5 py-1.5 text-xs rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] focus:outline-none focus:border-[#2C5E4F]"
+                          className="w-full px-2.5 py-1.5 text-xs rounded border border-[var(--line-2)] bg-[var(--card)] focus:outline-none focus:border-[var(--accent)]"
                         />
 
                         <div className="flex items-center justify-between gap-2 text-xs">
@@ -404,8 +404,8 @@ export const NovelMediaModal: React.FC<NovelMediaModalProps> = ({
                             disabled={item.isCover}
                             className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border cursor-pointer whitespace-nowrap ${
                               item.isCover
-                                ? 'border-[#2C5E4F]/40 bg-[#2C5E4F]/10 text-[#2C5E4F] dark:text-[#6EE7B7] font-medium cursor-default'
-                                : 'border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:border-[#2C5E4F] hover:text-[#2C5E4F]'
+                                ? 'border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--accent-text)] font-medium cursor-default'
+                                : 'border-[var(--line-2)] text-[var(--muted)] hover:border-[#2C5E4F] hover:text-[#2C5E4F]'
                             }`}
                           >
                             <Star className="w-3 h-3" />
@@ -416,7 +416,7 @@ export const NovelMediaModal: React.FC<NovelMediaModalProps> = ({
                             type="button"
                             onClick={() => handleDeleteItem(item.id)}
                             aria-label="Xóa ảnh"
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#78716C] hover:text-[#9A3412] hover:border-[#9A3412]/50 cursor-pointer whitespace-nowrap"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--line-2)] text-[#78716C] hover:text-[#9A3412] hover:border-[#9A3412]/50 cursor-pointer whitespace-nowrap"
                           >
                             <Trash2 className="w-3 h-3" />
                             <span>Xóa</span>
@@ -431,7 +431,7 @@ export const NovelMediaModal: React.FC<NovelMediaModalProps> = ({
           </div>
 
           {/* Footer */}
-          <div className="px-6 py-4 border-t border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/60 dark:bg-[#101311] flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="px-6 py-4 border-t border-[var(--line)] bg-[#F5F1E8]/60 dark:bg-[#101311] flex flex-wrap items-center justify-between gap-3 shrink-0">
             <span className="text-xs text-[#666058] dark:text-[#9D978E] tabular-nums">
               Tổng cộng {items.length} ảnh trong bộ sưu tập truyện
             </span>
@@ -439,14 +439,14 @@ export const NovelMediaModal: React.FC<NovelMediaModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer whitespace-nowrap"
+                className="px-4 py-2 text-xs font-medium rounded-md border border-[var(--line-2)] text-[var(--muted)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer whitespace-nowrap"
               >
                 Hủy
               </button>
               <button
                 type="button"
                 onClick={handleSave}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] dark:bg-[#5B9A84] dark:text-[#0D0F0E] cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] cursor-pointer whitespace-nowrap"
               >
                 <Check className="w-3.5 h-3.5" />
                 <span>Lưu thay đổi</span>

@@ -189,6 +189,10 @@ export interface XingchiConfig {
   apiKeys: GeminiKeyItem[];
   httpHeaders: Record<string, string>;
   discoveredModels: string[];
+  /** Mặc định bật stream=true để tránh lỗi HTTP 403 của XingchiAPI */
+  stream?: boolean;
+  /** Giảm mức suy nghĩ để tăng tốc dịch & tiết kiệm token trên model reasoning */
+  reasoningEffort?: 'auto' | 'none' | 'minimal' | 'low' | 'medium';
 }
 
 export interface IndexTranslateConfig {
@@ -321,7 +325,7 @@ export interface ScanStats {
   cleanPercentage: number;
 }
 
-export type AppView = 'library' | 'reader' | 'batch' | 'auditor' | 'glossary' | 'settings';
+export type AppView = 'library' | 'reader' | 'stats' | 'batch' | 'auditor' | 'glossary' | 'settings';
 
 export type ReaderThemeId = 'auto' | 'xuan' | 'sepia' | 'bamboo' | 'stone' | 'inkstone' | 'midnight';
 

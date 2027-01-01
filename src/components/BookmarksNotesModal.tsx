@@ -200,19 +200,19 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
       aria-label="Sổ tay dấu trang và ghi chú cá nhân"
     >
       <div
-        className="w-full max-w-3xl max-h-[86vh] flex flex-col rounded-2xl border border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5] dark:bg-[#111413] text-[#1C1917] dark:text-[#EAE6DF] shadow-2xl overflow-hidden"
+        className="w-full max-w-3xl max-h-[86vh] flex flex-col rounded-2xl border border-[var(--line)] bg-[var(--card)] dark:bg-[#111413] text-[var(--ink)] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-4 border-b border-[#E5DFD3] dark:border-[#242826]">
+        <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-4 border-b border-[var(--line)]">
           <div className="min-w-0 space-y-0.5">
             <div className="flex items-center gap-2">
-              <Bookmark className="w-4 h-4 text-[#2C5E4F] dark:text-[#4D8B76]" />
+              <Bookmark className="w-4 h-4 text-[var(--accent-text)]" />
               <h2 className="font-display text-2xl font-semibold truncate">
                 Sổ Tay Dấu Trang &amp; Ghi Chú
               </h2>
             </div>
-            <p className="text-xs text-[#6B655E] dark:text-[#9D978E] tabular-nums">
+            <p className="text-xs text-[var(--muted)] tabular-nums">
               {novel.title} · {bookmarks.length} dấu trang · {notesCount} ghi chú cá nhân
             </p>
           </div>
@@ -223,11 +223,11 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
                 <button
                   type="button"
                   onClick={handleCopyAllMarkdown}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#F3EFE6] dark:hover:bg-[#1A1F1D] cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] hover:bg-[#F3EFE6] dark:hover:bg-[#1A1F1D] cursor-pointer"
                   title="Chép toàn bộ ghi chú và đánh dấu dạng Markdown"
                 >
                   {copiedMd ? (
-                    <Check className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#6EE7B7]" />
+                    <Check className="w-3.5 h-3.5 text-[var(--accent-text)]" />
                   ) : (
                     <Copy className="w-3.5 h-3.5" />
                   )}
@@ -236,7 +236,7 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
                 <button
                   type="button"
                   onClick={() => handleExportNotes('md', true)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E] hover:opacity-90 cursor-pointer tabular-nums"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] hover:opacity-90 cursor-pointer tabular-nums"
                   title="Xuất toàn bộ dấu trang và ghi chú dạng Markdown"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -245,7 +245,7 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
                 <button
                   type="button"
                   onClick={() => handleExportNotes('txt', true)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#F3EFE6] dark:hover:bg-[#1A1F1D] cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] hover:bg-[#F3EFE6] dark:hover:bg-[#1A1F1D] cursor-pointer"
                   title="Xuất toàn bộ dấu trang và ghi chú dạng TXT"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -257,7 +257,7 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Đóng sổ tay"
-              className="p-2 rounded-lg text-[#6B655E] dark:text-[#9D978E] hover:bg-[#EFEAE0] dark:hover:bg-[#1A1F1D] cursor-pointer"
+              className="p-2 rounded-lg text-[var(--muted)] hover:bg-[var(--card-2)] dark:hover:bg-[#1A1F1D] cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -265,16 +265,16 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
         </div>
 
         {/* Filter & Search Toolbar */}
-        <div className="px-6 py-3.5 border-b border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/70 dark:bg-[#151917] space-y-3">
+        <div className="px-6 py-3.5 border-b border-[var(--line)] bg-[#F7F4EE]/70 dark:bg-[#151917] space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex items-center p-1 rounded-lg bg-[#EFEAE0] dark:bg-[#1D2220]">
+            <div className="inline-flex items-center p-1 rounded-lg bg-[var(--card-2)] dark:bg-[#1D2220]">
               <button
                 type="button"
                 onClick={() => setScope('novel')}
                 className={`px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
                   scope === 'novel'
-                    ? 'bg-[#FBF9F5] dark:bg-[#272D2A] text-[#1C1917] dark:text-[#EAE6DF] shadow-xs'
-                    : 'text-[#6B655E] dark:text-[#9D978E]'
+                    ? 'bg-[var(--card)] dark:bg-[#272D2A] text-[var(--ink)] shadow-xs'
+                    : 'text-[var(--muted)]'
                 }`}
               >
                 Cả bộ truyện ({bookmarks.length})
@@ -284,8 +284,8 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
                 onClick={() => setScope('chapter')}
                 className={`px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
                   scope === 'chapter'
-                    ? 'bg-[#FBF9F5] dark:bg-[#272D2A] text-[#1C1917] dark:text-[#EAE6DF] shadow-xs'
-                    : 'text-[#6B655E] dark:text-[#9D978E]'
+                    ? 'bg-[var(--card)] dark:bg-[#272D2A] text-[var(--ink)] shadow-xs'
+                    : 'text-[var(--muted)]'
                 }`}
               >
                 Chương đang đọc (
@@ -307,8 +307,8 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
                   onClick={() => setCategoryFilter(item.id)}
                   className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
                     categoryFilter === item.id
-                      ? 'bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E]'
-                      : 'text-[#6B655E] dark:text-[#9D978E] hover:bg-[#EFEAE0] dark:hover:bg-[#1D2220]'
+                      ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                      : 'text-[var(--muted)] hover:bg-[var(--card-2)] dark:hover:bg-[#1D2220]'
                   }`}
                 >
                   {item.label}
@@ -318,18 +318,18 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
           </div>
 
           <div className="relative">
-            <Search className="w-4 h-4 text-[#6B655E] dark:text-[#9D978E] absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-[var(--muted)] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Tìm trong câu thơ trích dẫn, tình tiết hoặc ghi chú cá nhân..."
-              className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] focus:outline-none focus:ring-2 focus:ring-[#2C5E4F]"
+              className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-[var(--line-2)] bg-[var(--page)] focus:outline-none focus:ring-2 focus:ring-[#2C5E4F]"
             />
           </div>
 
           {isFiltered && filteredBookmarks.length > 0 && filteredBookmarks.length < bookmarks.length && (
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B655E] dark:text-[#9D978E]">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted)]">
               <span className="tabular-nums">
                 Đang hiển thị {filteredBookmarks.length}/{bookmarks.length} mục theo bộ lọc
               </span>
@@ -337,14 +337,14 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
                 <button
                   type="button"
                   onClick={() => handleExportNotes('md', false)}
-                  className="font-medium text-[#2C5E4F] dark:text-[#6EE7B7] hover:underline cursor-pointer"
+                  className="font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
                 >
                   Xuất mục đang lọc (.MD)
                 </button>
                 <button
                   type="button"
                   onClick={() => handleExportNotes('txt', false)}
-                  className="font-medium text-[#2C5E4F] dark:text-[#6EE7B7] hover:underline cursor-pointer"
+                  className="font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
                 >
                   Xuất mục đang lọc (.TXT)
                 </button>
@@ -357,13 +357,13 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
         <div className="flex-1 overflow-y-auto divide-y divide-[#E5DFD3]/80 dark:divide-[#242826]/80">
           {filteredBookmarks.length === 0 ? (
             <div className="py-14 px-6 text-center space-y-2.5">
-              <StickyNote className="w-7 h-7 mx-auto text-[#6B655E] dark:text-[#9D978E] opacity-60" />
-              <p className="font-display text-xl text-[#1C1917] dark:text-[#EAE6DF]">
+              <StickyNote className="w-7 h-7 mx-auto text-[var(--muted)] opacity-60" />
+              <p className="font-display text-xl text-[var(--ink)]">
                 {bookmarks.length === 0
                   ? 'Chưa có dấu trang hay ghi chú nào'
                   : 'Không có mục nào khớp bộ lọc'}
               </p>
-              <p className="text-xs text-[#6B655E] dark:text-[#9D978E] max-w-md mx-auto leading-relaxed">
+              <p className="text-xs text-[var(--muted)] max-w-md mx-auto leading-relaxed">
                 Khi đọc truyện, hãy di chuột hoặc chạm vào một đoạn văn bất kỳ rồi chọn{' '}
                 <strong>Đánh dấu</strong> hoặc <strong>Ghi chú</strong> để lưu câu thơ, cảnh giới
                 hoặc tình tiết đáng nhớ.
@@ -382,8 +382,8 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
               return (
                 <div key={bm.id} className="px-6 py-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs text-[#6B655E] dark:text-[#9D978E] flex flex-wrap items-center gap-2 tabular-nums">
-                      <span className="font-medium text-[#2C5E4F] dark:text-[#6EE7B7]">
+                    <div className="text-xs text-[var(--muted)] flex flex-wrap items-center gap-2 tabular-nums">
+                      <span className="font-medium text-[var(--accent-text)]">
                         {chInfo?.title || 'Chương đã xóa'}
                       </span>
                       <span aria-hidden="true">·</span>
@@ -402,7 +402,7 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
                             onJumpToBookmark(bm);
                             onClose();
                           }}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-[#2C5E4F] dark:text-[#6EE7B7] hover:underline cursor-pointer"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
                         >
                           <span>Tới đoạn</span>
                           <ArrowUpRight className="w-3.5 h-3.5" />
@@ -413,7 +413,7 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
                         <button
                           type="button"
                           onClick={() => startEdit(bm)}
-                          className="inline-flex items-center gap-1 text-xs text-[#57524C] dark:text-[#A8A29B] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
+                          className="inline-flex items-center gap-1 text-xs text-[var(--muted)] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
                         >
                           <Edit3 className="w-3 h-3" />
                           <span>Sửa</span>
@@ -431,7 +431,7 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
                   </div>
 
                   {isEditing ? (
-                    <div className="space-y-3 p-4 rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/70 dark:bg-[#161A18]">
+                    <div className="space-y-3 p-4 rounded-xl border border-[var(--line)] bg-[#F7F4EE]/70 dark:bg-[#161A18]">
                       <div className="flex flex-wrap items-center gap-1.5">
                         {BOOKMARK_CATEGORIES.map((cat) => (
                           <button
@@ -440,8 +440,8 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
                             onClick={() => setDraftCategory(cat)}
                             className={`px-2.5 py-1 text-xs rounded-md transition-colors cursor-pointer ${
                               draftCategory === cat
-                                ? 'bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E]'
-                                : 'bg-[#EFEAE0] dark:bg-[#1E2321] text-[#57524C] dark:text-[#A8A29B]'
+                                ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                                : 'bg-[var(--card-2)] dark:bg-[#1E2321] text-[var(--muted)]'
                             }`}
                           >
                             {cat}
@@ -450,19 +450,19 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
                       </div>
 
                       <div className="space-y-1">
-                        <label className="text-xs text-[#6B655E] dark:text-[#9D978E] block">
+                        <label className="text-xs text-[var(--muted)] block">
                           Trích đoạn / câu thơ lưu lại
                         </label>
                         <textarea
                           value={draftExcerpt}
                           onChange={(e) => setDraftExcerpt(e.target.value)}
                           rows={2}
-                          className="w-full p-2.5 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] focus:outline-none focus:ring-2 focus:ring-[#2C5E4F]"
+                          className="w-full p-2.5 text-sm rounded-lg border border-[var(--line-2)] bg-[var(--page)] focus:outline-none focus:ring-2 focus:ring-[#2C5E4F]"
                         />
                       </div>
 
                       <div className="space-y-1">
-                        <label className="text-xs text-[#6B655E] dark:text-[#9D978E] block">
+                        <label className="text-xs text-[var(--muted)] block">
                           Ghi chú cá nhân
                         </label>
                         <textarea
@@ -470,7 +470,7 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
                           onChange={(e) => setDraftNote(e.target.value)}
                           rows={3}
                           placeholder="Cảm nhận, phân tích tình tiết, liên kết phục bút..."
-                          className="w-full p-2.5 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] focus:outline-none focus:ring-2 focus:ring-[#2C5E4F]"
+                          className="w-full p-2.5 text-sm rounded-lg border border-[var(--line-2)] bg-[var(--page)] focus:outline-none focus:ring-2 focus:ring-[#2C5E4F]"
                         />
                       </div>
 
@@ -478,14 +478,14 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
                         <button
                           type="button"
                           onClick={() => setEditingId(null)}
-                          className="px-3 py-1.5 text-xs rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] cursor-pointer"
+                          className="px-3 py-1.5 text-xs rounded-lg border border-[var(--line-2)] cursor-pointer"
                         >
                           Hủy
                         </button>
                         <button
                           type="button"
                           onClick={() => handleSaveEdit(bm.id)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E] cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] cursor-pointer"
                         >
                           <Check className="w-3.5 h-3.5" />
                           <span>Lưu thay đổi</span>
@@ -494,12 +494,12 @@ export const BookmarksNotesModal: React.FC<BookmarksNotesModalProps> = ({
                     </div>
                   ) : (
                     <div className="space-y-2.5">
-                      <p className="font-display text-lg leading-relaxed text-[#1C1917] dark:text-[#EAE6DF] italic">
+                      <p className="font-display text-lg leading-relaxed text-[var(--ink)] italic">
                         “{bm.excerpt}”
                       </p>
                       {bm.note?.trim() && (
-                        <div className="px-3.5 py-2.5 rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/70 dark:bg-[#161A18] text-sm text-[#3A3530] dark:text-[#CCC6BC] leading-relaxed">
-                          <span className="text-xs font-medium text-[#6B655E] dark:text-[#9D978E] block mb-0.5">
+                        <div className="px-3.5 py-2.5 rounded-xl border border-[var(--line)] bg-[#F7F4EE]/70 dark:bg-[#161A18] text-sm text-[#3A3530] dark:text-[#CCC6BC] leading-relaxed">
+                          <span className="text-xs font-medium text-[var(--muted)] block mb-0.5">
                             Ghi chú cá nhân
                           </span>
                           {bm.note}

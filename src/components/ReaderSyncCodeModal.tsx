@@ -196,7 +196,7 @@ export const ReaderSyncCodeModal: React.FC<ReaderSyncCodeModalProps> = ({
                 type="button"
                 disabled={busy !== null}
                 onClick={() => void handleSync()}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-xl bg-[#203924] text-[#FBF9F5] text-xs font-semibold hover:bg-[#2a4a2f] disabled:opacity-60 transition-colors cursor-pointer"
+                className="flex-1 inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-xl bg-[#203924] text-[var(--accent-ink)] text-xs font-semibold hover:bg-[#2a4a2f] disabled:opacity-60 transition-colors cursor-pointer"
               >
                 {busy === 'sync' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -226,7 +226,7 @@ export const ReaderSyncCodeModal: React.FC<ReaderSyncCodeModalProps> = ({
               type="button"
               disabled={busy !== null}
               onClick={() => void handleCreate()}
-              className="w-full inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl bg-[#203924] text-[#FBF9F5] text-xs font-semibold hover:bg-[#2a4a2f] disabled:opacity-60 transition-colors cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl bg-[#203924] text-[var(--accent-ink)] text-xs font-semibold hover:bg-[#2a4a2f] disabled:opacity-60 transition-colors cursor-pointer"
             >
               {busy === 'create' ? (
                 <Loader2 className="w-4 h-4 animate-spin" />

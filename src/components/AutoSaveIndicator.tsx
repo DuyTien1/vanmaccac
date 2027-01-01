@@ -40,7 +40,7 @@ export const AutoSaveIndicator: React.FC<AutoSaveIndicatorProps> = ({
       <button
         type="button"
         onClick={onOpenCloudSync}
-        title={snapshot.lastError || 'Phát hiện xung đột phiên bản trên database'}
+        title={`${snapshot.lastError || 'Phát hiện xung đột phiên bản trên database'} — Nhấn để kiểm tra và xử lý`}
         className="inline-flex items-center gap-1.5 h-9 px-3 rounded-full border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200 text-xs font-medium hover:bg-amber-500/20 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
       >
         <AlertTriangle className="w-3.5 h-3.5 shrink-0" />

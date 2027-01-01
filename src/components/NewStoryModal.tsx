@@ -624,12 +624,12 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-3 sm:p-5">
       <div className="w-full max-w-5xl max-h-[92vh] flex flex-col rounded-[22px] border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] shadow-2xl overflow-hidden">
         {/* Modal Header */}
-        <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-[#E5DFD3] dark:border-[#242826] shrink-0">
+        <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-[var(--line)] shrink-0">
           <div>
-            <h2 className="font-display text-2xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+            <h2 className="font-display text-2xl font-semibold text-[var(--ink)]">
               Nhập Truyện &amp; Tách Chương Thông Minh
             </h2>
-            <p className="text-xs text-[#6B655E] dark:text-[#9D978E] mt-0.5">
+            <p className="text-xs text-[var(--muted)] mt-0.5">
               Hỗ trợ nhập hàng loạt từ .txt / .md / .epub, tự nhận diện chương, tách theo Regex tùy chỉnh và xem trước trước khi lưu.
             </p>
           </div>
@@ -637,7 +637,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Đóng"
-            className="p-2 rounded-lg text-[#6B655E] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer shrink-0"
+            className="p-2 rounded-lg text-[#6B655E] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -646,18 +646,18 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
         {/* Scrollable Body */}
         <form id="import-story-form" onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
           {/* Top Destination + Method Controls */}
-          <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[#E5DFD3] dark:border-[#242826]">
+          <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[var(--line)]">
             {/* Destination Mode */}
             <div className="flex flex-wrap items-center gap-3">
-              <div className="inline-flex items-center p-1 rounded-lg bg-[#EFEAE0] dark:bg-[#1C201E]">
+              <div className="inline-flex items-center p-1 rounded-lg bg-[var(--card-2)]">
                 {novels.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setMode('add_chapter')}
                     className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                       mode === 'add_chapter'
-                        ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF]'
-                        : 'text-[#6B655E] dark:text-[#9D978E]'
+                        ? 'bg-[var(--card)] text-[var(--ink)]'
+                        : 'text-[var(--muted)]'
                     }`}
                   >
                     Thêm vào truyện có sẵn
@@ -668,8 +668,8 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                   onClick={() => setMode('new_novel')}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                     mode === 'new_novel'
-                      ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF]'
-                      : 'text-[#6B655E] dark:text-[#9D978E]'
+                      ? 'bg-[var(--card)] text-[var(--ink)]'
+                      : 'text-[var(--muted)]'
                   }`}
                 >
                   Tạo đầu truyện mới
@@ -678,14 +678,14 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
             </div>
 
             {/* Import Mode Tab */}
-            <div className="inline-flex items-center p-1 rounded-lg bg-[#EFEAE0] dark:bg-[#1C201E]">
+            <div className="inline-flex items-center p-1 rounded-lg bg-[var(--card-2)]">
               <button
                 type="button"
                 onClick={() => setImportTab('bulk')}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                   importTab === 'bulk'
-                    ? 'bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E]'
-                    : 'text-[#6B655E] dark:text-[#9D978E]'
+                    ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                    : 'text-[var(--muted)]'
                 }`}
               >
                 <Scissors className="w-3.5 h-3.5" />
@@ -696,8 +696,8 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                 onClick={() => setImportTab('single')}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                   importTab === 'single'
-                    ? 'bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E]'
-                    : 'text-[#6B655E] dark:text-[#9D978E]'
+                    ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                    : 'text-[var(--muted)]'
                 }`}
               >
                 <FileText className="w-3.5 h-3.5" />
@@ -710,13 +710,13 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
           {mode === 'add_chapter' && novels.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
               <div className="md:col-span-7">
-                <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1.5">
+                <label className="block text-xs font-medium text-[var(--muted)] mb-1.5">
                   Chọn bộ truyện tiếp nhận chương mới
                 </label>
                 <select
                   value={existingNovelId}
                   onChange={(e) => setExistingNovelId(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                 >
                   {novels.map((n) => (
                     <option key={n.id} value={n.id}>
@@ -727,13 +727,13 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
               </div>
               {importTab === 'bulk' && (
                 <div className="md:col-span-5">
-                  <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1.5">
+                  <label className="block text-xs font-medium text-[var(--muted)] mb-1.5">
                     Xử lý khi trùng số chương
                   </label>
                   <select
                     value={duplicateStrategy}
                     onChange={(e) => setDuplicateStrategy(e.target.value as DuplicateStrategy)}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                   >
                     <option value="append">Thêm nối tiếp (giữ cả chương cũ)</option>
                     <option value="skip_duplicates">Bỏ qua chương trùng số</option>
@@ -743,9 +743,9 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
               )}
             </div>
           ) : (
-            <div className="p-4 rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/70 dark:bg-[#101311] space-y-3">
+            <div className="p-4 rounded-xl border border-[var(--line)] bg-[#F7F4EE]/70 dark:bg-[#101311] space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                <span className="text-xs font-semibold text-[var(--ink)]">
                   Thông tin đầu truyện mới
                 </span>
                 {importTab === 'bulk' && bulkSourceText.trim() && (
@@ -758,7 +758,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                       if (meta.author) setAuthor(meta.author);
                       if (meta.synopsis) setSynopsis(meta.synopsis);
                     }}
-                    className="inline-flex items-center gap-1 text-xs text-[#2C5E4F] dark:text-[#4D8B76] hover:underline cursor-pointer"
+                    className="inline-flex items-center gap-1 text-xs text-[var(--accent-text)] hover:underline cursor-pointer"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>Tự điền từ đầu văn bản</span>
@@ -768,7 +768,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>
-                  <label className="block text-xs text-[#57524C] dark:text-[#A8A29B] mb-1">
+                  <label className="block text-xs text-[var(--muted)] mb-1">
                     Tên truyện *
                   </label>
                   <input
@@ -776,11 +776,11 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                     value={novelTitle}
                     onChange={(e) => setNovelTitle(e.target.value)}
                     placeholder="Phàm Nhân Tu Tiên"
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-[#57524C] dark:text-[#A8A29B] mb-1">
+                  <label className="block text-xs text-[var(--muted)] mb-1">
                     Tên chữ Hán (nếu có)
                   </label>
                   <input
@@ -788,11 +788,11 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                     value={chineseTitle}
                     onChange={(e) => setChineseTitle(e.target.value)}
                     placeholder="凡人修仙传"
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-[#57524C] dark:text-[#A8A29B] mb-1">
+                  <label className="block text-xs text-[var(--muted)] mb-1">
                     Tác giả
                   </label>
                   <input
@@ -800,11 +800,11 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                     value={author}
                     onChange={(e) => setAuthor(e.target.value)}
                     placeholder="Vong Ngữ"
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-[#57524C] dark:text-[#A8A29B] mb-1">
+                  <label className="block text-xs text-[var(--muted)] mb-1">
                     Phân loại / Lưu phái
                   </label>
                   <input
@@ -812,13 +812,13 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                     value={realmTag}
                     onChange={(e) => setRealmTag(e.target.value)}
                     placeholder="Phàm Nhân Lưu"
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs text-[#57524C] dark:text-[#A8A29B] mb-1">
+                <label className="block text-xs text-[var(--muted)] mb-1">
                   Văn án / Giới thiệu (tùy chọn)
                 </label>
                 <input
@@ -826,14 +826,14 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                   value={synopsis}
                   onChange={(e) => setSynopsis(e.target.value)}
                   placeholder="Tóm tắt ngắn gọn bối cảnh hoặc nhân vật chính..."
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                 />
               </div>
 
-              <div className="pt-1 border-t border-[#E5DFD3] dark:border-[#242826] flex flex-wrap items-center justify-between gap-3">
+              <div className="pt-1 border-t border-[var(--line)] flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E] cursor-pointer whitespace-nowrap">
-                    <ImagePlus className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#5B9A84]" />
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[var(--line-2)] bg-[var(--page)] hover:bg-[var(--card-2)]  cursor-pointer whitespace-nowrap">
+                    <ImagePlus className="w-3.5 h-3.5 text-[var(--accent-text)]" />
                     <span>{coverBusy ? 'Đang xử lý ảnh...' : 'Chọn ảnh bìa (tùy chọn)'}</span>
                     <input
                       type="file"
@@ -870,7 +870,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                       value={coverUrlInput}
                       onChange={(e) => setCoverUrlInput(e.target.value)}
                       placeholder="Hoặc dán URL ảnh bìa..."
-                      className="w-48 sm:w-56 px-2.5 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                      className="w-48 sm:w-56 px-2.5 py-1.5 text-xs rounded-md border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                     />
                     <button
                       type="button"
@@ -890,7 +890,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                         setCoverUrlInput('');
                         setCoverBusy(false);
                       }}
-                      className="px-2.5 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E] disabled:opacity-45 cursor-pointer whitespace-nowrap"
+                      className="px-2.5 py-1.5 text-xs rounded-md border border-[var(--line-2)] hover:bg-[var(--card-2)]  disabled:opacity-45 cursor-pointer whitespace-nowrap"
                     >
                       Dùng URL
                     </button>
@@ -900,7 +900,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                 {coverDraft && (
                   <div className="flex items-center gap-2.5">
                     <div
-                      className="h-12 rounded overflow-hidden border border-[#D6CFC2] dark:border-[#2B302E] bg-[#EFEAE0] dark:bg-[#181C1A]"
+                      className="h-12 rounded overflow-hidden border border-[var(--line-2)] bg-[var(--card-2)] dark:bg-[#181C1A]"
                       style={{
                         aspectRatio: String(
                           getClampedAspectRatio(coverDraft.width, coverDraft.height, 0.75)
@@ -914,7 +914,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                         className="w-full h-full object-cover"
                       />
                     </div>
-                    <div className="text-[11px] text-[#57524C] dark:text-[#A8A29B] space-y-0.5">
+                    <div className="text-[11px] text-[var(--muted)] space-y-0.5">
                       <div className="tabular-nums">
                         {formatOrientationLabel(coverDraft.width, coverDraft.height)}
                       </div>
@@ -953,20 +953,20 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                   }}
                   className={`rounded-xl border border-dashed p-4 transition-colors ${
                     isDragging
-                      ? 'border-[#2C5E4F] bg-[#2C5E4F]/5 dark:border-[#4D8B76]'
-                      : 'border-[#D6CFC2] dark:border-[#2B302E] bg-[#F7F4EE]/60 dark:bg-[#101311]'
+                      ? 'border-[#2C5E4F] bg-[var(--accent)]/5 '
+                      : 'border-[var(--line-2)] bg-[#F7F4EE]/60 dark:bg-[#101311]'
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-lg bg-[#EFEAE0] dark:bg-[#1C201E] flex items-center justify-center text-[#2C5E4F] dark:text-[#4D8B76] shrink-0">
+                      <div className="w-9 h-9 rounded-lg bg-[var(--card-2)] flex items-center justify-center text-[var(--accent-text)] shrink-0">
                         <FolderUp className="w-4 h-4" />
                       </div>
                       <div>
-                        <p className="text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                        <p className="text-xs font-medium text-[var(--ink)]">
                           Kéo thả tệp vào đây hoặc chọn từ máy
                         </p>
-                        <p className="text-[11px] text-[#6B655E] dark:text-[#9D978E]">
+                        <p className="text-[11px] text-[var(--muted)]">
                           Hỗ trợ chọn nhiều file .txt, .md hoặc sách .epub (tự nhận diện UTF-8 / GB18030)
                         </p>
                       </div>
@@ -977,7 +977,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                         value={encoding}
                         onChange={(e) => setEncoding(e.target.value as FileEncodingOption)}
                         title="Bảng mã đọc tệp .txt"
-                        className="px-2 py-1.5 text-[11px] rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#57524C] dark:text-[#A8A29B]"
+                        className="px-2 py-1.5 text-[11px] rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--muted)]"
                       >
                         <option value="auto">Tự động mã (UTF-8 / GBK)</option>
                         <option value="utf-8">UTF-8</option>
@@ -989,7 +989,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
                         disabled={isReadingFiles}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E] cursor-pointer whitespace-nowrap"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] cursor-pointer whitespace-nowrap"
                       >
                         <Upload className="w-3.5 h-3.5" />
                         <span>{isReadingFiles ? 'Đang đọc...' : 'Chọn tệp'}</span>
@@ -1014,17 +1014,17 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                 {/* Target Content Role & Textarea */}
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-[#57524C] dark:text-[#A8A29B]">
+                    <span className="text-xs font-medium text-[var(--muted)]">
                       Loại văn bản đang nhập:
                     </span>
-                    <div className="inline-flex items-center p-0.5 rounded-lg bg-[#EFEAE0] dark:bg-[#1C201E]">
+                    <div className="inline-flex items-center p-0.5 rounded-lg bg-[var(--card-2)]">
                       <button
                         type="button"
                         onClick={() => setContentRole('raw')}
                         className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
                           contentRole === 'raw'
-                            ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF]'
-                            : 'text-[#6B655E] dark:text-[#9D978E]'
+                            ? 'bg-[var(--card)] text-[var(--ink)]'
+                            : 'text-[var(--muted)]'
                         }`}
                       >
                         Bản gốc tiếng Trung (Raw)
@@ -1034,8 +1034,8 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                         onClick={() => setContentRole('translated')}
                         className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
                           contentRole === 'translated'
-                            ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF]'
-                            : 'text-[#6B655E] dark:text-[#9D978E]'
+                            ? 'bg-[var(--card)] text-[var(--ink)]'
+                            : 'text-[var(--muted)]'
                         }`}
                       >
                         Bản dịch / Convert tiếng Việt
@@ -1044,10 +1044,10 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                   </div>
 
                   {sourceKind === 'epub' ? (
-                    <div className="p-4 rounded-xl border border-[#D6CFC2] dark:border-[#2B302E] bg-[#F7F4EE] dark:bg-[#101311] flex items-center justify-between gap-3">
-                      <div className="text-xs text-[#1C1917] dark:text-[#EAE6DF] space-y-1">
+                    <div className="p-4 rounded-xl border border-[var(--line-2)] bg-[var(--card-2)] dark:bg-[#101311] flex items-center justify-between gap-3">
+                      <div className="text-xs text-[var(--ink)] space-y-1">
                         <p className="font-medium">Đang xem trước các chương trích xuất từ EPUB</p>
-                        <p className="text-[#6B655E] dark:text-[#9D978E]">
+                        <p className="text-[var(--muted)]">
                           Bạn có thể chỉnh sửa tên từng chương hoặc bỏ chọn chương mục lục ở cột bên phải.
                         </p>
                       </div>
@@ -1057,14 +1057,14 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                           setSourceKind('text');
                           setDrafts([]);
                         }}
-                        className="px-2.5 py-1.5 text-xs rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E] cursor-pointer whitespace-nowrap"
+                        className="px-2.5 py-1.5 text-xs rounded-lg border border-[var(--line-2)] text-[var(--muted)] hover:bg-[var(--card-2)]  cursor-pointer whitespace-nowrap"
                       >
                         Chuyển về nhập văn bản
                       </button>
                     </div>
                   ) : (
                     <div className="space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B655E] dark:text-[#9D978E]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted)]">
                         <span>Dán toàn bộ văn bản truyện hoặc nhiều chương</span>
                         {bulkSourceText && (
                           <div className="flex items-center gap-3">
@@ -1083,7 +1083,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                                     : 'Văn bản đã sạch sẽ, không phát hiện dòng quảng cáo hay khoảng trắng thừa.'
                                 );
                               }}
-                              className="inline-flex items-center gap-1 text-[#2C5E4F] dark:text-[#6EE7B7] hover:underline cursor-pointer"
+                              className="inline-flex items-center gap-1 text-[var(--accent-text)] hover:underline cursor-pointer"
                             >
                               <Sparkles className="w-3 h-3" />
                               <span>Làm sạch rác Raw ngay</span>
@@ -1113,7 +1113,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                             ? '第1章 陨落的天才\n...\n\n第2章 斗气大陆\n...'
                             : 'Chương 1: Nhập Môn\n...\n\nChương 2: Luyện Khí\n...'
                         }
-                        className="w-full px-3 py-2.5 text-xs leading-relaxed rounded-xl border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF] font-mono"
+                        className="w-full px-3 py-2.5 text-xs leading-relaxed rounded-xl border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)] font-mono"
                       />
                     </div>
                   )}
@@ -1121,20 +1121,20 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
 
                 {/* Chapter Split Engine & Custom Regex */}
                 {sourceKind === 'text' && (
-                  <div className="p-4 rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/70 dark:bg-[#101311] space-y-3.5">
+                  <div className="p-4 rounded-xl border border-[var(--line)] bg-[#F7F4EE]/70 dark:bg-[#101311] space-y-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
-                        <Scissors className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#4D8B76]" />
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
+                        <Scissors className="w-3.5 h-3.5 text-[var(--accent-text)]" />
                         <span>Quy tắc tự nhận diện &amp; Chia chương</span>
                       </span>
-                      <span className="text-[11px] text-[#6B655E] dark:text-[#9D978E] tabular-nums">
+                      <span className="text-[11px] text-[var(--muted)] tabular-nums">
                         {regexError ? 'Lỗi Regex' : `Tìm thấy ${matchCount} điểm tách`}
                       </span>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                       <div className="sm:col-span-8">
-                        <label className="block text-[11px] text-[#57524C] dark:text-[#A8A29B] mb-1">
+                        <label className="block text-[11px] text-[var(--muted)] mb-1">
                           Kiểu tách chương
                         </label>
                         <select
@@ -1144,7 +1144,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                             setPresetId(nextId);
                             if (nextId === 'custom') setShowRegexBox(true);
                           }}
-                          className="w-full px-3 py-2 text-xs rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                          className="w-full px-3 py-2 text-xs rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                         >
                           {CHAPTER_REGEX_PRESETS.map((p) => (
                             <option key={p.id} value={p.id}>
@@ -1155,7 +1155,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                       </div>
 
                       <div className="sm:col-span-4">
-                        <label className="block text-[11px] text-[#57524C] dark:text-[#A8A29B] mb-1">
+                        <label className="block text-[11px] text-[var(--muted)] mb-1">
                           Số chương bắt đầu
                         </label>
                         <input
@@ -1163,18 +1163,18 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                           min={1}
                           value={startingNumber}
                           onChange={(e) => setStartingNumber(Math.max(1, Number(e.target.value) || 1))}
-                          className="w-full px-3 py-2 text-xs rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF] tabular-nums"
+                          className="w-full px-3 py-2 text-xs rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)] tabular-nums"
                         />
                       </div>
                     </div>
 
-                    <p className="text-[11px] text-[#6B655E] dark:text-[#9D978E]">
+                    <p className="text-[11px] text-[var(--muted)]">
                       {activePreset.description}
                     </p>
 
                     {presetId === 'fixed_length' && (
                       <div>
-                        <label className="block text-[11px] text-[#57524C] dark:text-[#A8A29B] mb-1">
+                        <label className="block text-[11px] text-[var(--muted)] mb-1">
                           Độ dài mỗi chương (số ký tự ước lượng)
                         </label>
                         <input
@@ -1185,7 +1185,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                           onChange={(e) =>
                             setFixedChunkSize(Math.max(500, Number(e.target.value) || 3000))
                           }
-                          className="w-40 px-3 py-1.5 text-xs rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF] tabular-nums"
+                          className="w-40 px-3 py-1.5 text-xs rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)] tabular-nums"
                         />
                       </div>
                     )}
@@ -1197,7 +1197,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                           <button
                             type="button"
                             onClick={() => setShowRegexBox((v) => !v)}
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2C5E4F] dark:text-[#4D8B76] hover:underline cursor-pointer"
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
                           >
                             {showRegexBox ? (
                               <>
@@ -1242,7 +1242,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                                     setCustomPattern(e.target.value);
                                   }}
                                   placeholder="^\\s*Chương\\s+\\d+.*$"
-                                  className={`w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF] ${
+                                  className={`w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)] ${
                                     presetId !== 'custom' ? 'opacity-75' : ''
                                   }`}
                                 />
@@ -1257,14 +1257,14 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                                     setCustomFlags(e.target.value);
                                   }}
                                   placeholder="gim"
-                                  className="w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                                  className="w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                                 />
                               </div>
                             </div>
 
                             {/* Quick Regex Snippets when in custom mode */}
                             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                              <span className="text-[#6B655E] dark:text-[#9D978E]">Mẫu nhanh:</span>
+                              <span className="text-[var(--muted)]">Mẫu nhanh:</span>
                               {[
                                 { label: 'Quyển X Chương Y', pat: '^\\s*Quyển\\s+\\d+.*Chương\\s+\\d+[^\\n]*$' },
                                 { label: '【Chương X】', pat: '^\\s*【[^】\\n]{1,40}】[^\\n]*$' },
@@ -1279,7 +1279,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                                     setCustomPattern(snip.pat);
                                     setCustomFlags('gim');
                                   }}
-                                  className="px-2 py-0.5 rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#57524C] dark:text-[#A8A29B] hover:border-[#2C5E4F] cursor-pointer"
+                                  className="px-2 py-0.5 rounded border border-[var(--line-2)] bg-[var(--card)] text-[var(--muted)] hover:border-[#2C5E4F] cursor-pointer"
                                 >
                                   {snip.label}
                                 </button>
@@ -1298,7 +1298,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                     )}
 
                     {/* Cleanup & Parsing Checkboxes */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[#E5DFD3] dark:border-[#242826] text-xs text-[#57524C] dark:text-[#A8A29B]">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[var(--line)] text-xs text-[var(--muted)]">
                       <label className="inline-flex items-center gap-2 cursor-pointer">
                         <input
                           type="checkbox"
@@ -1345,15 +1345,15 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
               </div>
 
               {/* Right Column: Live Split Preview & Chapter Editor */}
-              <div className="lg:col-span-6 flex flex-col rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/50 dark:bg-[#101311] overflow-hidden">
-                <div className="px-4 py-3 border-b border-[#E5DFD3] dark:border-[#242826] flex flex-wrap items-center justify-between gap-2 bg-[#F7F4EE] dark:bg-[#141715]">
+              <div className="lg:col-span-6 flex flex-col rounded-xl border border-[var(--line)] bg-[#F7F4EE]/50 dark:bg-[#101311] overflow-hidden">
+                <div className="px-4 py-3 border-b border-[var(--line)] flex flex-wrap items-center justify-between gap-2 bg-[var(--card-2)]">
                   <div className="flex items-center gap-2">
-                    <Layers className="w-4 h-4 text-[#2C5E4F] dark:text-[#4D8B76]" />
-                    <span className="text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF] tabular-nums">
+                    <Layers className="w-4 h-4 text-[var(--accent-text)]" />
+                    <span className="text-xs font-semibold text-[var(--ink)] tabular-nums">
                       Xem trước danh sách chương ({selectedDrafts.length}/{drafts.length})
                     </span>
                     {totalSelectedChars > 0 && (
-                      <span className="text-[11px] text-[#6B655E] dark:text-[#9D978E] tabular-nums">
+                      <span className="text-[11px] text-[var(--muted)] tabular-nums">
                         · {totalSelectedChars.toLocaleString('vi-VN')} ký tự
                       </span>
                     )}
@@ -1366,7 +1366,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                         onClick={() =>
                           setDrafts((prev) => prev.map((d) => ({ ...d, selected: true })))
                         }
-                        className="text-[#2C5E4F] dark:text-[#4D8B76] hover:underline cursor-pointer"
+                        className="text-[var(--accent-text)] hover:underline cursor-pointer"
                       >
                         Chọn hết
                       </button>
@@ -1376,7 +1376,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                         onClick={() =>
                           setDrafts((prev) => prev.map((d) => ({ ...d, selected: false })))
                         }
-                        className="text-[#6B655E] dark:text-[#9D978E] hover:underline cursor-pointer"
+                        className="text-[var(--muted)] hover:underline cursor-pointer"
                       >
                         Bỏ hết
                       </button>
@@ -1385,7 +1385,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                         type="button"
                         onClick={handleRenumberDrafts}
                         title="Đánh lại số chương liên tiếp từ số bắt đầu"
-                        className="inline-flex items-center gap-1 text-[#57524C] dark:text-[#A8A29B] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
+                        className="inline-flex items-center gap-1 text-[var(--muted)] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
                       >
                         <ListOrdered className="w-3 h-3" />
                         <span>Đánh số lại</span>
@@ -1396,7 +1396,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
 
                 {/* Diagnostics: Hidden Empty Chapters OR Chapter Number Gaps */}
                 {(hiddenEmptyCount > 0 || gapAnalysis.missingNumbers.length > 0) && (
-                  <div className="px-4 py-2.5 border-b border-[#E5DFD3] dark:border-[#242826] bg-[#9A3412]/5 text-[11px] text-[#9A3412] dark:text-[#E07A5F] space-y-1.5">
+                  <div className="px-4 py-2.5 border-b border-[var(--line)] bg-[#9A3412]/5 text-[11px] text-[#9A3412] dark:text-[#E07A5F] space-y-1.5">
                     {hiddenEmptyCount > 0 && (
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span>
@@ -1434,7 +1434,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                                 setPreviewSearch('');
                                 setExpandedDraftId(g.afterDraftId);
                               }}
-                              className="px-2 py-0.5 rounded border border-[#9A3412]/35 bg-[#FBF9F5] dark:bg-[#141715] hover:bg-[#9A3412]/10 cursor-pointer tabular-nums"
+                              className="px-2 py-0.5 rounded border border-[#9A3412]/35 bg-[var(--card)] hover:bg-[#9A3412]/10 cursor-pointer tabular-nums"
                             >
                               Kiểm tra sau C.{g.afterChapterNumber} (thiếu{' '}
                               {g.missingNumbers.join(', ')})
@@ -1448,14 +1448,14 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
 
                 {/* Quick search inside preview when list is long */}
                 {drafts.length > 8 && (
-                  <div className="px-4 py-2 border-b border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5]/60 dark:bg-[#121513] flex items-center gap-2">
+                  <div className="px-4 py-2 border-b border-[var(--line)] bg-[#FBF9F5]/60 dark:bg-[#121513] flex items-center gap-2">
                     <Search className="w-3.5 h-3.5 text-[#78716C] shrink-0" />
                     <input
                       type="text"
                       value={previewSearch}
                       onChange={(e) => setPreviewSearch(e.target.value)}
                       placeholder="Tìm nhanh theo tên hoặc số chương trong danh sách..."
-                      className="flex-1 bg-transparent text-xs text-[#1C1917] dark:text-[#EAE6DF] placeholder:text-[#8C867E] focus:outline-none"
+                      className="flex-1 bg-transparent text-xs text-[var(--ink)] placeholder:text-[#8C867E] focus:outline-none"
                     />
                     {previewSearch && (
                       <button
@@ -1470,9 +1470,9 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                 )}
 
                 {drafts.length === 0 ? (
-                  <div className="p-8 text-center space-y-2 text-xs text-[#6B655E] dark:text-[#9D978E] min-h-[340px] flex flex-col items-center justify-center">
+                  <div className="p-8 text-center space-y-2 text-xs text-[var(--muted)] min-h-[340px] flex flex-col items-center justify-center">
                     <BookOpen className="w-7 h-7 opacity-40" />
-                    <p className="font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                    <p className="font-medium text-[var(--ink)]">
                       Chưa có chương nào được tách
                     </p>
                     <p className="max-w-xs leading-relaxed">
@@ -1488,8 +1488,8 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                           key={draft.id}
                           className={`p-3 space-y-2 transition-colors ${
                             draft.selected
-                              ? 'bg-[#FBF9F5]/80 dark:bg-[#141715]/60'
-                              : 'opacity-55 bg-[#EFEAE0]/40 dark:bg-[#0D0F0E]/40'
+                              ? 'bg-[var(--card)]/80'
+                              : 'opacity-55 bg-[#EFEAE0]/40 '
                           }`}
                         >
                           <div className="flex items-center gap-2">
@@ -1506,7 +1506,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                                 handleUpdateDraftField(draft.id, 'number', e.target.value)
                               }
                               title="Số chương"
-                              className="w-14 px-1.5 py-1 text-xs text-center font-mono rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF] tabular-nums shrink-0"
+                              className="w-14 px-1.5 py-1 text-xs text-center font-mono rounded border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)] tabular-nums shrink-0"
                             />
                             <input
                               type="text"
@@ -1514,11 +1514,11 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                               onChange={(e) =>
                                 handleUpdateDraftField(draft.id, 'title', e.target.value)
                               }
-                              className="flex-1 min-w-0 px-2 py-1 text-xs font-medium rounded border border-transparent hover:border-[#D6CFC2] focus:border-[#2C5E4F] dark:hover:border-[#2B302E] bg-transparent focus:bg-[#FBF9F5] dark:focus:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                              className="flex-1 min-w-0 px-2 py-1 text-xs font-medium rounded border border-transparent hover:border-[var(--line-2)] focus:border-[var(--accent)] dark:hover:border-[#2B302E] bg-transparent focus:bg-[var(--card)] dark:focus:bg-[#0D0F0E] text-[var(--ink)]"
                             />
                           </div>
 
-                          <div className="flex items-center justify-between gap-2 pl-6 text-[11px] text-[#6B655E] dark:text-[#9D978E]">
+                          <div className="flex items-center justify-between gap-2 pl-6 text-[11px] text-[var(--muted)]">
                             <span className="tabular-nums">
                               {draft.charCount.toLocaleString('vi-VN')} ký tự · {draft.wordCount.toLocaleString('vi-VN')} từ
                             </span>
@@ -1564,7 +1564,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                                 onChange={(e) =>
                                   handleUpdateDraftField(draft.id, 'content', e.target.value)
                                 }
-                                className="w-full px-2.5 py-2 text-xs leading-relaxed rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                                className="w-full px-2.5 py-2 text-xs leading-relaxed rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                               />
                             </div>
                           )}
@@ -1581,7 +1581,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 {mode === 'add_chapter' && (
                   <div>
-                    <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+                    <label className="block text-xs font-medium text-[var(--muted)] mb-1">
                       Số chương
                     </label>
                     <input
@@ -1590,12 +1590,12 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                       value={singleNumber}
                       onChange={(e) => setSingleNumber(e.target.value)}
                       placeholder={`Mặc định: ${startingNumber}`}
-                      className="w-full px-3 py-2 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF] tabular-nums"
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)] tabular-nums"
                     />
                   </div>
                 )}
                 <div className={mode === 'add_chapter' ? 'sm:col-span-3' : 'sm:col-span-4'}>
-                  <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+                  <label className="block text-xs font-medium text-[var(--muted)] mb-1">
                     Tên chương
                   </label>
                   <input
@@ -1607,7 +1607,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                         ? `Chương ${singleNumber.trim()}: Tiêu đề chương`
                         : `Chương ${startingNumber}: Nhập Môn Thất Huyền Môn`
                     }
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                   />
                 </div>
               </div>
@@ -1627,7 +1627,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                       }}
                       className={`px-2 py-0.5 rounded border tabular-nums cursor-pointer ${
                         singleNumber === String(num)
-                          ? 'border-[#2C5E4F] bg-[#2C5E4F] text-[#FBF9F5]'
+                          ? 'border-[#2C5E4F] bg-[var(--accent)] text-[var(--accent-ink)]'
                           : 'border-[#9A3412]/40 bg-[#9A3412]/5 hover:bg-[#9A3412]/15'
                       }`}
                     >
@@ -1651,7 +1651,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                       onClick={() => setSingleDuplicateStrategy('overwrite_duplicates')}
                       className={`px-2.5 py-1 rounded border text-[11px] font-medium cursor-pointer ${
                         singleDuplicateStrategy === 'overwrite_duplicates'
-                          ? 'border-[#2C5E4F] bg-[#2C5E4F] text-[#FBF9F5]'
+                          ? 'border-[#2C5E4F] bg-[var(--accent)] text-[var(--accent-ink)]'
                           : 'border-current/30 hover:bg-black/5'
                       }`}
                     >
@@ -1662,7 +1662,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                       onClick={() => setSingleDuplicateStrategy('append')}
                       className={`px-2.5 py-1 rounded border text-[11px] font-medium cursor-pointer ${
                         singleDuplicateStrategy === 'append'
-                          ? 'border-[#2C5E4F] bg-[#2C5E4F] text-[#FBF9F5]'
+                          ? 'border-[#2C5E4F] bg-[var(--accent)] text-[var(--accent-ink)]'
                           : 'border-current/30 hover:bg-black/5'
                       }`}
                     >
@@ -1675,10 +1675,10 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <label className="text-xs font-medium text-[#57524C] dark:text-[#A8A29B]">
+                    <label className="text-xs font-medium text-[var(--muted)]">
                       Bản gốc tiếng Trung (Raw)
                     </label>
-                    <label className="text-xs text-[#2C5E4F] dark:text-[#4D8B76] hover:underline cursor-pointer">
+                    <label className="text-xs text-[var(--accent-text)] hover:underline cursor-pointer">
                       Tải file .txt
                       <input
                         type="file"
@@ -1693,16 +1693,16 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                     value={singleRawText}
                     onChange={(e) => setSingleRawText(e.target.value)}
                     placeholder="Dán nội dung tiếng Trung gốc tại đây (nếu cần dịch hoặc đối chiếu)..."
-                    className="w-full px-3 py-2 text-xs leading-relaxed rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                    className="w-full px-3 py-2 text-xs leading-relaxed rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                   />
                 </div>
 
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <label className="text-xs font-medium text-[#57524C] dark:text-[#A8A29B]">
+                    <label className="text-xs font-medium text-[var(--muted)]">
                       Bản dịch / Convert cần đọc hoặc rà soát
                     </label>
-                    <label className="text-xs text-[#2C5E4F] dark:text-[#4D8B76] hover:underline cursor-pointer">
+                    <label className="text-xs text-[var(--accent-text)] hover:underline cursor-pointer">
                       Tải file .txt
                       <input
                         type="file"
@@ -1717,7 +1717,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
                     value={singleTranslatedText}
                     onChange={(e) => setSingleTranslatedText(e.target.value)}
                     placeholder="Dán bản dịch tiếng Việt hoặc bản Convert vào đây để đọc hoặc rà soát Hán tự sót..."
-                    className="w-full px-3 py-2 text-xs leading-relaxed rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                    className="w-full px-3 py-2 text-xs leading-relaxed rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                   />
                 </div>
               </div>
@@ -1726,7 +1726,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
 
           {/* Feedback / Error Strip */}
           {importFeedback && (
-            <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-lg border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-xs text-[#2C5E4F] dark:text-[#6EE7B7]">
+            <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-lg border border-[var(--accent)]/30 bg-[var(--accent)]/5 text-xs text-[var(--accent-text)]">
               <Check className="w-4 h-4 shrink-0" />
               <span>{importFeedback}</span>
             </div>
@@ -1740,8 +1740,8 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
         </form>
 
         {/* Sticky Modal Footer */}
-        <div className="px-6 py-4 border-t border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/80 dark:bg-[#101311] flex flex-wrap items-center justify-between gap-4 shrink-0">
-          <div className="flex flex-wrap items-center gap-3 text-xs text-[#57524C] dark:text-[#A8A29B]">
+        <div className="px-6 py-4 border-t border-[var(--line)] bg-[#F7F4EE]/80 dark:bg-[#101311] flex flex-wrap items-center justify-between gap-4 shrink-0">
+          <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--muted)]">
             <span>Sau khi lưu sẽ mở:</span>
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
               <input
@@ -1781,7 +1781,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E] cursor-pointer whitespace-nowrap"
+              className="px-4 py-2 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--muted)] hover:bg-[var(--card-2)]  cursor-pointer whitespace-nowrap"
             >
               Hủy
             </button>
@@ -1789,7 +1789,7 @@ export const NewStoryModal: React.FC<NewStoryModalProps> = ({
               type="submit"
               form="import-story-form"
               disabled={importTab === 'bulk' && selectedDrafts.length === 0}
-              className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] disabled:opacity-45 dark:bg-[#4D8B76] dark:text-[#0D0F0E] dark:hover:bg-[#5FA08A] cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-medium rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] disabled:opacity-45 dark:bg-[#4D8B76]  dark:hover:bg-[#5FA08A] cursor-pointer whitespace-nowrap"
             >
               {isReadingFiles ? (
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />

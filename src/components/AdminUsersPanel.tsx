@@ -297,14 +297,14 @@ export const AdminUsersPanel: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="p-5 sm:p-6 rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/60 dark:bg-[#141715] space-y-4">
+      <div className="p-5 sm:p-6 rounded-xl border border-[var(--line)] bg-[var(--card-2)]/60 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold text-[#1C1917] dark:text-[#EAE6DF] flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-[#2C5E4F] dark:text-[#6EE7B7]" />
+            <h2 className="text-base font-semibold text-[var(--ink)] flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-[var(--accent-text)]" />
               <span>Quản lý tài khoản &amp; Phân quyền</span>
             </h2>
-            <p className="text-xs text-[#6B655E] dark:text-[#9D978E] mt-0.5 leading-relaxed">
+            <p className="text-xs text-[var(--muted)] mt-0.5 leading-relaxed">
               Tick trực tiếp từng quyền độc lập cho mỗi tài khoản — thay đổi có hiệu lực ngay lập tức
               ở cả giao diện và máy chủ. Tài khoản <strong>Admin mặc định</strong> luôn giữ toàn bộ
               quyền và không thể bị gỡ quyền, khóa hay xóa.
@@ -314,7 +314,7 @@ export const AdminUsersPanel: React.FC = () => {
             type="button"
             disabled={loading || busy}
             onClick={() => void loadUsers()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>Làm mới</span>
@@ -326,12 +326,12 @@ export const AdminUsersPanel: React.FC = () => {
           {ADMIN_PERMISSION_META.map((meta) => (
             <div
               key={meta.id}
-              className="px-3 py-2 rounded-lg border border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5]/80 dark:bg-[#0F1210] space-y-0.5"
+              className="px-3 py-2 rounded-lg border border-[var(--line)] bg-[#FBF9F5]/80 dark:bg-[#0F1210] space-y-0.5"
             >
-              <div className="text-xs font-semibold text-[#2C5E4F] dark:text-[#6EE7B7]">
+              <div className="text-xs font-semibold text-[var(--accent-text)]">
                 {meta.label}
               </div>
-              <p className="text-[11px] leading-relaxed text-[#6B655E] dark:text-[#9D978E]">
+              <p className="text-[11px] leading-relaxed text-[var(--muted)]">
                 {meta.description}
               </p>
             </div>
@@ -339,7 +339,7 @@ export const AdminUsersPanel: React.FC = () => {
         </div>
 
         {envMasterUsername && (
-          <div className="px-3.5 py-2.5 rounded-lg border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-xs text-[#2C5E4F] dark:text-[#86BFA8] flex flex-wrap items-center gap-2">
+          <div className="px-3.5 py-2.5 rounded-lg border border-[var(--accent)]/30 bg-[var(--accent)]/5 text-xs text-[var(--accent-text)] flex flex-wrap items-center gap-2">
             <Crown className="w-3.5 h-3.5 shrink-0" />
             <span>
               Tài khoản gốc từ máy chủ: <strong>{envMasterUsername}</strong> — luôn giữ toàn bộ 3
@@ -368,12 +368,12 @@ export const AdminUsersPanel: React.FC = () => {
         )}
 
         {notice && (
-          <div className="px-4 py-2.5 text-xs rounded-lg border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-[#2C5E4F] dark:text-[#6EE7B7]">
+          <div className="px-4 py-2.5 text-xs rounded-lg border border-[var(--accent)]/30 bg-[var(--accent)]/5 text-[var(--accent-text)]">
             {notice}
           </div>
         )}
         {errorMsg && (
-          <div className="px-4 py-2.5 text-xs rounded-lg border border-[#9A3412]/30 bg-[#9A3412]/5 text-[#9A3412] dark:text-[#FCA5A5]">
+          <div className="px-4 py-2.5 text-xs rounded-lg border border-[#9A3412]/30 bg-[#9A3412]/5 text-[var(--bad)]">
             {errorMsg}
           </div>
         )}
@@ -382,11 +382,11 @@ export const AdminUsersPanel: React.FC = () => {
         {!schemaMissing && (
           <form
             onSubmit={handleCreate}
-            className="space-y-3 pt-3 border-t border-[#E5DFD3] dark:border-[#242826]"
+            className="space-y-3 pt-3 border-t border-[var(--line)]"
           >
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
               <div>
-                <label className="block text-[11px] font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+                <label className="block text-[11px] font-medium text-[var(--muted)] mb-1">
                   Username *
                 </label>
                 <input
@@ -395,11 +395,11 @@ export const AdminUsersPanel: React.FC = () => {
                   onChange={(e) => setNewUsername(e.target.value)}
                   placeholder="vd: bientap_minh"
                   autoComplete="off"
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+                <label className="block text-[11px] font-medium text-[var(--muted)] mb-1">
                   Tên hiển thị
                 </label>
                 <input
@@ -407,11 +407,11 @@ export const AdminUsersPanel: React.FC = () => {
                   value={newDisplayName}
                   onChange={(e) => setNewDisplayName(e.target.value)}
                   placeholder="vd: Biên tập viên 2"
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+                <label className="block text-[11px] font-medium text-[var(--muted)] mb-1">
                   Mật khẩu * (&ge; 6 ký tự)
                 </label>
                 <input
@@ -420,11 +420,11 @@ export const AdminUsersPanel: React.FC = () => {
                   onChange={(e) => setNewPassword(e.target.value)}
                   autoComplete="new-password"
                   placeholder="••••••••"
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+                <label className="block text-[11px] font-medium text-[var(--muted)] mb-1">
                   Xác nhận mật khẩu *
                 </label>
                 <input
@@ -433,14 +433,14 @@ export const AdminUsersPanel: React.FC = () => {
                   onChange={(e) => setNewConfirmPassword(e.target.value)}
                   autoComplete="new-password"
                   placeholder="••••••••"
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                 />
               </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-                <span className="text-[11px] font-medium text-[#57524C] dark:text-[#A8A29B]">
+                <span className="text-[11px] font-medium text-[var(--muted)]">
                   Quyền cấp ban đầu:
                 </span>
                 {ADMIN_PERMISSION_META.map((meta) => {
@@ -448,13 +448,13 @@ export const AdminUsersPanel: React.FC = () => {
                   return (
                     <label
                       key={meta.id}
-                      className="inline-flex items-center gap-2 text-xs text-[#1C1917] dark:text-[#EAE6DF] cursor-pointer select-none"
+                      className="inline-flex items-center gap-2 text-xs text-[var(--ink)] cursor-pointer select-none"
                     >
                       <input
                         type="checkbox"
                         checked={checked}
                         onChange={() => toggleNewPermission(meta.id)}
-                        className="w-4 h-4 rounded border-[#B8B0A0] accent-[#2C5E4F] dark:accent-[#5B9A84] cursor-pointer"
+                        className="w-4 h-4 rounded border-[#B8B0A0] accent-[var(--accent)] dark:accent-[#5B9A84] cursor-pointer"
                       />
                       <span className={checked ? 'font-medium' : 'opacity-80'}>{meta.label}</span>
                     </label>
@@ -465,7 +465,7 @@ export const AdminUsersPanel: React.FC = () => {
               <button
                 type="submit"
                 disabled={busy || rbacColumnsMissing}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] disabled:opacity-50 dark:bg-[#5B9A84] dark:text-[#0D0F0E] cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] disabled:opacity-50 dark:bg-[#5B9A84]  cursor-pointer whitespace-nowrap"
               >
                 {busy ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -481,14 +481,14 @@ export const AdminUsersPanel: React.FC = () => {
 
       {/* Permission Matrix Table */}
       {!schemaMissing && (
-        <div className="rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5] dark:bg-[#111412] overflow-hidden">
+        <div className="rounded-xl border border-[var(--line)] bg-[var(--card)] dark:bg-[#111412] overflow-hidden">
           {loading ? (
-            <div className="p-8 text-center text-xs text-[#6B655E] dark:text-[#9D978E] flex items-center justify-center gap-2">
+            <div className="p-8 text-center text-xs text-[var(--muted)] flex items-center justify-center gap-2">
               <Loader2 className="w-4 h-4 animate-spin" />
               <span>Đang tải danh sách tài khoản...</span>
             </div>
           ) : users.length === 0 && !envMasterUsername ? (
-            <div className="p-8 text-center space-y-1.5 text-xs text-[#6B655E] dark:text-[#9D978E]">
+            <div className="p-8 text-center space-y-1.5 text-xs text-[var(--muted)]">
               <Plus className="w-6 h-6 mx-auto opacity-50" />
               <p>Chưa có tài khoản nào trong database.</p>
               <p className="text-[11px]">
@@ -498,7 +498,7 @@ export const AdminUsersPanel: React.FC = () => {
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
-                <thead className="bg-[#F2EDE3] dark:bg-[#171B19] text-[#57524C] dark:text-[#A8A29B]">
+                <thead className="bg-[#F2EDE3] dark:bg-[#171B19] text-[var(--muted)]">
                   <tr>
                     <th className="px-4 py-2.5 text-left font-semibold whitespace-nowrap">
                       Tài khoản
@@ -523,16 +523,16 @@ export const AdminUsersPanel: React.FC = () => {
                 <tbody className="divide-y divide-[#E5DFD3] dark:divide-[#242826]">
                   {/* Show env master row explicitly so owner sees immutable full-rights row */}
                   {envMasterUsername && (
-                    <tr className="bg-[#2C5E4F]/[0.035] dark:bg-[#5B9A84]/[0.06]">
+                    <tr className="bg-[var(--accent)]/12">
                       <td className="px-4 py-3 whitespace-nowrap">
-                        <div className="font-semibold text-[#1C1917] dark:text-[#EAE6DF] flex items-center gap-1.5">
-                          <Crown className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#6EE7B7] shrink-0" />
+                        <div className="font-semibold text-[var(--ink)] flex items-center gap-1.5">
+                          <Crown className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
                           <span>{envMasterUsername}</span>
-                          <span className="text-[10.5px] font-medium text-[#2C5E4F] dark:text-[#6EE7B7]">
+                          <span className="text-[10.5px] font-medium text-[var(--accent-text)]">
                             (mặc định)
                           </span>
                         </div>
-                        <div className="text-[11px] text-[#6B655E] dark:text-[#9D978E]">
+                        <div className="text-[11px] text-[var(--muted)]">
                           Admin tối cao · Toàn quyền cố định
                         </div>
                       </td>
@@ -544,16 +544,16 @@ export const AdminUsersPanel: React.FC = () => {
                             disabled
                             readOnly
                             aria-label={`${meta.label} - luôn bật cho Admin mặc định`}
-                            className="w-4 h-4 rounded accent-[#2C5E4F] dark:accent-[#5B9A84] opacity-75 cursor-not-allowed"
+                            className="w-4 h-4 rounded accent-[var(--accent)] dark:accent-[#5B9A84] opacity-75 cursor-not-allowed"
                           />
                         </td>
                       ))}
                       <td className="px-3 py-3 whitespace-nowrap">
-                        <span className="text-[11px] font-medium text-[#2C5E4F] dark:text-[#6EE7B7]">
+                        <span className="text-[11px] font-medium text-[var(--accent-text)]">
                           Cố định · Bảo vệ
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap text-[11px] text-[#6B655E] dark:text-[#9D978E]">
+                      <td className="px-4 py-3 text-right whitespace-nowrap text-[11px] text-[var(--muted)]">
                         Không thể chỉnh sửa
                       </td>
                     </tr>
@@ -567,30 +567,30 @@ export const AdminUsersPanel: React.FC = () => {
                     const isRowSaved = savedPermUserId === row.id;
                     return (
                       <React.Fragment key={row.id}>
-                        <tr className={row.isOwner ? 'bg-[#2C5E4F]/[0.03] dark:bg-[#5B9A84]/[0.05]' : ''}>
+                        <tr className={row.isOwner ? 'bg-[var(--accent)]/12' : ''}>
                           <td className="px-4 py-3 whitespace-nowrap">
-                            <div className="font-semibold text-[#1C1917] dark:text-[#EAE6DF] flex items-center gap-1.5">
+                            <div className="font-semibold text-[var(--ink)] flex items-center gap-1.5">
                               {row.isOwner && (
-                                <Crown className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#6EE7B7] shrink-0" />
+                                <Crown className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
                               )}
                               <span>{row.username}</span>
                               {isSelf && (
-                                <span className="text-[10.5px] font-medium text-[#2C5E4F] dark:text-[#6EE7B7]">
+                                <span className="text-[10.5px] font-medium text-[var(--accent-text)]">
                                   (đang đăng nhập)
                                 </span>
                               )}
                             </div>
-                            <div className="text-[11px] text-[#6B655E] dark:text-[#9D978E] flex items-center gap-1.5">
+                            <div className="text-[11px] text-[var(--muted)] flex items-center gap-1.5">
                               <span>
                                 {row.isOwner
                                   ? 'Admin tối cao · Toàn quyền cố định'
                                   : row.displayName || formatDateTime(row.lastLoginAt)}
                               </span>
                               {isRowSaving && (
-                                <Loader2 className="w-3 h-3 animate-spin text-[#2C5E4F] dark:text-[#6EE7B7]" />
+                                <Loader2 className="w-3 h-3 animate-spin text-[var(--accent-text)]" />
                               )}
                               {!isRowSaving && isRowSaved && (
-                                <span className="inline-flex items-center gap-0.5 text-[#2C5E4F] dark:text-[#6EE7B7] font-medium">
+                                <span className="inline-flex items-center gap-0.5 text-[var(--accent-text)] font-medium">
                                   <Check className="w-3 h-3" />
                                   Đã lưu
                                 </span>
@@ -615,7 +615,7 @@ export const AdminUsersPanel: React.FC = () => {
                                       ? 'Admin tối cao luôn có quyền này'
                                       : `${checked ? 'Bỏ quyền' : 'Cấp quyền'} ${meta.label}`
                                   }
-                                  className={`w-4 h-4 rounded border-[#B8B0A0] accent-[#2C5E4F] dark:accent-[#5B9A84] ${
+                                  className={`w-4 h-4 rounded border-[#B8B0A0] accent-[var(--accent)] dark:accent-[#5B9A84] ${
                                     disabled ? 'opacity-65 cursor-not-allowed' : 'cursor-pointer'
                                   }`}
                                 />
@@ -627,8 +627,8 @@ export const AdminUsersPanel: React.FC = () => {
                             <span
                               className={`text-[11px] font-medium ${
                                 row.isActive
-                                  ? 'text-[#2C5E4F] dark:text-[#6EE7B7]'
-                                  : 'text-[#9A3412] dark:text-[#FCA5A5]'
+                                  ? 'text-[var(--accent-text)]'
+                                  : 'text-[var(--bad)]'
                               }`}
                             >
                               {row.isOwner
@@ -654,7 +654,7 @@ export const AdminUsersPanel: React.FC = () => {
                                   setResetPassword('');
                                 }}
                                 title="Đổi mật khẩu"
-                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-[var(--line-2)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer"
                               >
                                 <KeyRound className="w-3 h-3" />
                                 <span>Mật khẩu</span>
@@ -670,7 +670,7 @@ export const AdminUsersPanel: React.FC = () => {
                                     ? 'Tạm khóa tài khoản'
                                     : 'Mở lại tài khoản'
                                 }
-                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-[var(--line-2)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                               >
                                 {row.isActive ? (
                                   <>
@@ -697,7 +697,7 @@ export const AdminUsersPanel: React.FC = () => {
                                   <button
                                     type="button"
                                     onClick={() => setConfirmDeleteId(null)}
-                                    className="px-2 py-1 text-[11px] rounded border border-[#D6CFC2] dark:border-[#2B302E] cursor-pointer"
+                                    className="px-2 py-1 text-[11px] rounded border border-[var(--line-2)] cursor-pointer"
                                   >
                                     Hủy
                                   </button>
@@ -710,7 +710,7 @@ export const AdminUsersPanel: React.FC = () => {
                                   title={
                                     row.isOwner ? 'Không thể xóa Admin mặc định' : 'Xóa tài khoản'
                                   }
-                                  className="p-1.5 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#78716C] hover:text-[#9A3412] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                                  className="p-1.5 rounded border border-[var(--line-2)] text-[#78716C] hover:text-[#9A3412] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
@@ -722,7 +722,7 @@ export const AdminUsersPanel: React.FC = () => {
                           <tr className="bg-[#FAF7F1] dark:bg-[#151917]">
                             <td colSpan={6} className="px-4 py-3">
                               <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-[11px] font-medium text-[#57524C] dark:text-[#A8A29B]">
+                                <span className="text-[11px] font-medium text-[var(--muted)]">
                                   Mật khẩu mới cho <strong>{row.username}</strong>:
                                 </span>
                                 <input
@@ -731,13 +731,13 @@ export const AdminUsersPanel: React.FC = () => {
                                   onChange={(e) => setResetPassword(e.target.value)}
                                   placeholder="Tối thiểu 6 ký tự"
                                   autoComplete="new-password"
-                                  className="px-3 py-1.5 text-xs rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E]"
+                                  className="px-3 py-1.5 text-xs rounded border border-[var(--line-2)] bg-[var(--page)]"
                                 />
                                 <button
                                   type="button"
                                   disabled={busy}
                                   onClick={() => void handleResetPassword(row.id, row.username)}
-                                  className="px-3 py-1.5 text-xs font-semibold rounded bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#5B9A84] dark:text-[#0D0F0E] cursor-pointer"
+                                  className="px-3 py-1.5 text-xs font-semibold rounded bg-[var(--accent)] text-[var(--accent-ink)] cursor-pointer"
                                 >
                                   Lưu mật khẩu mới
                                 </button>
@@ -747,7 +747,7 @@ export const AdminUsersPanel: React.FC = () => {
                                     setResetTargetId(null);
                                     setResetPassword('');
                                   }}
-                                  className="px-2.5 py-1.5 text-xs rounded border border-[#D6CFC2] dark:border-[#2B302E] cursor-pointer"
+                                  className="px-2.5 py-1.5 text-xs rounded border border-[var(--line-2)] cursor-pointer"
                                 >
                                   Đóng
                                 </button>

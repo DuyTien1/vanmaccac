@@ -168,9 +168,9 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     >
       <div className="w-full max-w-md rounded-[22px] border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="px-6 py-5 border-b border-[#E3DDD1] dark:border-[#232725] flex items-start justify-between gap-4">
+        <div className="px-6 py-5 border-b border-[var(--line)] flex items-start justify-between gap-4">
           <div className="space-y-1">
-            <div className="flex items-center gap-2 text-xs text-[#2C5E4F] dark:text-[#5B9A84] font-medium">
+            <div className="flex items-center gap-2 text-xs text-[var(--accent-text)] font-medium">
               {needsSetup ? <KeyRound className="w-3.5 h-3.5" /> : <ShieldCheck className="w-3.5 h-3.5" />}
               <span>{needsSetup ? 'Khởi tạo Quản trị viên' : 'Xác thực Quản trị viên'}</span>
             </div>
@@ -183,7 +183,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Đóng cửa sổ đăng nhập"
-            className="p-1.5 rounded-md text-[#666058] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E] cursor-pointer"
+            className="p-1.5 rounded-md text-[#666058] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] hover:bg-[var(--card-2)]  cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -193,25 +193,25 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
         <div className="p-6">
           {checkingStatus ? (
             <div className="py-10 flex flex-col items-center justify-center gap-3 text-xs text-[#666058] dark:text-[#9D978E]">
-              <Loader2 className="w-5 h-5 animate-spin text-[#2C5E4F] dark:text-[#5B9A84]" />
+              <Loader2 className="w-5 h-5 animate-spin text-[var(--accent-text)]" />
               <span>Đang kiểm tra trạng thái quản trị...</span>
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
-              <p className="text-xs leading-relaxed text-[#57524C] dark:text-[#A8A29B]">
+              <p className="text-xs leading-relaxed text-[var(--muted)]">
                 {needsSetup
                   ? 'Máy chủ chưa có mật khẩu Admin trong biến môi trường. Hãy tạo tài khoản quản trị lần đầu để mở khóa toàn bộ công cụ dịch AI, từ điển và quản lý truyện.'
                   : 'Khi chưa đăng nhập, khách chỉ có thể chọn và đọc truyện. Đăng nhập Admin để mở toàn bộ chức năng dịch AI, thêm/sửa/xóa và đồng bộ.'}
               </p>
 
               {needsSetup && !envConfigured && (
-                <div className="p-3 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/70 dark:bg-[#141715] text-[11.5px] leading-relaxed text-[#57524C] dark:text-[#A8A29B]">
+                <div className="p-3 rounded-md border border-[var(--line)] bg-[var(--card-2)]/70 text-[11.5px] leading-relaxed text-[var(--muted)]">
                   Lưu ý khi deploy lên Vercel: hãy đặt cố định biến{' '}
-                  <span className="font-mono-code font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                  <span className="font-mono-code font-medium text-[var(--ink)]">
                     ADMIN_USERNAME
                   </span>{' '}
                   và{' '}
-                  <span className="font-mono-code font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                  <span className="font-mono-code font-medium text-[var(--ink)]">
                     ADMIN_PASSWORD
                   </span>{' '}
                   trong Environment Variables để giữ tài khoản Admin ổn định qua mọi lần khởi động lại.
@@ -221,7 +221,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
               <div className="space-y-1.5">
                 <label
                   htmlFor="admin-username"
-                  className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B]"
+                  className="block text-xs font-medium text-[var(--muted)]"
                 >
                   Tên tài khoản
                 </label>
@@ -232,14 +232,14 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="Nhập tên tài khoản"
-                  className="w-full px-3 py-2 text-sm rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] focus:outline-none focus:border-[#2C5E4F] dark:focus:border-[#5B9A84]"
+                  className="w-full px-3 py-2 text-sm rounded-md border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)] dark:focus:border-[#5B9A84]"
                 />
               </div>
 
               <div className="space-y-1.5">
                 <label
                   htmlFor="admin-password"
-                  className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B]"
+                  className="block text-xs font-medium text-[var(--muted)]"
                 >
                   Mật khẩu
                 </label>
@@ -251,7 +251,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={needsSetup ? 'Tối thiểu 6 ký tự' : 'Nhập mật khẩu Admin'}
-                    className="w-full pl-3 pr-10 py-2 text-sm rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] focus:outline-none focus:border-[#2C5E4F] dark:focus:border-[#5B9A84]"
+                    className="w-full pl-3 pr-10 py-2 text-sm rounded-md border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)] dark:focus:border-[#5B9A84]"
                   />
                   <button
                     type="button"
@@ -268,7 +268,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                 <div className="space-y-1.5">
                   <label
                     htmlFor="admin-confirm-password"
-                    className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B]"
+                    className="block text-xs font-medium text-[var(--muted)]"
                   >
                     Xác nhận mật khẩu
                   </label>
@@ -279,13 +279,13 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="Nhập lại mật khẩu"
-                    className="w-full px-3 py-2 text-sm rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] focus:outline-none focus:border-[#2C5E4F] dark:focus:border-[#5B9A84]"
+                    className="w-full px-3 py-2 text-sm rounded-md border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)] dark:focus:border-[#5B9A84]"
                   />
                 </div>
               )}
 
               {errorMsg && (
-                <div className="px-3 py-2 rounded-md border border-[#9A3412]/30 bg-[#9A3412]/5 text-xs text-[#9A3412] dark:text-[#FCA5A5]">
+                <div className="px-3 py-2 rounded-md border border-[#9A3412]/30 bg-[#9A3412]/5 text-xs text-[var(--bad)]">
                   {errorMsg}
                 </div>
               )}
@@ -294,14 +294,14 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="px-4 py-2 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E] cursor-pointer"
+                  className="px-4 py-2 text-xs font-medium rounded-md border border-[var(--line-2)] text-[var(--muted)] hover:bg-[var(--card-2)]  cursor-pointer"
                 >
                   Tiếp tục đọc
                 </button>
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] dark:bg-[#5B9A84] dark:text-[#0D0F0E] disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] disabled:opacity-50 cursor-pointer"
                 >
                   {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>{needsSetup ? 'Tạo tài khoản & Mở khóa' : 'Đăng nhập Admin'}</span>

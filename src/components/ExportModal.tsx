@@ -213,12 +213,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4">
       <div className="w-full max-w-2xl max-h-[92vh] flex flex-col rounded-[22px] border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] overflow-hidden shadow-2xl">
-        <div className="px-6 py-4 flex items-center justify-between border-b border-[#E5DFD3] dark:border-[#242826]">
+        <div className="px-6 py-4 flex items-center justify-between border-b border-[var(--line)]">
           <div>
-            <h2 className="font-display text-2xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+            <h2 className="font-display text-2xl font-semibold text-[var(--ink)]">
               Xuất Bản Dịch &amp; Đóng Gói Sách
             </h2>
-            <p className="text-xs text-[#6B655E] dark:text-[#9D978E] mt-0.5">
+            <p className="text-xs text-[var(--muted)] mt-0.5">
               {novel.title} · {novel.author}
             </p>
           </div>
@@ -226,7 +226,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Đóng"
-            className="p-1.5 rounded-lg text-[#6B655E] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+            className="p-1.5 rounded-lg text-[#6B655E] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -235,7 +235,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
           {/* Format Selection */}
           <div className="space-y-2">
-            <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B]">
+            <label className="block text-xs font-medium text-[var(--muted)]">
               Định dạng xuất file
             </label>
             <div className="grid grid-cols-3 gap-2.5">
@@ -254,14 +254,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     onClick={() => setFormat(item.id)}
                     className={`p-3 text-left rounded-lg border transition-colors cursor-pointer ${
                       active
-                        ? 'border-[#2C5E4F] dark:border-[#4D8B76] bg-[#2C5E4F]/5 dark:bg-[#4D8B76]/10'
-                        : 'border-[#E5DFD3] dark:border-[#242826] hover:border-[#C5BDB0]'
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/12'
+                        : 'border-[var(--line)] hover:border-[#C5BDB0]'
                     }`}
                   >
-                    <div className="text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                    <div className="text-xs font-semibold text-[var(--ink)]">
                       {item.title}
                     </div>
-                    <div className="text-[11px] text-[#6B655E] dark:text-[#9D978E] mt-0.5">
+                    <div className="text-[11px] text-[var(--muted)] mt-0.5">
                       {item.desc}
                     </div>
                   </button>
@@ -272,17 +272,17 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
           {/* Scope Selection */}
           <div className="space-y-2.5">
-            <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B]">
+            <label className="block text-xs font-medium text-[var(--muted)]">
               Phạm vi chương
             </label>
-            <div className="inline-flex flex-wrap items-center p-1 rounded-lg bg-[#EFEAE0] dark:bg-[#1C201E]">
+            <div className="inline-flex flex-wrap items-center p-1 rounded-lg bg-[var(--card-2)]">
               <button
                 type="button"
                 onClick={() => setScope('all_translated')}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
                   scope === 'all_translated'
-                    ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF]'
-                    : 'text-[#6B655E] dark:text-[#9D978E]'
+                    ? 'bg-[var(--card)] text-[var(--ink)]'
+                    : 'text-[var(--muted)]'
                 }`}
               >
                 Tất cả chương
@@ -292,8 +292,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 onClick={() => setScope('range')}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
                   scope === 'range'
-                    ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF]'
-                    : 'text-[#6B655E] dark:text-[#9D978E]'
+                    ? 'bg-[var(--card)] text-[var(--ink)]'
+                    : 'text-[var(--muted)]'
                 }`}
               >
                 Dải chương
@@ -304,8 +304,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   onClick={() => setScope('current')}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
                     scope === 'current'
-                      ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF]'
-                      : 'text-[#6B655E] dark:text-[#9D978E]'
+                      ? 'bg-[var(--card)] text-[var(--ink)]'
+                      : 'text-[var(--muted)]'
                   }`}
                 >
                   Chỉ chương hiện tại
@@ -316,13 +316,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             {scope === 'range' && (
               <div className="grid grid-cols-2 gap-3 pt-1">
                 <div>
-                  <label className="block text-[11px] text-[#6B655E] dark:text-[#9D978E] mb-1">
+                  <label className="block text-[11px] text-[var(--muted)] mb-1">
                     Từ chương
                   </label>
                   <select
                     value={fromIdx}
                     onChange={(e) => setFromIdx(Number(e.target.value))}
-                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E]"
+                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-[var(--line-2)] bg-[var(--page)]"
                   >
                     {novel.chapters.map((c, idx) => (
                       <option key={c.id} value={idx}>
@@ -332,13 +332,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] text-[#6B655E] dark:text-[#9D978E] mb-1">
+                  <label className="block text-[11px] text-[var(--muted)] mb-1">
                     Đến chương
                   </label>
                   <select
                     value={toIdx}
                     onChange={(e) => setToIdx(Number(e.target.value))}
-                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E]"
+                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-[var(--line-2)] bg-[var(--page)]"
                   >
                     {novel.chapters.map((c, idx) => (
                       <option key={c.id} value={idx}>
@@ -352,14 +352,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           </div>
 
           {/* Custom Metadata, Preface & EPUB Cover */}
-          <div className="p-4 rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#F5F1E8]/60 dark:bg-[#101311] space-y-3.5">
-            <div className="text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+          <div className="p-4 rounded-xl border border-[var(--line)] bg-[#F5F1E8]/60 dark:bg-[#101311] space-y-3.5">
+            <div className="text-xs font-semibold text-[var(--ink)]">
               Tùy biến thông tin sách &amp; Lời tựa
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] text-[#6B655E] dark:text-[#9D978E] mb-1">
+                <label className="block text-[11px] text-[var(--muted)] mb-1">
                   Biên dịch / Chuyển ngữ
                 </label>
                 <input
@@ -367,11 +367,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   value={translatorName}
                   onChange={(e) => setTranslatorName(e.target.value)}
                   placeholder="VD: Vân Mặc Các"
-                  className="w-full px-3 py-1.5 text-xs rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                  className="w-full px-3 py-1.5 text-xs rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="block text-[11px] text-[#6B655E] dark:text-[#9D978E] mb-1">
+                <label className="block text-[11px] text-[var(--muted)] mb-1">
                   Lời giới thiệu / Lời tựa đầu sách (tùy chọn)
                 </label>
                 <textarea
@@ -379,35 +379,35 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   value={preface}
                   onChange={(e) => setPreface(e.target.value)}
                   placeholder="Thêm lời nói đầu, ghi chú dịch giả hoặc giới thiệu bối cảnh tu luyện..."
-                  className="w-full px-3 py-1.5 text-xs rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                  className="w-full px-3 py-1.5 text-xs rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                 />
               </div>
             </div>
 
             {format === 'epub' && (
-              <div className="pt-2 border-t border-[#E5DFD3] dark:border-[#242826] flex flex-wrap items-center justify-between gap-3">
+              <div className="pt-2 border-t border-[var(--line)] flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   {coverDataUrl ? (
                     <img
                       src={coverDataUrl}
                       alt="Ảnh bìa EPUB"
-                      className="w-12 h-18 object-cover rounded border border-[#D6CFC2] dark:border-[#2B302E] shrink-0"
+                      className="w-12 h-18 object-cover rounded border border-[var(--line-2)] shrink-0"
                     />
                   ) : (
-                    <div className="w-12 h-18 rounded border border-dashed border-[#D6CFC2] dark:border-[#2B302E] flex items-center justify-center text-[#8C867E] shrink-0">
+                    <div className="w-12 h-18 rounded border border-dashed border-[var(--line-2)] flex items-center justify-center text-[#8C867E] shrink-0">
                       <ImageIcon className="w-4 h-4" />
                     </div>
                   )}
 
                   <div className="space-y-1">
-                    <div className="text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                    <div className="text-xs font-medium text-[var(--ink)]">
                       Ảnh bìa EPUB (tùy chọn)
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                       <button
                         type="button"
                         onClick={() => coverInputRef.current?.click()}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] cursor-pointer"
                       >
                         <Upload className="w-3 h-3" />
                         <span>Tải ảnh bìa</span>
@@ -424,7 +424,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                             )
                           )
                         }
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#2C5E4F]/35 text-[#2C5E4F] dark:text-[#6EE7B7] cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--accent)]/35 text-[var(--accent-text)] cursor-pointer"
                       >
                         <Sparkles className="w-3 h-3" />
                         <span>Bìa Tuyên Chỉ</span>
@@ -441,7 +441,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                             )
                           )
                         }
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--line-2)] text-[var(--muted)] cursor-pointer"
                       >
                         <span>Bìa Mặc Thạch</span>
                       </button>
@@ -477,13 +477,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           </div>
 
           {/* Options */}
-          <div className="space-y-2 pt-1 text-xs text-[#57524C] dark:text-[#A8A29B]">
+          <div className="space-y-2 pt-1 text-xs text-[var(--muted)]">
             <label className="flex items-center gap-2 cursor-pointer">
               <input
                 type="checkbox"
                 checked={cleanBeforeExport}
                 onChange={(e) => setCleanBeforeExport(e.target.checked)}
-                className="rounded accent-[#2C5E4F]"
+                className="rounded accent-[var(--accent)]"
               />
               <span>Chuẩn hóa dấu câu CJK &amp; bỏ ngoặc chú thích Hán tự khi xuất</span>
             </label>
@@ -492,7 +492,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 type="checkbox"
                 checked={includeBilingualRaw}
                 onChange={(e) => setIncludeBilingualRaw(e.target.checked)}
-                className="rounded accent-[#2C5E4F]"
+                className="rounded accent-[var(--accent)]"
               />
               <span>Kèm bản gốc tiếng Trung cuối mỗi chương (Song ngữ)</span>
             </label>
@@ -501,29 +501,29 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 type="checkbox"
                 checked={includeRawFallback}
                 onChange={(e) => setIncludeRawFallback(e.target.checked)}
-                className="rounded accent-[#2C5E4F]"
+                className="rounded accent-[var(--accent)]"
               />
               <span>Giữ lại bản Raw đối với chương chưa được dịch</span>
             </label>
           </div>
 
           {errorMsg && (
-            <div className="px-3 py-2 text-xs rounded-lg border border-[#9A3412]/30 bg-[#9A3412]/5 text-[#9A3412] dark:text-[#FCA5A5]">
+            <div className="px-3 py-2 text-xs rounded-lg border border-[#9A3412]/30 bg-[#9A3412]/5 text-[var(--bad)]">
               {errorMsg}
             </div>
           )}
         </div>
 
-        <div className="px-6 py-4 flex items-center justify-between border-t border-[#E5DFD3] dark:border-[#242826] bg-[#F5F1E8]/60 dark:bg-[#101311]">
-          <span className="text-xs text-[#6B655E] dark:text-[#9D978E] tabular-nums">
-            Sẵn sàng xuất: <strong className="text-[#1C1917] dark:text-[#EAE6DF]">{exportableCount}</strong> chương
+        <div className="px-6 py-4 flex items-center justify-between border-t border-[var(--line)] bg-[#F5F1E8]/60 dark:bg-[#101311]">
+          <span className="text-xs text-[var(--muted)] tabular-nums">
+            Sẵn sàng xuất: <strong className="text-[var(--ink)]">{exportableCount}</strong> chương
           </span>
 
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] cursor-pointer"
+              className="px-4 py-2 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--muted)] cursor-pointer"
             >
               Hủy
             </button>
@@ -531,7 +531,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               type="button"
               disabled={exporting || exportableCount === 0}
               onClick={handleExport}
-              className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] disabled:opacity-45 dark:bg-[#4D8B76] dark:text-[#0D0F0E] whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-medium rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] disabled:opacity-45 dark:bg-[#4D8B76]  whitespace-nowrap cursor-pointer"
             >
               {exporting ? (
                 <>

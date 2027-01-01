@@ -214,11 +214,15 @@ function extractResponsesText(payload: Record<string, unknown>): string {
 function buildXingchiHeaders(
   token: string,
   httpHeaders?: Record<string, string>,
-  includeJsonContentType = true
+  includeJsonContentType = true,
+  acceptEventStream = false
 ): Record<string, string> {
   const headers: Record<string, string> = {};
   if (includeJsonContentType) {
     headers['Content-Type'] = 'application/json';
+  }
+  if (acceptEventStream) {
+    headers['Accept'] = 'text/event-stream';
   }
   headers['Authorization'] = `Bearer ${token}`;
 
@@ -248,11 +252,12 @@ function buildXingchiHeaders(
   return headers;
 }
 
-function extractSseText(rawText: string): { text: string; error?: string } {
+function extractSseText(rawText: string): { text: string; error?: string; incompleteReason?: string } {
   const lines = rawText.split(/\r?\n/);
   const deltas: string[] = [];
   let completedText = '';
   let sseError = '';
+  let incompleteReason = '';
 
   for (const line of lines) {
     const trimmed = line.trim();
@@ -269,6 +274,28 @@ function extractSseText(rawText: string): { text: string; error?: string } {
         if (typeof errObj.message === 'string' && errObj.message) {
           sseError = errObj.message;
         }
+      } else if (evtType === 'response.failed' && evt.response && typeof evt.response === 'object') {
+        const resp = evt.response as Record<string, unknown>;
+        const errObj = resp.error as Record<string, unknown> | undefined;
+        if (errObj && typeof errObj.message === 'string' && errObj.message) {
+          sseError = errObj.message;
+        } else if (!sseError) {
+          sseError = 'Upstream trả về trạng thái response.failed.';
+        }
+      }
+
+      if (evtType === 'response.incomplete' && evt.response && typeof evt.response === 'object') {
+        const resp = evt.response as Record<string, unknown>;
+        const details = resp.incomplete_details as Record<string, unknown> | undefined;
+        if (details && typeof details.reason === 'string' && details.reason) {
+          incompleteReason = details.reason;
+        } else if (!incompleteReason) {
+          incompleteReason = 'incomplete';
+        }
+        const extracted = extractResponsesText(resp);
+        if (extracted && !completedText) {
+          completedText = extracted;
+        }
       }
 
       if (evtType === 'response.output_text.delta' && typeof evt.delta === 'string') {
@@ -276,7 +303,12 @@ function extractSseText(rawText: string): { text: string; error?: string } {
       } else if (evtType === 'response.output_text.done' && typeof evt.text === 'string' && !completedText) {
         completedText = evt.text;
       } else if (evtType === 'response.completed' && evt.response && typeof evt.response === 'object') {
-        const extracted = extractResponsesText(evt.response as Record<string, unknown>);
+        const resp = evt.response as Record<string, unknown>;
+        const details = resp.incomplete_details as Record<string, unknown> | undefined;
+        if (details && typeof details.reason === 'string' && details.reason && !incompleteReason) {
+          incompleteReason = details.reason;
+        }
+        const extracted = extractResponsesText(resp);
         if (extracted) {
           completedText = extracted;
         }
@@ -295,6 +327,7 @@ function extractSseText(rawText: string): { text: string; error?: string } {
   return {
     text: completedText || deltas.join(''),
     error: sseError || undefined,
+    incompleteReason: incompleteReason || undefined,
   };
 }
 
@@ -466,6 +499,7 @@ async function xingchiHttpRequest(
     headers: Record<string, string>;
     body?: string;
     timeoutMs?: number;
+    headerTimeoutMs?: number;
   }
 ): Promise<UpstreamHttpResponse> {
   const timeoutMs = options.timeoutMs ?? 45000;
@@ -487,8 +521,10 @@ async function xingchiHttpRequest(
   for (const ip of attempts) {
     const remainingMs = deadline - Date.now();
     if (remainingMs < 2000) break;
-    // Fast failover (8s) ONLY before response headers arrive; once streaming starts, grant full remaining budget
-    const headerTimeoutMs = attempts.length > 1 ? Math.min(remainingMs, 8000) : remainingMs;
+    // Allow generous TTFB before CDN IP failover so slow reasoning/stream models aren't duplicated
+    const maxHeaderWait = options.headerTimeoutMs ?? 14000;
+    const headerTimeoutMs =
+      attempts.length > 1 ? Math.min(remainingMs, maxHeaderWait) : remainingMs;
     try {
       return await singleHttpsRequest(
         parsed,
@@ -904,6 +940,8 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
       baseUrl?: string;
       model?: string;
       wireApi?: 'responses' | 'chat';
+      stream?: boolean;
+      reasoningEffort?: 'auto' | 'none' | 'minimal' | 'low' | 'medium';
       bearerToken?: string;
       apiKeys?: string[];
       startIndex?: number;
@@ -917,6 +955,8 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
       baseUrl = 'https://api.xingchiapi.com/v1',
       model = 'gpt-6.1-sol',
       wireApi = 'responses',
+      stream: requestedStream,
+      reasoningEffort = 'auto',
       bearerToken,
       apiKeys = [],
       startIndex = 0,
@@ -969,24 +1009,42 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
       ? 'chat'
       : 'responses';
 
+    const ALLOWED_REASONING = new Set(['none', 'minimal', 'low', 'medium']);
+    const normalizedReasoning =
+      typeof reasoningEffort === 'string' && ALLOWED_REASONING.has(reasoningEffort)
+        ? reasoningEffort
+        : '';
+    // Default stream=true on xingchiapi.com because Xingchi rejects non-streaming calls with HTTP 403
+    let preferStream = isXingchiHost ? requestedStream !== false : Boolean(requestedStream);
+    let allowReasoningParam = Boolean(normalizedReasoning);
+
     const attempts: KeyAttempt[] = [];
     let lastStatus = 429;
     let lastErrorMessage = 'Tất cả XingchiAPI Key trong danh sách đều đã hết quota hoặc gặp lỗi.';
     let lastClassified: ClassifiedAiError | null = null;
+    let groupModelRetryCount = 0;
 
     const prioritizedXingchiKeys = prioritizeHealthyKeys('xingchi', orderedKeys);
-    for (const candidate of prioritizedXingchiKeys) {
+    for (let keyIdx = 0; keyIdx < prioritizedXingchiKeys.length; keyIdx++) {
+      const candidate = prioritizedXingchiKeys[keyIdx];
+      const hasMoreKeys = keyIdx < prioritizedXingchiKeys.length - 1;
       const remainingMs = deadline - Date.now();
       if (remainingMs < 4000) {
         lastStatus = 504;
         lastErrorMessage = `Hết thời gian chờ khi gọi XingchiAPI (${model}).`;
         break;
       }
-      const perAttemptTimeoutMs = Math.max(8000, Math.min(26000, remainingMs - 2000));
-      const headers = buildXingchiHeaders(candidate.key, httpHeaders, true);
+      const perAttemptTimeoutMs = Math.max(8000, Math.min(42000, remainingMs - 2000));
       const attemptStartedAt = Date.now();
 
-      const tryResponsesEndpoint = async (useListInput: boolean, stream: boolean) => {
+      const buildHeadersForMode = (useStream: boolean) =>
+        buildXingchiHeaders(candidate.key, httpHeaders, true, useStream);
+
+      const tryResponsesEndpoint = async (
+        useListInput: boolean,
+        useStream: boolean,
+        includeReasoning: boolean
+      ) => {
         const inputPayload = useListInput
           ? [
               {
@@ -997,42 +1055,65 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
             ]
           : prompt;
 
+        const payload: Record<string, unknown> = {
+          model,
+          instructions: systemInstruction || undefined,
+          input: inputPayload,
+          store: false,
+          ...(useStream ? { stream: true } : {}),
+          ...(includeReasoning && normalizedReasoning
+            ? { reasoning: { effort: normalizedReasoning } }
+            : {}),
+        };
+
         return xingchiHttpRequest(`${cleanBase}/responses`, {
           method: 'POST',
-          headers,
-          body: JSON.stringify({
-            model,
-            instructions: systemInstruction || undefined,
-            input: inputPayload,
-            store: false,
-            ...(stream ? { stream: true } : {}),
-          }),
-          timeoutMs: perAttemptTimeoutMs,
+          headers: buildHeadersForMode(useStream),
+          body: JSON.stringify(payload),
+          timeoutMs: Math.max(8000, Math.min(42000, deadline - Date.now() - 1500)),
+          headerTimeoutMs: 14000,
         });
       };
 
-      const tryChatEndpoint = async () => {
+      const tryChatEndpoint = async (useStream: boolean, includeReasoning: boolean) => {
         const messages = [
           ...(systemInstruction ? [{ role: 'system', content: systemInstruction }] : []),
           { role: 'user', content: prompt },
         ];
+        const payload: Record<string, unknown> = {
+          model,
+          messages,
+          ...(useStream ? { stream: true } : {}),
+          ...(includeReasoning && normalizedReasoning
+            ? { reasoning_effort: normalizedReasoning }
+            : {}),
+        };
         return xingchiHttpRequest(`${cleanBase}/chat/completions`, {
           method: 'POST',
-          headers,
-          body: JSON.stringify({
-            model,
-            messages,
-          }),
-          timeoutMs: perAttemptTimeoutMs,
+          headers: buildHeadersForMode(useStream),
+          body: JSON.stringify(payload),
+          timeoutMs: Math.max(8000, Math.min(42000, deadline - Date.now() - 1500)),
+          headerTimeoutMs: 14000,
         });
       };
 
+      const isStreamRequiredError = (status: number, text: string) =>
+        (status === 400 || status === 403) &&
+        /stream|流式|非流式|同步调用|non[- ]?stream/i.test(text);
+
+      const isReasoningParamError = (status: number, text: string) =>
+        status === 400 &&
+        allowReasoningParam &&
+        /reasoning|effort|unknown.*param|unsupported.*param|unrecognized/i.test(text);
+
       let upstream: UpstreamHttpResponse;
       try {
+        let usedStream = preferStream;
+        let usedListInput = true;
         upstream =
           effectiveWireApi === 'chat'
-            ? await tryChatEndpoint()
-            : await tryResponsesEndpoint(true, false);
+            ? await tryChatEndpoint(usedStream, allowReasoningParam)
+            : await tryResponsesEndpoint(usedListInput, usedStream, allowReasoningParam);
 
         if (
           !upstream.ok &&
@@ -1041,16 +1122,32 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
             upstream.status === 404 ||
             upstream.status === 405)
         ) {
-          upstream = await tryResponsesEndpoint(true, false);
+          usedListInput = true;
+          upstream = await tryResponsesEndpoint(usedListInput, usedStream, allowReasoningParam);
         }
 
-        if (!upstream.ok && upstream.status === 400) {
-          const errPreview = upstream.text;
-          if (/stream/i.test(errPreview)) {
-            upstream = await tryResponsesEndpoint(true, true);
-          } else if (/input/i.test(errPreview)) {
-            upstream = await tryResponsesEndpoint(false, false);
-          }
+        // Graceful fallback if upstream rejects reasoning parameter with HTTP 400
+        if (!upstream.ok && isReasoningParamError(upstream.status, upstream.text)) {
+          allowReasoningParam = false;
+          upstream =
+            effectiveWireApi === 'chat' && !isXingchiHost
+              ? await tryChatEndpoint(usedStream, false)
+              : await tryResponsesEndpoint(usedListInput, usedStream, false);
+        }
+
+        // Auto-retry with stream=true for BOTH HTTP 400 and HTTP 403 (handles Chinese policy errors)
+        if (!upstream.ok && !usedStream && isStreamRequiredError(upstream.status, upstream.text)) {
+          usedStream = true;
+          preferStream = true;
+          upstream =
+            effectiveWireApi === 'chat' && !isXingchiHost
+              ? await tryChatEndpoint(true, allowReasoningParam)
+              : await tryResponsesEndpoint(usedListInput, true, allowReasoningParam);
+        }
+
+        if (!upstream.ok && upstream.status === 400 && /input/i.test(upstream.text) && usedListInput) {
+          usedListInput = false;
+          upstream = await tryResponsesEndpoint(false, usedStream, allowReasoningParam);
         }
 
         if (
@@ -1059,13 +1156,17 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
           effectiveWireApi === 'responses' &&
           (upstream.status === 404 || upstream.status === 405)
         ) {
-          const chatAttempt = await tryChatEndpoint();
+          const chatAttempt = await tryChatEndpoint(usedStream, allowReasoningParam);
           if (chatAttempt.ok || !/\/v1\/responses|Responses API/i.test(chatAttempt.text)) {
             upstream = chatAttempt;
           }
         }
       } catch (networkErr) {
         const msg = networkErr instanceof Error ? networkErr.message : String(networkErr);
+        const classified = classifyXingchiErrorDetailed(502, msg);
+        lastClassified = classified;
+        lastStatus = classified.httpStatus;
+        lastErrorMessage = classified.rawDetail;
         attempts.push({
           keyId: candidate.keyId,
           index: candidate.vaultIndex,
@@ -1075,9 +1176,20 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
           message: msg.slice(0, 180),
           latencyMs: Date.now() - attemptStartedAt,
         });
+        // Rotate to next key on transient network/timeout error if enough time budget remains
+        if (hasMoreKeys && deadline - Date.now() > 6000) {
+          continue;
+        }
         if (!bypassDb) await recordVaultAttemptsSafe('xingchi', attempts);
-        res.status(502).json({
-          error: msg,
+        res.status(classified.httpStatus === 504 ? 504 : 502).json({
+          error: formatStandardizedErrorMessage({
+            provider: 'XINGCHI',
+            model,
+            classified,
+            attemptsCount: attempts.length,
+            summary: summarizeAttempts(attempts),
+          }),
+          errorCode: classified.code,
           keyAttempts: attempts,
         });
         return;
@@ -1086,12 +1198,21 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
       const rawText = upstream.text;
       const contentType = upstream.contentType;
       const latencyMs = Date.now() - attemptStartedAt;
+      const isSsePayload =
+        contentType.includes('text/event-stream') || /^event:\s|^data:\s/m.test(rawText);
 
-      if (contentType.includes('text/event-stream') || /^event:\s|^data:\s/m.test(rawText)) {
+      if (isSsePayload) {
         const sse = extractSseText(rawText);
-        if (!upstream.ok || sse.error) {
-          const errMsg = sse.error || `XingchiAPI lỗi HTTP ${upstream.status}`;
-          const classified = classifyXingchiErrorDetailed(upstream.ok ? 502 : upstream.status, errMsg);
+        if (!upstream.ok || sse.error || !sse.text.trim()) {
+          const errMsg =
+            sse.error ||
+            (!upstream.ok
+              ? `XingchiAPI lỗi HTTP ${upstream.status}`
+              : sse.incompleteReason
+              ? `Luồng SSE kết thúc sớm (${sse.incompleteReason}), chưa nhận được bản dịch.`
+              : 'Luồng SSE trả về nội dung rỗng.');
+          const effectiveStatus = upstream.ok ? 502 : upstream.status;
+          const classified = classifyXingchiErrorDetailed(effectiveStatus, errMsg);
           lastClassified = classified;
           lastStatus = classified.httpStatus;
           lastErrorMessage = classified.rawDetail;
@@ -1113,6 +1234,15 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
               ? { rateLimited: true, retryDelayMs: classified.retryDelayMs || 35_000 }
               : {}),
           });
+          if (
+            classified.code === 'MODEL_UNAVAILABLE' &&
+            /in this group|configured account/i.test(classified.rawDetail) &&
+            groupModelRetryCount < 1 &&
+            hasMoreKeys
+          ) {
+            groupModelRetryCount++;
+            continue;
+          }
           if (classified.stopRotation) break;
           continue;
         }
@@ -1176,11 +1306,41 @@ export async function handleXingchiRequest(req: ApiRequestLike, res: ApiResponse
             ? { rateLimited: true, retryDelayMs: classified.retryDelayMs || 35_000 }
             : {}),
         });
+        if (
+          classified.code === 'MODEL_UNAVAILABLE' &&
+          /in this group|configured account/i.test(classified.rawDetail) &&
+          groupModelRetryCount < 1 &&
+          hasMoreKeys
+        ) {
+          groupModelRetryCount++;
+          continue;
+        }
         if (classified.stopRotation) break;
         continue;
       }
 
       const text = jsonOk ? extractResponsesText(parsed) : rawText;
+      if (!text.trim()) {
+        const classified = classifyXingchiErrorDetailed(
+          502,
+          'XingchiAPI trả về phản hồi 200 nhưng nội dung rỗng.'
+        );
+        lastClassified = classified;
+        lastStatus = classified.httpStatus;
+        lastErrorMessage = classified.rawDetail;
+        attempts.push({
+          keyId: candidate.keyId,
+          index: candidate.vaultIndex,
+          maskedKey: maskApiKey(candidate.key),
+          source: candidate.source,
+          status: 'error',
+          message: classified.rawDetail,
+          latencyMs,
+        });
+        if (hasMoreKeys && perAttemptTimeoutMs >= 8000) continue;
+        break;
+      }
+
       clearServerKeyCooldown('xingchi', candidate.key);
       attempts.push({
         keyId: candidate.keyId,

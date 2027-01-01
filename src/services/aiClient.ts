@@ -69,7 +69,7 @@ export interface DbKeyVaultState {
   } | null;
 }
 
-export const DEFAULT_XINGCHI_MODELS = ['gpt-6.1-sol', 'gpt-6.3-astra'] as const;
+export const DEFAULT_XINGCHI_MODELS = ['gpt-6.1-sol'] as const;
 export const DEFAULT_INDEX_TRANSLATE_BASE_URL = 'https://index-translate.bilibili.com/v1';
 export const DEFAULT_INDEX_TRANSLATE_MODEL = 'Index-Translate-35B-A3B';
 export const DEFAULT_INDEX_TRANSLATE_CHUNK_CHARS = 350;
@@ -755,6 +755,8 @@ export async function saveDbAiSettings(config: AIConfig): Promise<void> {
           wireApi: config.xingchi.wireApi,
           httpHeaders: config.xingchi.httpHeaders,
           discoveredModels: config.xingchi.discoveredModels,
+          stream: config.xingchi.stream ?? true,
+          reasoningEffort: config.xingchi.reasoningEffort ?? 'auto',
         },
         indexTranslate: normalizeIndexTranslateConfig(config.indexTranslate),
         freeOpenAI: buildNonSecretFreeOpenAISettings(config.freeOpenAI),
@@ -1870,6 +1872,8 @@ async function callXingchiWithModel(
       baseUrl: config.xingchi.baseUrl,
       model: modelName,
       wireApi: config.xingchi.wireApi,
+      stream: config.xingchi.stream ?? true,
+      reasoningEffort: config.xingchi.reasoningEffort ?? 'auto',
       bearerToken:
         !useLocalFastPath && !hasDbXingchiKeys && dispatch.keys.length === 0
           ? config.xingchi.bearerToken

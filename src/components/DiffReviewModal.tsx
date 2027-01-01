@@ -39,15 +39,15 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4">
-      <div className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-xl border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] shadow-2xl overflow-hidden">
+      <div className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-xl border border-[var(--line-2)] bg-[var(--card)] shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-[#E3DDD1] dark:border-[#232725] flex items-start justify-between gap-4">
+        <div className="px-6 py-4 border-b border-[var(--line)] flex items-start justify-between gap-4">
           <div className="space-y-1 min-w-0">
-            <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[#2C5E4F] dark:text-[#6EE7B7]">
+            <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent-text)]">
               <GitCompare className="w-3.5 h-3.5" />
               <span>Đối Chiếu Thay Đổi Trước Khi Ghi Đè</span>
             </div>
-            <h2 className="font-display text-2xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+            <h2 className="font-display text-2xl font-semibold text-[var(--ink)]">
               {title}
             </h2>
             {subtitle && (
@@ -58,15 +58,15 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
             type="button"
             onClick={onReject}
             aria-label="Đóng và giữ bản cũ"
-            className="p-2 rounded-lg text-[#666058] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+            className="p-2 rounded-lg text-[#666058] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Mode & Diff Summary Strip */}
-        <div className="px-6 py-3 border-b border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/70 dark:bg-[#101311] flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="inline-flex items-center p-0.5 rounded-md bg-[#EFEAE0] dark:bg-[#1C201E]">
+        <div className="px-6 py-3 border-b border-[var(--line)] bg-[#F5F1E8]/70 dark:bg-[#101311] flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="inline-flex items-center p-0.5 rounded-md bg-[var(--card-2)]">
             {(
               [
                 { id: 'unified', label: 'Diff gộp nổi bật' },
@@ -80,7 +80,7 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                 onClick={() => setViewMode(tab.id)}
                 className={`px-3 py-1 rounded transition-colors cursor-pointer whitespace-nowrap ${
                   viewMode === tab.id
-                    ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF] font-medium'
+                    ? 'bg-[var(--card)] text-[var(--ink)] font-medium'
                     : 'text-[#666058] dark:text-[#9D978E]'
                 }`}
               >
@@ -90,7 +90,7 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 tabular-nums">
-            <span className="font-medium text-[#2C5E4F] dark:text-[#6EE7B7]">
+            <span className="font-medium text-[var(--accent-text)]">
               +{diff.addedWords} từ thêm
             </span>
             <span aria-hidden="true" className="text-[#8C867E]">
@@ -111,13 +111,13 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-6 py-5">
           {viewMode === 'unified' && (
-            <div className="p-4 rounded-lg border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[15px] leading-[1.8] whitespace-pre-wrap break-words text-[#1C1917] dark:text-[#EAE6DF]">
+            <div className="p-4 rounded-lg border border-[var(--line)] bg-[var(--page)] text-[15px] leading-[1.8] whitespace-pre-wrap break-words text-[var(--ink)]">
               {diff.tokens.map((tok, idx) => {
                 if (tok.type === 'added') {
                   return (
                     <ins
                       key={idx}
-                      className="no-underline bg-[#2C5E4F]/15 dark:bg-[#5B9A84]/25 text-[#1E463A] dark:text-[#A7F3D0] rounded px-0.5"
+                      className="no-underline bg-[var(--accent)]/12 text-[#1E463A] dark:text-[#A7F3D0] rounded px-0.5"
                     >
                       {tok.value}
                     </ins>
@@ -127,7 +127,7 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                   return (
                     <del
                       key={idx}
-                      className="bg-[#9A3412]/12 dark:bg-[#E07A5F]/20 text-[#9A3412] dark:text-[#FCA5A5] line-through rounded px-0.5"
+                      className="bg-[#9A3412]/12 dark:bg-[#E07A5F]/20 text-[var(--bad)] line-through rounded px-0.5"
                     >
                       {tok.value}
                     </del>
@@ -144,15 +144,15 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                 <div className="text-xs font-medium text-[#9A3412] dark:text-[#E07A5F]">
                   Bản cũ đang lưu
                 </div>
-                <div className="p-4 rounded-lg border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/50 dark:bg-[#0D0F0E] text-sm leading-relaxed whitespace-pre-wrap break-words text-[#57524C] dark:text-[#A8A29B] max-h-[52vh] overflow-y-auto">
+                <div className="p-4 rounded-lg border border-[var(--line)] bg-[#F5F1E8]/50  text-sm leading-relaxed whitespace-pre-wrap break-words text-[var(--muted)] max-h-[52vh] overflow-y-auto">
                   {oldText}
                 </div>
               </div>
               <div className="space-y-1.5">
-                <div className="text-xs font-medium text-[#2C5E4F] dark:text-[#6EE7B7]">
+                <div className="text-xs font-medium text-[var(--accent-text)]">
                   Bản mới đề xuất
                 </div>
-                <div className="p-4 rounded-lg border border-[#2C5E4F]/30 dark:border-[#5B9A84]/35 bg-[#FBF9F5] dark:bg-[#0D0F0E] text-sm leading-relaxed whitespace-pre-wrap break-words text-[#1C1917] dark:text-[#EAE6DF] max-h-[52vh] overflow-y-auto">
+                <div className="p-4 rounded-lg border border-[var(--accent)]/30 bg-[var(--page)] text-sm leading-relaxed whitespace-pre-wrap break-words text-[var(--ink)] max-h-[52vh] overflow-y-auto">
                   {editedText}
                 </div>
               </div>
@@ -169,23 +169,23 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                 value={editedText}
                 onChange={(e) => setEditedText(e.target.value)}
                 rows={14}
-                className="w-full p-4 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-sm leading-relaxed text-[#1C1917] dark:text-[#EAE6DF] focus:outline-none focus:border-[#2C5E4F]"
+                className="w-full p-4 rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-sm leading-relaxed text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
               />
             </div>
           )}
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/60 dark:bg-[#101311] flex flex-wrap items-center justify-between gap-3">
+        <div className="px-6 py-4 border-t border-[var(--line)] bg-[#F5F1E8]/60 dark:bg-[#101311] flex flex-wrap items-center justify-between gap-3">
           <span className="text-xs text-[#666058] dark:text-[#9D978E]">
             Chú thích: <span className="text-[#1E463A] dark:text-[#A7F3D0] font-medium">nền ngọc</span> là phần thêm ·{' '}
-            <span className="text-[#9A3412] dark:text-[#FCA5A5] line-through">gạch ngang</span> là phần bỏ
+            <span className="text-[var(--bad)] line-through">gạch ngang</span> là phần bỏ
           </span>
           <div className="flex items-center gap-2.5">
             <button
               type="button"
               onClick={onReject}
-              className="px-4 py-2 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E] whitespace-nowrap cursor-pointer"
+              className="px-4 py-2 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)]  whitespace-nowrap cursor-pointer"
             >
               Giữ bản cũ
             </button>
@@ -193,7 +193,7 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
               type="button"
               disabled={!editedText.trim()}
               onClick={() => onAccept(editedText.trim())}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] dark:bg-[#5B9A84] dark:text-[#0D0F0E] disabled:opacity-45 whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] disabled:opacity-45 whitespace-nowrap cursor-pointer"
             >
               <Check className="w-3.5 h-3.5" />
               <span>{confirmLabel}</span>

@@ -1,21 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
-  BookMarked,
-  BookOpen,
   ChevronRight,
   Cloud,
   HardDriveDownload,
-  Languages,
-  Library,
   Lock,
   Menu,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
-  SearchCheck,
   ShieldCheck,
-  SlidersHorizontal,
   Smartphone,
   Sun,
   X,
@@ -90,6 +84,7 @@ import {
   loadPendingDeleteUndoMeta,
   type OutboxOpExecutors,
   type OutboxSnapshot,
+  removeOutboxChaptersForIds,
   removeOutboxEntriesForNovel,
   removeOutboxEntry,
   resetOutboxRetryTimers,
@@ -133,10 +128,14 @@ import {
 } from './services/chapterRawSource';
 import { AdminLoginModal, type AdminSession } from './components/AdminLoginModal';
 import { BrandMark } from './components/BrandMark';
+import { IconsaxIcon, type IconsaxName } from './components/IconsaxIcon';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 
+const StatsView = lazyWithRetry(() =>
+  import('./components/StatsView').then((m) => ({ default: m.StatsView }))
+);
 const BatchTranslateView = lazyWithRetry(() =>
   import('./components/BatchTranslateView').then((m) => ({ default: m.BatchTranslateView }))
 );
@@ -231,6 +230,8 @@ const DEFAULT_AI_CONFIG: AIConfig = {
       'x-openai-actor-authorization': 'local-image-extension',
     },
     discoveredModels: [...DEFAULT_XINGCHI_MODELS],
+    stream: true,
+    reasoningEffort: 'auto',
   },
   indexTranslate: normalizeIndexTranslateConfig({
     baseUrl: 'https://index-translate.bilibili.com/v1',
@@ -317,6 +318,14 @@ function mergeSavedAIConfig(saved: Partial<AIConfig> | null | undefined): AIConf
           ...DEFAULT_XINGCHI_MODELS,
         ])
       ),
+      stream: typeof saved.xingchi?.stream === 'boolean' ? saved.xingchi.stream : true,
+      reasoningEffort:
+        saved.xingchi?.reasoningEffort === 'none' ||
+        saved.xingchi?.reasoningEffort === 'minimal' ||
+        saved.xingchi?.reasoningEffort === 'low' ||
+        saved.xingchi?.reasoningEffort === 'medium'
+          ? saved.xingchi.reasoningEffort
+          : 'auto',
     },
     indexTranslate: normalizeIndexTranslateConfig({
       ...DEFAULT_AI_CONFIG.indexTranslate,
@@ -602,7 +611,7 @@ export default function App() {
   const canTranslate = isAdmin && hasAdminPermission(adminSession, 'translator');
   const canConfigApi = isAdmin && hasAdminPermission(adminSession, 'api');
   const canManageUsers = isOwner;
-  const canOpenSettingsTab = canConfigApi || canManageUsers;
+  const canOpenSettingsTab = canConfigApi;
   const canOpenGlossaryTab = canEdit || canTranslate;
   const permissionSummaryText = formatPermissionSummary(adminSession);
   const [visitedAdminTabs, setVisitedAdminTabs] = useState<Set<AppView>>(() => new Set());
@@ -649,6 +658,8 @@ export default function App() {
         wireApi: cfg.xingchi.wireApi,
         httpHeaders: cfg.xingchi.httpHeaders,
         discoveredModels: cfg.xingchi.discoveredModels,
+        stream: cfg.xingchi.stream ?? true,
+        reasoningEffort: cfg.xingchi.reasoningEffort ?? 'auto',
       },
       indexTranslate: normalizeIndexTranslateConfig(cfg.indexTranslate),
       freeOpenAI: buildNonSecretFreeOpenAISettings(cfg.freeOpenAI),
@@ -702,6 +713,17 @@ export default function App() {
                 ...DEFAULT_XINGCHI_MODELS,
               ])
             ),
+            stream:
+              typeof mergedSettings?.xingchi?.stream === 'boolean'
+                ? mergedSettings.xingchi.stream
+                : prev.xingchi.stream ?? true,
+            reasoningEffort:
+              mergedSettings?.xingchi?.reasoningEffort === 'none' ||
+              mergedSettings?.xingchi?.reasoningEffort === 'minimal' ||
+              mergedSettings?.xingchi?.reasoningEffort === 'low' ||
+              mergedSettings?.xingchi?.reasoningEffort === 'medium'
+                ? mergedSettings.xingchi.reasoningEffort
+                : prev.xingchi.reasoningEffort ?? 'auto',
           },
           indexTranslate: normalizeIndexTranslateConfig({
             ...prev.indexTranslate,
@@ -1443,6 +1465,8 @@ export default function App() {
         }
         if (v === 'reader' || (!v && nId && cId)) {
           setView('reader');
+        } else if (v === 'stats') {
+          setView('stats');
         } else if (!v || v === 'library') {
           setView('library');
         }
@@ -1613,7 +1637,7 @@ export default function App() {
   };
 
   const isViewAllowed = (targetView: AppView): boolean => {
-    if (targetView === 'library' || targetView === 'reader') return true;
+    if (targetView === 'library' || targetView === 'reader' || targetView === 'stats') return true;
     if (targetView === 'batch' || targetView === 'auditor') return canTranslate;
     if (targetView === 'glossary') return canOpenGlossaryTab;
     if (targetView === 'settings') return canOpenSettingsTab;
@@ -2156,7 +2180,12 @@ export default function App() {
   };
 
   const runOutboxFlush = useCallback(
-    async (options?: { novelId?: string; forceAll?: boolean }) => {
+    async (options?: {
+      novelId?: string;
+      forceAll?: boolean;
+      forceOverwrite?: boolean;
+      skipConflicts?: boolean;
+    }) => {
       if (!isSupabaseConfigured) {
         return {
           syncedCount: 0,
@@ -2182,7 +2211,9 @@ export default function App() {
             isPublished: targetNovel?.isPublished ?? true,
             updatedAt: targetNovel?.updatedAt,
           };
-          return syncChapterDeltasToCloud(userId, meta, batch);
+          return syncChapterDeltasToCloud(userId, meta, batch, {
+            forceOverwrite: options?.forceOverwrite,
+          });
         },
         {
           ...options,
@@ -3763,7 +3794,7 @@ export default function App() {
     id: AppView;
     label: string;
     group: 'read' | 'studio';
-    icon: React.ComponentType<{ className?: string }>;
+    icon: IconsaxName;
     badge?: string | number;
     badgeHot?: boolean;
   }> = [
@@ -3771,20 +3802,26 @@ export default function App() {
       id: 'library',
       label: 'Tàng Kinh Các',
       group: 'read',
-      icon: Library,
+      icon: 'archive-book',
       badge: novels.length > 0 ? novels.length : undefined,
     },
     {
       id: 'reader',
       label: 'Đọc Truyện',
       group: 'read',
-      icon: BookOpen,
+      icon: 'book-open',
+    },
+    {
+      id: 'stats',
+      label: 'Thống Kê & Quản Lý',
+      group: 'read',
+      icon: 'chart-2',
     },
     {
       id: 'batch',
       label: 'Dịch Hàng Loạt',
       group: 'studio',
-      icon: Languages,
+      icon: 'translate',
       badge: (() => {
         const untranslated = novels.reduce(
           (acc, n) => acc + n.chapters.filter((c) => !c.translatedText.trim()).length,
@@ -3798,25 +3835,25 @@ export default function App() {
       id: 'auditor',
       label: 'Rà Soát Hán Tự',
       group: 'studio',
-      icon: SearchCheck,
+      icon: 'search-status',
     },
     {
       id: 'glossary',
       label: 'Từ Điển Thuật Ngữ',
       group: 'studio',
-      icon: BookMarked,
+      icon: 'book-saved',
       badge: glossary.length > 0 ? glossary.length : undefined,
     },
     {
       id: 'settings',
-      label: canConfigApi ? 'Cấu Hình AI' : 'Phân Quyền',
+      label: 'Cấu Hình AI',
       group: 'studio',
-      icon: SlidersHorizontal,
+      icon: 'setting-4',
     },
   ];
 
   const navLinks = allNavLinks.filter((item) => {
-    if (item.id === 'library' || item.id === 'reader') return true;
+    if (item.id === 'library' || item.id === 'reader' || item.id === 'stats') return true;
     if (item.id === 'batch' || item.id === 'auditor') return canTranslate;
     if (item.id === 'glossary') return canOpenGlossaryTab;
     if (item.id === 'settings') return canOpenSettingsTab;
@@ -3929,14 +3966,13 @@ export default function App() {
               )}
               {readGroupLinks.map((item) => {
                 const active = view === item.id;
-                const Icon = item.icon;
                 return (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => handleNavClick(item.id)}
                     title={sidebarCollapsed ? item.label : undefined}
-                    className={`relative w-full h-11 rounded-[11px] flex items-center gap-3 transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`relative w-full h-11 rounded-[11px] flex items-center gap-3 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--side-pill)]/70 ${
                       sidebarCollapsed ? 'lg:justify-center lg:px-0 px-3' : 'px-3'
                     } ${
                       active
@@ -3944,7 +3980,11 @@ export default function App() {
                         : 'text-[var(--side-ink)]/90 hover:bg-[var(--side-hover)] font-medium'
                     }`}
                   >
-                    <Icon className="w-[18px] h-[18px] shrink-0" />
+                    <IconsaxIcon
+                      name={item.icon}
+                      variant={active ? 'bold' : 'linear'}
+                      className="w-[18px] h-[18px] shrink-0"
+                    />
                     <span
                       className={`flex-1 text-left text-[13.5px] truncate ${
                         sidebarCollapsed ? 'lg:hidden' : ''
@@ -3958,7 +3998,7 @@ export default function App() {
                           sidebarCollapsed ? 'lg:hidden' : ''
                         } ${
                           active
-                            ? 'bg-[#203924]/12 text-[#203924]'
+                            ? 'bg-[var(--side-pill-ink)]/12 text-[var(--side-pill-ink)]'
                             : 'bg-white/[0.14] text-[var(--side-ink)]'
                         }`}
                       >
@@ -3982,14 +4022,13 @@ export default function App() {
                 )}
                 {studioGroupLinks.map((item) => {
                   const active = view === item.id;
-                  const Icon = item.icon;
                   return (
                     <button
                       key={item.id}
                       type="button"
                       onClick={() => handleNavClick(item.id)}
                       title={sidebarCollapsed ? item.label : undefined}
-                      className={`relative w-full h-11 rounded-[11px] flex items-center gap-3 transition-colors cursor-pointer whitespace-nowrap ${
+                      className={`relative w-full h-11 rounded-[11px] flex items-center gap-3 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--side-pill)]/70 ${
                         sidebarCollapsed ? 'lg:justify-center lg:px-0 px-3' : 'px-3'
                       } ${
                         active
@@ -3997,7 +4036,11 @@ export default function App() {
                           : 'text-[var(--side-ink)]/90 hover:bg-[var(--side-hover)] font-medium'
                       }`}
                     >
-                      <Icon className="w-[18px] h-[18px] shrink-0" />
+                      <IconsaxIcon
+                        name={item.icon}
+                        variant={active ? 'bold' : 'linear'}
+                        className="w-[18px] h-[18px] shrink-0"
+                      />
                       <span
                         className={`flex-1 text-left text-[13.5px] truncate ${
                           sidebarCollapsed ? 'lg:hidden' : ''
@@ -4011,9 +4054,9 @@ export default function App() {
                             sidebarCollapsed ? 'lg:hidden' : ''
                           } ${
                             active
-                              ? 'bg-[#203924]/12 text-[#203924]'
+                              ? 'bg-[var(--side-pill-ink)]/12 text-[var(--side-pill-ink)]'
                               : item.badgeHot
-                              ? 'bg-[#e8e5d4] text-[#203924]'
+                              ? 'bg-[var(--side-pill)] text-[var(--side-pill-ink)]'
                               : 'bg-white/[0.14] text-[var(--side-ink)]'
                           }`}
                         >
@@ -4157,7 +4200,7 @@ export default function App() {
                   className="hidden sm:inline-flex items-center gap-2.5 h-10 pl-1.5 pr-4 rounded-full bg-[var(--card)] border border-[var(--line)] hover:border-[var(--line-2)] shadow-xs text-[13px] font-semibold text-[var(--ink)] max-w-[300px] transition-colors cursor-pointer"
                 >
                   <span className="w-7 h-7 rounded-full bg-[var(--card-3)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
-                    <BookOpen className="w-3.5 h-3.5" />
+                    <IconsaxIcon name="book-open" className="w-3.5 h-3.5" />
                   </span>
                   <span className="truncate">{activeNovelObj.title}</span>
                   <span className="text-[11.5px] font-medium text-[var(--muted)] tabular-nums shrink-0">
@@ -4363,6 +4406,62 @@ export default function App() {
               hydratingNovelId === activeNovelId ? hydratingNovelProgress : null
             }
             />
+          </AppErrorBoundary>
+        )}
+
+        {view === 'stats' && (
+          <AppErrorBoundary scopeLabel="trang thống kê và quản lý" onGoHome={() => setView('library')}>
+            <React.Suspense fallback={<LazyViewFallback />}>
+              <StatsView
+                novels={novels}
+                glossaryCount={glossary.length}
+                isAdmin={canEdit}
+                canTranslate={canTranslate}
+                canConfigApi={canConfigApi}
+                canManageUsers={canManageUsers}
+                isSupabaseConfigured={isSupabaseConfigured}
+                cloudStatusText={cloudStatusText}
+                aiSummary={`${primaryProviderLabel} · ${aiConfig.primarySlot.model || 'Chưa chọn model'}`}
+                rawUpdateMap={rawUpdateMap}
+                onNavigateView={(targetView) => navigateToView(targetView)}
+                onSelectNovelToRead={(nId) => {
+                  const n = novels.find((x) => x.id === nId);
+                  const cid = n?.chapters[0]?.id || '';
+                  if (!cid) {
+                    void ensureNovelTocLoaded(nId);
+                  }
+                  handleSelectChapter(nId, cid, 'reader');
+                }}
+                onOpenBatchNovel={canTranslate ? handleOpenBatchForNovel : undefined}
+                onOpenAddChapter={
+                  canEdit
+                    ? (nId) => {
+                        setModalDefaultNovelId(nId);
+                        setModalDefaultTab('bulk');
+                        setIsNewModalOpen(true);
+                      }
+                    : undefined
+                }
+                onOpenNewNovel={
+                  canEdit
+                    ? () => {
+                        setModalDefaultNovelId(undefined);
+                        setModalDefaultTab(undefined);
+                        setIsNewModalOpen(true);
+                      }
+                    : undefined
+                }
+                onOpenCloudSync={canEdit ? () => setIsCloudOpen(true) : undefined}
+                onOpenBackup={canEdit ? () => setIsBackupOpen(true) : undefined}
+                onOpenRawSource={
+                  canEdit && isSupabaseConfigured ? () => setIsRawSourceOpen(true) : undefined
+                }
+                onCheckRawUpdates={
+                  isSupabaseConfigured ? () => void handleCheckRawUpdates(true) : undefined
+                }
+                checkingRawUpdates={checkingRawUpdates}
+              />
+            </React.Suspense>
           </AppErrorBoundary>
         )}
 
@@ -4755,7 +4854,7 @@ export default function App() {
 
         {canOpenSettingsTab && (view === 'settings' || visitedAdminTabs.has('settings')) && (
           <div className={view === 'settings' ? '[contain:layout_style]' : 'hidden'}>
-            <AppErrorBoundary scopeLabel="Cấu hình AI & phân quyền" onGoHome={() => setView('library')}>
+            <AppErrorBoundary scopeLabel="Cấu hình AI" onGoHome={() => setView('library')}>
               <React.Suspense fallback={<LazyViewFallback />}>
                 <AISettingsView
               isActive={view === 'settings'}
@@ -4767,23 +4866,22 @@ export default function App() {
               dbVaultLoading={dbVaultLoading}
               onRefreshDbVault={refreshDbKeyVault}
               canConfigApi={canConfigApi}
-              canManageUsers={canManageUsers}
                 />
               </React.Suspense>
             </AppErrorBoundary>
           </div>
         )}
 
-        {!isAdmin && view !== 'library' && view !== 'reader' && (
+        {!isAdmin && view !== 'library' && view !== 'reader' && view !== 'stats' && (
           <div className="mx-auto max-w-xl px-6 py-20 text-center space-y-5">
-            <div className="inline-flex items-center justify-center w-12 h-12 rounded-md border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8] dark:bg-[#141715] text-[#2C5E4F] dark:text-[#5B9A84]">
+            <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl border border-[var(--line-2)] bg-[var(--card-2)] text-[var(--accent-text)]">
               <Lock className="w-5 h-5" />
             </div>
             <div className="space-y-2">
-              <h2 className="font-display text-3xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+              <h2 className="font-display text-3xl font-semibold text-[var(--ink)] text-balance">
                 Khu vực dành riêng cho Quản trị viên
               </h2>
-              <p className="text-sm text-[#57524C] dark:text-[#A8A29B]">
+              <p className="text-sm text-[var(--muted)]">
                 Khi chưa đăng nhập Admin, bạn chỉ có thể truy cập Tàng Kinh Các để chọn truyện và trang Đọc Truyện.
               </p>
             </div>
@@ -4791,14 +4889,14 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setView('library')}
-                className="px-4 py-2 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] cursor-pointer"
+                className="px-4 py-2 text-xs font-semibold rounded-lg border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] hover:bg-[var(--card-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] transition-colors cursor-pointer"
               >
                 Về Tàng Kinh Các
               </button>
               <button
                 type="button"
                 onClick={() => setIsAdminLoginOpen(true)}
-                className="px-4 py-2 text-xs font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] dark:bg-[#5B9A84] dark:text-[#0D0F0E] cursor-pointer"
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--page)] transition-colors cursor-pointer"
               >
                 Đăng nhập Admin
               </button>
@@ -5032,7 +5130,7 @@ export default function App() {
             activeNovelId={activeNovelId}
             glossary={glossary}
             isDark={isDark}
-            onFlushDeltaOutbox={() => runOutboxFlush({ forceAll: true })}
+            onFlushDeltaOutbox={(opts) => runOutboxFlush({ forceAll: true, ...opts })}
             onApplyWorkspace={(nextState) => {
               setNovels(nextState.novels);
               const hydrated = hydrateGlossaryEntries(nextState.glossary);
@@ -5098,6 +5196,15 @@ export default function App() {
               );
               if (activeNovelId === localNovelId && result.targetNovelId !== localNovelId) {
                 setActiveNovelId(result.targetNovelId);
+              }
+              if (Array.isArray(result.syncedChapterIds)) {
+                void removeOutboxChaptersForIds(
+                  localNovelId,
+                  result.syncedChapterIds,
+                  result.syncedAt
+                );
+              } else {
+                void removeOutboxEntriesForNovel(localNovelId);
               }
             }}
             />

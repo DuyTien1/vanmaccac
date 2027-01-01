@@ -179,13 +179,13 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
 
   return (
     <div className="space-y-6">
-      <div className="p-6 rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/60 dark:bg-[#141715] space-y-5">
+      <div className="p-6 rounded-xl border border-[var(--line)] bg-[var(--card-2)]/60 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
-            <h2 className="text-base font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+            <h2 className="text-base font-semibold text-[var(--ink)]">
               Kho API Miễn Phí (Chuẩn OpenAI Chat Completions)
             </h2>
-            <p className="text-xs text-[#6B655E] dark:text-[#9D978E] max-w-2xl leading-relaxed">
+            <p className="text-xs text-[var(--muted)] max-w-2xl leading-relaxed">
               Tích hợp sẵn 6 nền tảng có hạn mức miễn phí tương tự Bilibili Index-Translate (xoay vòng nhiều key,
               tự nghỉ ngắn khi gặp <code className="font-mono-code">429</code>, đổi qua lại vẫn giữ nguyên key của từng nơi).
             </p>
@@ -194,7 +194,7 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
             type="button"
             onClick={onTest}
             disabled={testingProvider}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer disabled:opacity-50"
           >
             {testingProvider ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -206,8 +206,8 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
         </div>
 
         {/* Auto-failover toggle across configured free presets */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg border border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-xs">
-          <label className="inline-flex items-center gap-2 cursor-pointer select-none text-[#1C1917] dark:text-[#EAE6DF]">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg border border-[var(--line)] bg-[var(--page)] text-xs">
+          <label className="inline-flex items-center gap-2 cursor-pointer select-none text-[var(--ink)]">
             <input
               type="checkbox"
               checked={freeCfg.autoRotatePresets !== false}
@@ -220,13 +220,13 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
                   },
                 }))
               }
-              className="accent-[#2C5E4F] w-3.5 h-3.5"
+              className="accent-[var(--accent)] w-3.5 h-3.5"
             />
             <span className="font-medium">
               Tự động xoay sang API miễn phí khác khi gặp lỗi / 429 / 504
             </span>
           </label>
-          <span className="text-[11px] text-[#6B655E] dark:text-[#9D978E] tabular-nums">
+          <span className="text-[11px] text-[var(--muted)] tabular-nums">
             {(() => {
               const readyProviders = FREE_OPENAI_PRESETS.filter((p) => {
                 const keys =
@@ -259,19 +259,19 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
                 onClick={() => handleSelectPreset(preset.id)}
                 className={`text-left p-3 rounded-lg border transition-colors cursor-pointer space-y-1 ${
                   isSelected
-                    ? 'border-[#2C5E4F] bg-[#2C5E4F]/8 dark:border-[#4D8B76] dark:bg-[#2C5E4F]/15'
-                    : 'border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5] dark:bg-[#0D0F0E] hover:border-[#CFC6B8] dark:hover:border-[#343A37]'
+                    ? 'border-[#2C5E4F] bg-[var(--accent)]/8  dark:bg-[var(--accent)]/15'
+                    : 'border-[var(--line)] bg-[var(--page)] hover:border-[#CFC6B8] dark:hover:border-[#343A37]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF] truncate">
+                  <span className="text-xs font-semibold text-[var(--ink)] truncate">
                     {preset.shortName}
                   </span>
                   {isSelected && (
-                    <CheckCircle2 className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#6EE7B7] shrink-0" />
+                    <CheckCircle2 className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
                   )}
                 </div>
-                <div className="text-[10.5px] text-[#6B655E] dark:text-[#9D978E] truncate">
+                <div className="text-[10.5px] text-[var(--muted)] truncate">
                   {preset.badge}
                   {presetKeyCount > 0 ? ` · ${presetKeyCount} key` : ''}
                 </div>
@@ -281,19 +281,19 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
         </div>
 
         {/* Active preset guidance + collapsible detailed guide */}
-        <div className="rounded-lg border border-[#2C5E4F]/25 bg-[#2C5E4F]/5 overflow-hidden">
-          <div className="p-3.5 text-xs leading-relaxed text-[#57524C] dark:text-[#A8A29B] flex flex-wrap items-center justify-between gap-3">
+        <div className="rounded-lg border border-[var(--accent)]/25 bg-[var(--accent)]/5 overflow-hidden">
+          <div className="p-3.5 text-xs leading-relaxed text-[var(--muted)] flex flex-wrap items-center justify-between gap-3">
             <div className="max-w-2xl space-y-0.5">
               <div>
-                <strong className="text-[#1C1917] dark:text-[#EAE6DF]">{activePreset.name}:</strong>{' '}
+                <strong className="text-[var(--ink)]">{activePreset.name}:</strong>{' '}
                 {activePreset.note}
               </div>
-              <div className="text-[11px] text-[#6B655E] dark:text-[#9D978E]">
+              <div className="text-[11px] text-[var(--muted)]">
                 Hạn mức: {activePreset.guide.quotaHint}
                 {activePreset.guide.keyPrefix && (
                   <>
                     {' · '}Định dạng key:{' '}
-                    <code className="font-mono-code text-[#1C1917] dark:text-[#EAE6DF]">
+                    <code className="font-mono-code text-[var(--ink)]">
                       {activePreset.guide.keyPrefix}
                     </code>
                   </>
@@ -306,7 +306,7 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
                   href={activePreset.signupUrl}
                   target="_blank"
                   rel="noreferrer noopener"
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#2C5E4F]/35 bg-[#FBF9F5] dark:bg-[#0D0F0E] text-xs font-medium text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/10"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--accent)]/35 bg-[var(--page)] text-xs font-medium text-[var(--accent-text)] hover:bg-[var(--accent)]/10"
                 >
                   <span>Mở trang lấy key</span>
                   <ExternalLink className="w-3.5 h-3.5" />
@@ -315,9 +315,9 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
               <button
                 type="button"
                 onClick={toggleGuide}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-xs font-medium text-[var(--ink)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer"
               >
-                <BookOpen className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#6EE7B7]" />
+                <BookOpen className="w-3.5 h-3.5 text-[var(--accent-text)]" />
                 <span>{isGuideOpen ? 'Ẩn hướng dẫn' : 'Hướng dẫn lấy API'}</span>
                 {isGuideOpen ? (
                   <ChevronUp className="w-3.5 h-3.5" />
@@ -329,11 +329,11 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
           </div>
 
           {isGuideOpen && (
-            <div className="px-4 py-3.5 border-t border-[#2C5E4F]/20 bg-[#FBF9F5]/90 dark:bg-[#0D0F0E]/80 space-y-4 text-xs text-[#57524C] dark:text-[#A8A29B]">
+            <div className="px-4 py-3.5 border-t border-[var(--accent)]/20 bg-[var(--page)]/90 space-y-4 text-xs text-[var(--muted)]">
               {/* Region / Endpoint quick switch (SiliconFlow .cn vs .com, Z.ai vs BigModel) */}
               {activePreset.guide.altEndpoints && activePreset.guide.altEndpoints.length > 0 && (
                 <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                  <div className="text-[11px] font-semibold text-[var(--ink)]">
                     Chọn đúng cổng API (1 chạm đổi Base URL):
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -347,24 +347,24 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
                           onClick={() => handleApplyAltEndpoint(ep.url, ep.label)}
                           className={`text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
                             isCurrent
-                              ? 'border-[#2C5E4F] bg-[#2C5E4F]/10 dark:border-[#4D8B76] dark:bg-[#2C5E4F]/20'
-                              : 'border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#EFEAE0]/70 dark:hover:bg-[#171B19]'
+                              ? 'border-[#2C5E4F] bg-[var(--accent)]/10  dark:bg-[var(--accent)]/20'
+                              : 'border-[var(--line-2)] hover:bg-[#EFEAE0]/70 '
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                            <span className="font-semibold text-[var(--ink)]">
                               {ep.label}
                             </span>
                             {isCurrent && (
-                              <span className="text-[10px] font-semibold text-[#2C5E4F] dark:text-[#6EE7B7]">
+                              <span className="text-[10px] font-semibold text-[var(--accent-text)]">
                                 Đang chọn
                               </span>
                             )}
                           </div>
-                          <div className="font-mono-code text-[10.5px] text-[#2C5E4F] dark:text-[#6EE7B7] truncate mt-0.5">
+                          <div className="font-mono-code text-[10.5px] text-[var(--accent-text)] truncate mt-0.5">
                             {ep.url}
                           </div>
-                          <div className="text-[10.5px] text-[#6B655E] dark:text-[#9D978E] mt-0.5">
+                          <div className="text-[10.5px] text-[var(--muted)] mt-0.5">
                             {ep.hint}
                           </div>
                         </button>
@@ -383,13 +383,13 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
                       href={lnk.url}
                       target="_blank"
                       rel="noreferrer noopener"
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#F7F4EE] dark:bg-[#141715] hover:border-[#2C5E4F] text-[11px] text-[#1C1917] dark:text-[#EAE6DF]"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--line-2)] bg-[var(--card-2)] hover:border-[#2C5E4F] text-[11px] text-[var(--ink)]"
                     >
                       <span className="font-medium">{lnk.label}</span>
                       {lnk.note && (
-                        <span className="text-[#6B655E] dark:text-[#9D978E]">({lnk.note})</span>
+                        <span className="text-[var(--muted)]">({lnk.note})</span>
                       )}
-                      <ExternalLink className="w-3 h-3 text-[#2C5E4F] dark:text-[#6EE7B7] shrink-0" />
+                      <ExternalLink className="w-3 h-3 text-[var(--accent-text)] shrink-0" />
                     </a>
                   ))}
                 </div>
@@ -397,10 +397,10 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
 
               {/* Step-by-step instructions */}
               <div className="space-y-1.5">
-                <div className="text-[11px] font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                <div className="text-[11px] font-semibold text-[var(--ink)]">
                   Các bước lấy & cài đặt API key:
                 </div>
-                <ol className="space-y-1.5 pl-4 list-decimal marker:font-semibold marker:text-[#2C5E4F] dark:marker:text-[#6EE7B7]">
+                <ol className="space-y-1.5 pl-4 list-decimal marker:font-semibold marker:text-[var(--accent-text)]">
                   {activePreset.guide.steps.map((step, idx) => (
                     <li key={idx} className="leading-relaxed">
                       {step}
@@ -412,7 +412,7 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
               {/* Model tips with 1-click apply */}
               {activePreset.guide.modelTips && activePreset.guide.modelTips.length > 0 && (
                 <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                  <div className="text-[11px] font-semibold text-[var(--ink)]">
                     Gợi ý chọn model miễn phí tốt nhất (nhấp để dùng ngay):
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
@@ -425,19 +425,19 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
                           onClick={() => handleApplyModelTip(tip.id)}
                           className={`text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
                             activeModel
-                              ? 'border-[#2C5E4F] bg-[#2C5E4F]/10 dark:border-[#4D8B76] dark:bg-[#2C5E4F]/20'
-                              : 'border-[#E5DFD3] dark:border-[#242826] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19]'
+                              ? 'border-[#2C5E4F] bg-[var(--accent)]/10  dark:bg-[var(--accent)]/20'
+                              : 'border-[var(--line)] hover:bg-[var(--card-2)]'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <code className="font-mono-code text-[11px] font-semibold text-[#1C1917] dark:text-[#EAE6DF] truncate">
+                            <code className="font-mono-code text-[11px] font-semibold text-[var(--ink)] truncate">
                               {tip.id}
                             </code>
-                            <span className="text-[10px] font-semibold text-[#2C5E4F] dark:text-[#6EE7B7] shrink-0">
+                            <span className="text-[10px] font-semibold text-[var(--accent-text)] shrink-0">
                               {activeModel ? 'Đang dùng' : 'Chọn'}
                             </span>
                           </div>
-                          <p className="text-[10.5px] text-[#6B655E] dark:text-[#9D978E] mt-0.5 leading-snug">
+                          <p className="text-[10.5px] text-[var(--muted)] mt-0.5 leading-snug">
                             {tip.desc}
                           </p>
                         </button>
@@ -465,19 +465,19 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
               {/* Troubleshooting */}
               {activePreset.guide.troubleshooting && activePreset.guide.troubleshooting.length > 0 && (
                 <div className="space-y-1 text-[11px]">
-                  <div className="font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                  <div className="font-semibold text-[var(--ink)]">
                     Xử lý lỗi thường gặp:
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
                     {activePreset.guide.troubleshooting.map((item) => (
                       <div
                         key={item.code}
-                        className="p-2 rounded-lg border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/70 dark:bg-[#141715]"
+                        className="p-2 rounded-lg border border-[var(--line)] bg-[var(--card-2)]/70"
                       >
-                        <div className="font-mono-code font-semibold text-[#9A3412] dark:text-[#FCA5A5]">
+                        <div className="font-mono-code font-semibold text-[var(--bad)]">
                           HTTP {item.code}
                         </div>
-                        <div className="text-[10.5px] text-[#57524C] dark:text-[#A8A29B] mt-0.5 leading-snug">
+                        <div className="text-[10.5px] text-[var(--muted)] mt-0.5 leading-snug">
                           {item.fix}
                         </div>
                       </div>
@@ -492,7 +492,7 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
         {/* Endpoint & Model form */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <div className="lg:col-span-6">
-            <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+            <label className="block text-xs font-medium text-[var(--muted)] mb-1">
               Base URL (bắt buộc HTTPS)
             </label>
             <input
@@ -508,12 +508,12 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
                 }))
               }
               placeholder={activePreset.baseUrl || 'https://api.example.com/v1'}
-              className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+              className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
             />
           </div>
 
           <div className="lg:col-span-6">
-            <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+            <label className="block text-xs font-medium text-[var(--muted)] mb-1">
               Tên Model
             </label>
             <div className="flex flex-col sm:flex-row gap-2">
@@ -534,7 +534,7 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
                       },
                     }));
                   }}
-                  className="sm:w-56 px-2.5 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                  className="sm:w-56 px-2.5 py-2 text-xs font-mono-code rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                 >
                   {activePreset.suggestedModels.map((m) => (
                     <option key={m.id} value={m.id}>
@@ -557,13 +557,13 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
                   }))
                 }
                 placeholder={activePreset.defaultModel || 'ten-model'}
-                className="flex-1 px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                className="flex-1 px-3 py-2 text-xs font-mono-code rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
               />
             </div>
           </div>
 
           <div className="lg:col-span-3">
-            <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+            <label className="block text-xs font-medium text-[var(--muted)] mb-1">
               Temperature ({(freeCfg.temperature ?? 0.25).toFixed(2)})
             </label>
             <input
@@ -584,12 +584,12 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
                   },
                 }));
               }}
-              className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+              className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
             />
           </div>
 
           <div className="lg:col-span-3">
-            <label className="block text-xs font-medium text-[#57524C] dark:text-[#A8A29B] mb-1">
+            <label className="block text-xs font-medium text-[var(--muted)] mb-1">
               Ký tự tối đa / mảnh
             </label>
             <input
@@ -610,7 +610,7 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
                   },
                 }));
               }}
-              className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+              className="w-full px-3 py-2 text-xs font-mono-code rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
             />
           </div>
 
@@ -618,21 +618,21 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
             <button
               type="button"
               onClick={() => onSetPrimary(freeCfg.model || activePreset.defaultModel)}
-              className="px-3 py-2 text-xs font-medium rounded-lg border border-[#2C5E4F] text-[#2C5E4F] dark:border-[#4D8B76] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/10 cursor-pointer"
+              className="px-3 py-2 text-xs font-medium rounded-lg border border-[var(--accent)] text-[var(--accent-text)] hover:bg-[var(--accent)]/10 cursor-pointer"
             >
               Đặt làm Model Chính
             </button>
             <button
               type="button"
               onClick={() => onSetSecondary(freeCfg.model || activePreset.defaultModel)}
-              className="px-3 py-2 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+              className="px-3 py-2 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--muted)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer"
             >
               Đặt làm Model Phụ
             </button>
             <button
               type="button"
               onClick={handleResetPresetDefaults}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--muted)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Mặc định preset</span>
@@ -641,11 +641,11 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
         </div>
 
         {/* Multi-key section */}
-        <div className="pt-4 border-t border-[#E5DFD3] dark:border-[#242826] space-y-3">
+        <div className="pt-4 border-t border-[var(--line)] space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <KeyRound className="w-4 h-4 text-[#2C5E4F] dark:text-[#6EE7B7]" />
-              <h3 className="text-sm font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+              <KeyRound className="w-4 h-4 text-[var(--accent-text)]" />
+              <h3 className="text-sm font-semibold text-[var(--ink)]">
                 Danh sách API Key — {activePreset.shortName} ({healthyCount}/{currentKeys.length} sẵn sàng)
               </h3>
             </div>
@@ -653,7 +653,7 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
               <button
                 type="button"
                 onClick={handleResetKeyStatuses}
-                className="text-xs text-[#2C5E4F] dark:text-[#6EE7B7] hover:underline cursor-pointer"
+                className="text-xs text-[var(--accent-text)] hover:underline cursor-pointer"
               >
                 Đặt lại trạng thái key
               </button>
@@ -666,12 +666,12 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
               value={bulkKeysText}
               onChange={(e) => setBulkKeysText(e.target.value)}
               placeholder={`Dán 1 hoặc nhiều API key ${activePreset.shortName} (mỗi dòng 1 key)...`}
-              className="flex-1 px-3 py-2 text-xs font-mono-code rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+              className="flex-1 px-3 py-2 text-xs font-mono-code rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
             />
             <button
               type="button"
               onClick={handleAddKeys}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234B3F] cursor-pointer shrink-0"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[#234B3F] cursor-pointer shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Thêm key</span>
@@ -682,9 +682,9 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
           </p>
 
           {currentKeys.length > 0 && (
-            <div className="border border-[#E5DFD3] dark:border-[#242826] rounded-lg overflow-hidden bg-[#FBF9F5] dark:bg-[#0D0F0E]">
+            <div className="border border-[var(--line)] rounded-lg overflow-hidden bg-[var(--page)]">
               <table className="w-full text-xs">
-                <thead className="bg-[#EFEAE0]/60 dark:bg-[#1A1E1C] text-[#6B655E] dark:text-[#9D978E]">
+                <thead className="bg-[#EFEAE0]/60 dark:bg-[#1A1E1C] text-[var(--muted)]">
                   <tr>
                     <th className="text-left px-3 py-2 font-medium">#</th>
                     <th className="text-left px-3 py-2 font-medium">Key (ẩn)</th>
@@ -697,10 +697,10 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
                   {currentKeys.map((item, idx) => (
                     <tr key={item.id}>
                       <td className="px-3 py-2 font-mono-code text-[#78716C]">{idx + 1}</td>
-                      <td className="px-3 py-2 font-mono-code text-[#1C1917] dark:text-[#EAE6DF]">
+                      <td className="px-3 py-2 font-mono-code text-[var(--ink)]">
                         <div>{item.masked}</div>
                         {item.lastError && (
-                          <div className="text-[10.5px] text-[#9A3412] dark:text-[#FCA5A5] truncate max-w-xs">
+                          <div className="text-[10.5px] text-[var(--bad)] truncate max-w-xs">
                             {item.lastError}
                           </div>
                         )}
@@ -709,12 +709,12 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
                         <span
                           className={`text-[11px] font-medium ${
                             item.status === 'active'
-                              ? 'text-[#2C5E4F] dark:text-[#6EE7B7]'
+                              ? 'text-[var(--accent-text)]'
                               : item.status === 'ready'
-                              ? 'text-[#57524C] dark:text-[#A8A29B]'
+                              ? 'text-[var(--muted)]'
                               : item.status === 'quota_exhausted'
                               ? 'text-amber-700 dark:text-amber-400'
-                              : 'text-[#9A3412] dark:text-[#FCA5A5]'
+                              : 'text-[var(--bad)]'
                           }`}
                         >
                           {item.status === 'active'
@@ -726,14 +726,14 @@ export const FreeOpenAISettingsPanel: React.FC<FreeOpenAISettingsPanelProps> = (
                             : 'Không hợp lệ'}
                         </span>
                       </td>
-                      <td className="px-3 py-2 font-mono-code text-[#57524C] dark:text-[#A8A29B]">
+                      <td className="px-3 py-2 font-mono-code text-[var(--muted)]">
                         {item.usageCount || 0}
                       </td>
                       <td className="px-3 py-2 text-right">
                         <button
                           type="button"
                           onClick={() => handleRemoveKey(item.id)}
-                          className="inline-flex items-center gap-1 text-[#9A3412] dark:text-[#FCA5A5] hover:underline cursor-pointer"
+                          className="inline-flex items-center gap-1 text-[var(--bad)] hover:underline cursor-pointer"
                           title="Xóa key"
                         >
                           <Trash2 className="w-3.5 h-3.5" />

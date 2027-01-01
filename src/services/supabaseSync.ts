@@ -72,6 +72,7 @@ export interface CleanOverwriteResult {
   chaptersDeleted: number;
   syncedAt: number;
   syncedNovel?: Novel;
+  syncedChapterIds?: string[];
 }
 
 export interface CloudWorkspaceSnapshot {
@@ -2693,9 +2694,17 @@ export async function ensureNovelOnCloud(
   return { targetNovelId: novel.id, created: true, syncedAt: now };
 }
 
+export interface ConflictChapterDetail {
+  cloudUpdatedAt: number;
+  cloudLen: number;
+  localLen: number;
+  cloudTitle: string;
+}
+
 export interface DeltaChapterUploadResult {
   syncedChapterIds: string[];
   conflictChapterIds: string[];
+  conflictDetails?: Record<string, ConflictChapterDetail>;
   novelCreated?: boolean;
   resolvedNovelId?: string;
 }
@@ -2707,11 +2716,13 @@ export interface DeltaChapterUploadResult {
 export async function syncChapterDeltasToCloud(
   userId: string,
   novel: EnsureNovelMeta,
-  deltas: DeltaChapterUploadItem[]
+  deltas: DeltaChapterUploadItem[],
+  options?: { forceOverwrite?: boolean }
 ): Promise<DeltaChapterUploadResult> {
   if (deltas.length === 0) {
     return { syncedChapterIds: [], conflictChapterIds: [] };
   }
+  const forceOverwrite = Boolean(options?.forceOverwrite);
 
   // Prefer server delta endpoint when available (atomic Postgres transaction + revision bump)
   try {
@@ -2721,6 +2732,7 @@ export async function syncChapterDeltasToCloud(
         upserted: number;
         syncedChapterIds?: string[];
         conflictChapterIds?: string[];
+        conflictDetails?: Record<string, ConflictChapterDetail>;
         novelCreated?: boolean;
         resolvedNovelId?: string;
       }>({
@@ -2741,6 +2753,7 @@ export async function syncChapterDeltasToCloud(
           updatedAt: novel.updatedAt,
         },
         deltaMode: true,
+        forceOverwrite,
         allowEmptyOverwrite: false,
         chapters: deltas.map((d) => ({
           id: d.chapterId,
@@ -2753,13 +2766,14 @@ export async function syncChapterDeltasToCloud(
           rawChapterId: typeof d.rawChapterId === 'number' ? d.rawChapterId : null,
           sourceUrl: d.sourceUrl || null,
           updatedAt: d.updatedAt,
-          baseUpdatedAt: d.baseUpdatedAt,
+          baseUpdatedAt: forceOverwrite ? undefined : d.baseUpdatedAt,
           fields: d.fields,
         })),
       });
       return {
         syncedChapterIds: serverRes.syncedChapterIds ?? deltas.map((d) => d.chapterId),
         conflictChapterIds: serverRes.conflictChapterIds ?? [],
+        ...(serverRes.conflictDetails ? { conflictDetails: serverRes.conflictDetails } : {}),
         ...(serverRes.novelCreated ? { novelCreated: true } : {}),
         ...(serverRes.resolvedNovelId ? { resolvedNovelId: serverRes.resolvedNovelId } : {}),
       };
@@ -2783,6 +2797,8 @@ export async function syncChapterDeltasToCloud(
 
   const syncedChapterIds: string[] = [];
   const conflictChapterIds: string[] = [];
+  const conflictDetails: Record<string, ConflictChapterDetail> = {};
+  const normalizeForCompare = (v?: string | null) => (v || '').replace(/\r\n/g, '\n').trim();
   const now = Date.now();
 
   for (const d of deltas) {
@@ -2795,7 +2811,7 @@ export async function syncChapterDeltasToCloud(
 
       const { data: existingRow, error: checkErr } = await supabase
         .from('chapters')
-        .select('id, updated_at')
+        .select('id, updated_at, title, translated_text')
         .eq('user_id', userId)
         .eq('novel_id', targetNovelId)
         .eq('id', d.chapterId)
@@ -2807,11 +2823,27 @@ export async function syncChapterDeltasToCloud(
       if (existingRow) {
         const cloudTs = Number(existingRow.updated_at) || 0;
         if (
+          !forceOverwrite &&
           typeof d.baseUpdatedAt === 'number' &&
           d.baseUpdatedAt > 0 &&
           cloudTs > d.baseUpdatedAt + 1000
         ) {
+          const row = existingRow as { title?: string | null; translated_text?: string | null };
+          const cloudTrans = normalizeForCompare(row.translated_text);
+          const localTrans = normalizeForCompare(incoming);
+          const cloudTitle = (row.title || '').trim();
+          const localTitle = (d.title || '').trim();
+          if (cloudTrans === localTrans && (!localTitle || localTitle === cloudTitle)) {
+            syncedChapterIds.push(d.chapterId);
+            continue;
+          }
           conflictChapterIds.push(d.chapterId);
+          conflictDetails[d.chapterId] = {
+            cloudUpdatedAt: cloudTs,
+            cloudLen: (row.translated_text || '').length,
+            localLen: incoming.length,
+            cloudTitle,
+          };
           continue;
         }
         const { error: updErr } = await supabase
@@ -2819,7 +2851,7 @@ export async function syncChapterDeltasToCloud(
           .update({
             ...(d.title ? { title: d.title } : {}),
             translated_text: incoming,
-            updated_at: d.updatedAt || now,
+            updated_at: forceOverwrite ? Math.max(d.updatedAt || now, now) : d.updatedAt || now,
           })
           .eq('user_id', userId)
           .eq('novel_id', targetNovelId)
@@ -2887,6 +2919,7 @@ export async function syncChapterDeltasToCloud(
   return {
     syncedChapterIds,
     conflictChapterIds,
+    ...(Object.keys(conflictDetails).length > 0 ? { conflictDetails } : {}),
     ...(ensured.created ? { novelCreated: true } : {}),
     ...(targetNovelId !== novel.id ? { resolvedNovelId: targetNovelId } : {}),
   };
@@ -3514,6 +3547,7 @@ export interface DiffSyncApplyResult {
   chaptersDeleted: number;
   conflictsResolved: number;
   syncedAt: number;
+  syncedChapterIds: string[];
   updatedCoverImage?: string | null;
 }
 
@@ -3723,6 +3757,13 @@ export async function applyNovelDiffPlanUnified(
     options.onProgress?.({ stage: 'delete', done: delIds.length, total: delIds.length });
   }
 
+  const syncedChapterIds = [
+    ...addedItems.map((c) => c.id),
+    ...modifiedItems.map((c) => c.id),
+    ...conflictItems.map((c) => c.id),
+    ...deletedItems.map((c) => c.id),
+  ];
+
   return {
     targetNovelId,
     metaUpdated,
@@ -3731,6 +3772,7 @@ export async function applyNovelDiffPlanUnified(
     chaptersDeleted,
     conflictsResolved: conflictItems.length,
     syncedAt: now,
+    syncedChapterIds,
     ...(updatedCoverImage !== undefined ? { updatedCoverImage } : {}),
   };
 }

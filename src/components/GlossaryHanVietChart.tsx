@@ -145,8 +145,8 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
 
   if (analysis.totalEntries === 0) {
     return (
-      <div className="rounded-xl border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#111412] p-6 text-center space-y-2.5">
-        <h3 className="font-display text-xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+      <div className="rounded-xl border border-[var(--line)] bg-[var(--card)] dark:bg-[#111412] p-6 text-center space-y-2.5">
+        <h3 className="font-display text-xl font-semibold text-[var(--ink)]">
           Chưa có thuật ngữ nào để phân tích Hán-Việt
         </h3>
         <p className="text-xs text-[#666058] dark:text-[#9D978E] max-w-lg mx-auto">
@@ -156,7 +156,7 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
           <button
             type="button"
             onClick={onFocusAddForm}
-            className="inline-flex items-center px-3.5 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] cursor-pointer"
+            className="inline-flex items-center px-3.5 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] cursor-pointer"
           >
             Thêm thuật ngữ đầu tiên
           </button>
@@ -170,14 +170,14 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
       {/* Header & Compact KPI Strip */}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-[#2C5E4F] dark:text-[#6EE7B7] font-medium">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--accent-text)] font-medium">
             <BarChart3 className="w-3.5 h-3.5" />
             <span>Phân Tích Từ Điển Hán-Việt</span>
             <span className="text-[#666058] dark:text-[#9D978E] font-normal">
               · {scopeLabel}
             </span>
           </div>
-          <h2 className="font-display text-2xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+          <h2 className="font-display text-2xl font-semibold text-[var(--ink)]">
             Tần Suất Từ Vựng Hán-Việt Hay Gặp Trong Từ Điển
           </h2>
         </div>
@@ -188,7 +188,7 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
               <button
                 type="button"
                 onClick={() => onSelectSearchTerm('')}
-                className="text-[#2C5E4F] dark:text-[#6EE7B7] font-medium hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                className="text-[var(--accent-text)] font-medium hover:underline whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Bỏ lọc từ “{activeSearch.trim()}”
               </button>
@@ -272,7 +272,7 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
           <div className="space-y-3">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h3 className="font-display text-xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                <h3 className="font-display text-xl font-semibold text-[var(--ink)]">
                   {effectiveMode === 'terms'
                     ? 'Từ Vựng Từ Điển Xuất Hiện Nhiều Nhất'
                     : 'Thành Tố / Âm Tiết Hán-Việt Lặp Nhiều Nhất'}
@@ -285,13 +285,13 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex items-center p-0.5 rounded-md bg-[#EFEAE0] dark:bg-[#1C201E] text-[11px]">
+                <div className="inline-flex items-center p-0.5 rounded-md bg-[var(--card-2)] text-[11px]">
                   <button
                     type="button"
                     onClick={() => setUserSelectedMode('terms')}
                     className={`px-2.5 py-1 rounded whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                       effectiveMode === 'terms'
-                        ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF] font-medium'
+                        ? 'bg-[var(--card)] text-[var(--ink)] font-medium'
                         : 'text-[#666058] dark:text-[#9D978E]'
                     }`}
                   >
@@ -302,7 +302,7 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
                     onClick={() => setUserSelectedMode('syllables')}
                     className={`px-2.5 py-1 rounded whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                       effectiveMode === 'syllables'
-                        ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF] font-medium'
+                        ? 'bg-[var(--card)] text-[var(--ink)] font-medium'
                         : 'text-[#666058] dark:text-[#9D978E]'
                     }`}
                   >
@@ -311,13 +311,13 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
                 </div>
 
                 {effectiveMode === 'terms' ? (
-                  <div className="inline-flex items-center p-0.5 rounded-md bg-[#EFEAE0] dark:bg-[#1C201E] text-[11px]">
+                  <div className="inline-flex items-center p-0.5 rounded-md bg-[var(--card-2)] text-[11px]">
                     <button
                       type="button"
                       onClick={() => setTermMetric('count')}
                       className={`px-2.5 py-1 rounded whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                         termMetric === 'count'
-                          ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF] font-medium'
+                          ? 'bg-[var(--card)] text-[var(--ink)] font-medium'
                           : 'text-[#666058] dark:text-[#9D978E]'
                       }`}
                     >
@@ -328,7 +328,7 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
                       onClick={() => setTermMetric('chapterCount')}
                       className={`px-2.5 py-1 rounded whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                         termMetric === 'chapterCount'
-                          ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF] font-medium'
+                          ? 'bg-[var(--card)] text-[var(--ink)] font-medium'
                           : 'text-[#666058] dark:text-[#9D978E]'
                       }`}
                     >
@@ -336,13 +336,13 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
                     </button>
                   </div>
                 ) : (
-                  <div className="inline-flex items-center p-0.5 rounded-md bg-[#EFEAE0] dark:bg-[#1C201E] text-[11px]">
+                  <div className="inline-flex items-center p-0.5 rounded-md bg-[var(--card-2)] text-[11px]">
                     <button
                       type="button"
                       onClick={() => setSyllableMetric('entryCount')}
                       className={`px-2.5 py-1 rounded whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                         syllableMetric === 'entryCount'
-                          ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF] font-medium'
+                          ? 'bg-[var(--card)] text-[var(--ink)] font-medium'
                           : 'text-[#666058] dark:text-[#9D978E]'
                       }`}
                     >
@@ -353,7 +353,7 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
                       onClick={() => setSyllableMetric('novelHits')}
                       className={`px-2.5 py-1 rounded whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                         syllableMetric === 'novelHits'
-                          ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF] font-medium'
+                          ? 'bg-[var(--card)] text-[var(--ink)] font-medium'
                           : 'text-[#666058] dark:text-[#9D978E]'
                       }`}
                     >
@@ -366,7 +366,7 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
                   aria-label="Số lượng từ Hán-Việt hiển thị"
                   value={topLimit}
                   onChange={(e) => setTopLimit(Number(e.target.value) as 8 | 12 | 16)}
-                  className="px-2 py-1 text-[11px] rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF]"
+                  className="px-2 py-1 text-[11px] rounded-md border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)]"
                 >
                   <option value={8}>Top 8</option>
                   <option value={12}>Top 12</option>
@@ -398,7 +398,7 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
               <button
                 type="button"
                 onClick={() => setUserSelectedMode('syllables')}
-                className="inline-flex items-center px-3 py-1.5 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] cursor-pointer"
+                className="inline-flex items-center px-3 py-1.5 text-xs font-medium rounded-md border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] cursor-pointer"
               >
                 Xem thống kê Âm tiết Hán-Việt trong từ điển
               </button>
@@ -446,9 +446,9 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
                       const d = payload[0]?.payload as HanVietBarDatum | undefined;
                       if (!d) return null;
                       return (
-                        <div className="rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#161A18] px-3.5 py-2.5 shadow-sm text-xs space-y-1.5 max-w-[270px]">
+                        <div className="rounded-lg border border-[var(--line-2)] bg-[var(--card)] dark:bg-[#161A18] px-3.5 py-2.5 shadow-sm text-xs space-y-1.5 max-w-[270px]">
                           <div className="flex items-baseline justify-between gap-3">
-                            <span className="font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                            <span className="font-semibold text-[var(--ink)]">
                               {d.label}
                             </span>
                             <span className="text-[11px] text-[#666058] dark:text-[#9D978E] shrink-0">
@@ -458,13 +458,13 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
 
                           {effectiveMode === 'syllables' ? (
                             <>
-                              <div className="pt-1 border-t border-[#E3DDD1] dark:border-[#232725] grid grid-cols-2 gap-x-4 gap-y-0.5 tabular-nums">
+                              <div className="pt-1 border-t border-[var(--line)] grid grid-cols-2 gap-x-4 gap-y-0.5 tabular-nums">
                                 <span className="text-[#666058] dark:text-[#9D978E]">Số mục từ điển:</span>
-                                <span className="text-right font-mono-code font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                                <span className="text-right font-mono-code font-semibold text-[var(--ink)]">
                                   {(d.entryCount ?? 0).toLocaleString('vi-VN')} mục
                                 </span>
                                 <span className="text-[#666058] dark:text-[#9D978E]">Gặp trong truyện:</span>
-                                <span className="text-right font-mono-code text-[#1C1917] dark:text-[#EAE6DF]">
+                                <span className="text-right font-mono-code text-[var(--ink)]">
                                   {(d.novelHits ?? 0).toLocaleString('vi-VN')} lượt
                                 </span>
                               </div>
@@ -487,13 +487,13 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
                               )}
                             </>
                           ) : (
-                            <div className="pt-1 border-t border-[#E3DDD1] dark:border-[#232725] grid grid-cols-2 gap-x-4 gap-y-0.5 tabular-nums">
+                            <div className="pt-1 border-t border-[var(--line)] grid grid-cols-2 gap-x-4 gap-y-0.5 tabular-nums">
                               <span className="text-[#666058] dark:text-[#9D978E]">Tần suất:</span>
-                              <span className="text-right font-mono-code font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                              <span className="text-right font-mono-code font-semibold text-[var(--ink)]">
                                 {(d.novelHits ?? 0).toLocaleString('vi-VN')} lần
                               </span>
                               <span className="text-[#666058] dark:text-[#9D978E]">Phủ chương:</span>
-                              <span className="text-right font-mono-code text-[#1C1917] dark:text-[#EAE6DF]">
+                              <span className="text-right font-mono-code text-[var(--ink)]">
                                 {d.chapterCount ?? 0}/{d.totalChapters ?? 0} chương
                               </span>
                             </div>
@@ -553,7 +553,7 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
         <div className="lg:col-span-5 tendly-card p-5 flex flex-col justify-between space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-2.5">
             <div>
-              <h3 className="font-display text-xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+              <h3 className="font-display text-xl font-semibold text-[var(--ink)]">
                 Cơ Cấu Từ Vựng Theo Phân Loại
               </h3>
               <p className="text-xs text-[#666058] dark:text-[#9D978E] mt-0.5">
@@ -561,13 +561,13 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
               </p>
             </div>
 
-            <div className="inline-flex items-center p-0.5 rounded-md bg-[#EFEAE0] dark:bg-[#1C201E] text-[11px]">
+            <div className="inline-flex items-center p-0.5 rounded-md bg-[var(--card-2)] text-[11px]">
               <button
                 type="button"
                 onClick={() => setDonutMetric('entryCount')}
                 className={`px-2.5 py-1 rounded whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                   donutMetric === 'entryCount'
-                    ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF] font-medium'
+                    ? 'bg-[var(--card)] text-[var(--ink)] font-medium'
                     : 'text-[#666058] dark:text-[#9D978E]'
                 }`}
               >
@@ -578,7 +578,7 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
                 onClick={() => setDonutMetric('novelHits')}
                 className={`px-2.5 py-1 rounded whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                   donutMetric === 'novelHits'
-                    ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF] font-medium'
+                    ? 'bg-[var(--card)] text-[var(--ink)] font-medium'
                     : 'text-[#666058] dark:text-[#9D978E]'
                 }`}
               >
@@ -595,7 +595,7 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
               <button
                 type="button"
                 onClick={() => setDonutMetric('entryCount')}
-                className="text-xs font-medium text-[#2C5E4F] dark:text-[#6EE7B7] hover:underline cursor-pointer"
+                className="text-xs font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
               >
                 Chuyển sang xem theo số mục từ điển
               </button>
@@ -642,8 +642,8 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
                           | undefined;
                         if (!s) return null;
                         return (
-                          <div className="rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#161A18] px-3 py-2 shadow-sm text-xs tabular-nums">
-                            <div className="font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                          <div className="rounded-lg border border-[var(--line-2)] bg-[var(--card)] dark:bg-[#161A18] px-3 py-2 shadow-sm text-xs tabular-nums">
+                            <div className="font-semibold text-[var(--ink)]">
                               {s.category}
                             </div>
                             <div className="text-[#666058] dark:text-[#9D978E]">
@@ -657,7 +657,7 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
                   </PieChart>
                 </ResponsiveContainer>
                 <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
-                  <span className="font-display text-2xl font-semibold text-[#1C1917] dark:text-[#EAE6DF] tabular-nums leading-none">
+                  <span className="font-display text-2xl font-semibold text-[var(--ink)] tabular-nums leading-none">
                     {donutTotal.toLocaleString('vi-VN')}
                   </span>
                   <span className="text-[11px] text-[#666058] dark:text-[#9D978E] mt-1">
@@ -666,7 +666,7 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
                 </div>
               </div>
 
-              <div className="divide-y divide-[#E3DDD1] dark:divide-[#232725] border-t border-[#E3DDD1] dark:border-[#232725] text-xs">
+              <div className="divide-y divide-[#E3DDD1] dark:divide-[#232725] border-t border-[var(--line)] text-xs">
                 {analysis.categories.map((cat) => {
                   const isActiveCat = activeCategory === cat.category;
                   const val = donutMetric === 'novelHits' ? cat.novelHits : cat.entryCount;
@@ -690,7 +690,7 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
                           className="inline-block w-2.5 h-2.5 rounded-[2px] shrink-0"
                           style={{ backgroundColor: cat.color }}
                         />
-                        <span className="font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                        <span className="font-medium text-[var(--ink)]">
                           {cat.category}
                         </span>
                         <span className="text-[11px] text-[#666058] dark:text-[#9D978E]">
@@ -698,7 +698,7 @@ export const GlossaryHanVietChart: React.FC<GlossaryHanVietChartProps> = ({
                         </span>
                       </div>
                       <div className="flex items-baseline gap-2.5 shrink-0">
-                        <span className="font-mono-code font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                        <span className="font-mono-code font-semibold text-[var(--ink)]">
                           {val.toLocaleString('vi-VN')}
                         </span>
                         <span className="font-mono-code text-[11px] text-[#666058] dark:text-[#9D978E] w-11 text-right">

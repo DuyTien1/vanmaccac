@@ -147,8 +147,8 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
 
   if (entityItems.length === 0) {
     return (
-      <div className="rounded-xl border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#111412] p-6 text-center space-y-2.5">
-        <h3 className="font-display text-xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+      <div className="rounded-xl border border-[var(--line)] bg-[var(--card)] dark:bg-[#111412] p-6 text-center space-y-2.5">
+        <h3 className="font-display text-xl font-semibold text-[var(--ink)]">
           Chưa có dữ liệu biểu đồ Nhân vật &amp; Cảnh giới
         </h3>
         <p className="text-xs text-[#666058] dark:text-[#9D978E] max-w-lg mx-auto">
@@ -158,7 +158,7 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
           <button
             type="button"
             onClick={onResetFilters}
-            className="inline-flex items-center px-3.5 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] cursor-pointer"
+            className="inline-flex items-center px-3.5 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] cursor-pointer"
           >
             Đặt lại phạm vi quét
           </button>
@@ -174,7 +174,7 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
         <div className="space-y-3">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h3 className="font-display text-xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+              <h3 className="font-display text-xl font-semibold text-[var(--ink)]">
                 Xếp Hạng Nhân Vật &amp; Cảnh Giới Nổi Bật
               </h3>
               <p className="text-xs text-[#666058] dark:text-[#9D978E] mt-0.5">
@@ -185,7 +185,7 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
                     <button
                       type="button"
                       onClick={() => onSelectTerm('')}
-                      className="text-[#2C5E4F] dark:text-[#6EE7B7] font-medium hover:underline cursor-pointer"
+                      className="text-[var(--accent-text)] font-medium hover:underline cursor-pointer"
                     >
                       Bỏ chọn “{selectedTerm}”
                     </button>
@@ -195,7 +195,7 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center p-0.5 rounded-md bg-[#EFEAE0] dark:bg-[#1C201E] text-[11px]">
+              <div className="inline-flex items-center p-0.5 rounded-md bg-[var(--card-2)] text-[11px]">
                 {(
                   [
                     { id: 'both', label: 'Cả hai' },
@@ -209,7 +209,7 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
                     onClick={() => setFocusGroup(tab.id)}
                     className={`px-2.5 py-1 rounded whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                       focusGroup === tab.id
-                        ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF] font-medium'
+                        ? 'bg-[var(--card)] text-[var(--ink)] font-medium'
                         : 'text-[#666058] dark:text-[#9D978E]'
                     }`}
                   >
@@ -218,7 +218,7 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
                 ))}
               </div>
 
-              <div className="inline-flex items-center p-0.5 rounded-md bg-[#EFEAE0] dark:bg-[#1C201E] text-[11px]">
+              <div className="inline-flex items-center p-0.5 rounded-md bg-[var(--card-2)] text-[11px]">
                 {(
                   [
                     { id: 'count', label: 'Số lần' },
@@ -231,7 +231,7 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
                     onClick={() => setMetricMode(m.id)}
                     className={`px-2.5 py-1 rounded whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                       metricMode === m.id
-                        ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF] font-medium'
+                        ? 'bg-[var(--card)] text-[var(--ink)] font-medium'
                         : 'text-[#666058] dark:text-[#9D978E]'
                     }`}
                   >
@@ -244,7 +244,7 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
                 aria-label="Số lượng mục hiển thị trên biểu đồ"
                 value={topLimit}
                 onChange={(e) => setTopLimit(Number(e.target.value) as 8 | 12 | 15)}
-                className="px-2 py-1 text-[11px] rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF]"
+                className="px-2 py-1 text-[11px] rounded-md border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)]"
               >
                 <option value={8}>Top 8</option>
                 <option value={12}>Top 12</option>
@@ -258,7 +258,7 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
             <span className="inline-flex items-center gap-1.5">
               <span
                 aria-hidden="true"
-                className="inline-block w-2.5 h-2.5 rounded-[2px] bg-[#2C5E4F] dark:bg-[#5B9A84]"
+                className="inline-block w-2.5 h-2.5 rounded-[2px] bg-[var(--accent)]"
               />
               <span>Nhân vật &amp; xưng danh</span>
             </span>
@@ -319,9 +319,9 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
                     const d = payload[0]?.payload as BarChartDatum | undefined;
                     if (!d) return null;
                     return (
-                      <div className="rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#161A18] px-3.5 py-2.5 shadow-sm text-xs space-y-1 max-w-[260px]">
+                      <div className="rounded-lg border border-[var(--line-2)] bg-[var(--card)] dark:bg-[#161A18] px-3.5 py-2.5 shadow-sm text-xs space-y-1 max-w-[260px]">
                         <div className="flex items-baseline justify-between gap-3">
-                          <span className="font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                          <span className="font-semibold text-[var(--ink)]">
                             {d.term}
                           </span>
                           {d.hanzi && d.hanzi !== d.term && (
@@ -334,20 +334,20 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
                           {d.groupLabel}
                           {d.subLabel && d.subLabel !== d.groupLabel ? ` · ${d.subLabel}` : ''}
                         </div>
-                        <div className="pt-1 border-t border-[#E3DDD1] dark:border-[#232725] grid grid-cols-2 gap-x-4 gap-y-0.5 tabular-nums">
+                        <div className="pt-1 border-t border-[var(--line)] grid grid-cols-2 gap-x-4 gap-y-0.5 tabular-nums">
                           <span className="text-[#666058] dark:text-[#9D978E]">Tần suất:</span>
-                          <span className="text-right font-mono-code font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                          <span className="text-right font-mono-code font-semibold text-[var(--ink)]">
                             {d.count.toLocaleString('vi-VN')} lần
                           </span>
                           <span className="text-[#666058] dark:text-[#9D978E]">Phủ chương:</span>
-                          <span className="text-right font-mono-code text-[#1C1917] dark:text-[#EAE6DF]">
+                          <span className="text-right font-mono-code text-[var(--ink)]">
                             {d.chapterCount}/{d.totalChapters} chương
                           </span>
                           <span className="text-[#666058] dark:text-[#9D978E]">Từ điển:</span>
                           <span
                             className={`text-right font-medium ${
                               d.inGlossary
-                                ? 'text-[#2C5E4F] dark:text-[#6EE7B7]'
+                                ? 'text-[var(--accent-text)]'
                                 : 'text-[#9A3412] dark:text-[#E07A5F]'
                             }`}
                           >
@@ -411,7 +411,7 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
       <div className="lg:col-span-5 tendly-card p-5 flex flex-col justify-between space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-2.5">
           <div>
-            <h3 className="font-display text-xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+            <h3 className="font-display text-xl font-semibold text-[var(--ink)]">
               {companionMode === 'timeline'
                 ? 'Nhịp Xuất Hiện Qua Các Chương'
                 : 'Cơ Cấu Tỷ Trọng Thuật Ngữ'}
@@ -423,13 +423,13 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
             </p>
           </div>
 
-          <div className="inline-flex items-center p-0.5 rounded-md bg-[#EFEAE0] dark:bg-[#1C201E] text-[11px]">
+          <div className="inline-flex items-center p-0.5 rounded-md bg-[var(--card-2)] text-[11px]">
             <button
               type="button"
               onClick={() => setCompanionMode('timeline')}
               className={`px-2.5 py-1 rounded whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 companionMode === 'timeline'
-                  ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF] font-medium'
+                  ? 'bg-[var(--card)] text-[var(--ink)] font-medium'
                   : 'text-[#666058] dark:text-[#9D978E]'
               }`}
             >
@@ -440,7 +440,7 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
               onClick={() => setCompanionMode('distribution')}
               className={`px-2.5 py-1 rounded whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 companionMode === 'distribution'
-                  ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF] font-medium'
+                  ? 'bg-[var(--card)] text-[var(--ink)] font-medium'
                   : 'text-[#666058] dark:text-[#9D978E]'
               }`}
             >
@@ -460,7 +460,7 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
                 <span className="inline-flex items-center gap-1.5">
                   <span
                     aria-hidden="true"
-                    className="inline-block w-2.5 h-2.5 rounded-[2px] bg-[#2C5E4F] dark:bg-[#5B9A84]"
+                    className="inline-block w-2.5 h-2.5 rounded-[2px] bg-[var(--accent)]"
                   />
                   <span>Nhân vật</span>
                 </span>
@@ -521,20 +521,20 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
                         const point = payload[0]?.payload as ChapterFrequencyPoint | undefined;
                         if (!point) return null;
                         return (
-                          <div className="rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#161A18] px-3.5 py-2.5 shadow-sm text-xs space-y-1.5 max-w-[260px]">
-                            <div className="font-medium text-[#1C1917] dark:text-[#EAE6DF] leading-snug">
+                          <div className="rounded-lg border border-[var(--line-2)] bg-[var(--card)] dark:bg-[#161A18] px-3.5 py-2.5 shadow-sm text-xs space-y-1.5 max-w-[260px]">
+                            <div className="font-medium text-[var(--ink)] leading-snug">
                               {point.fullLabel}
                             </div>
-                            <div className="pt-1 border-t border-[#E3DDD1] dark:border-[#232725] space-y-0.5 tabular-nums">
+                            <div className="pt-1 border-t border-[var(--line)] space-y-0.5 tabular-nums">
                               <div className="flex items-center justify-between gap-4">
-                                <span className="text-[#2C5E4F] dark:text-[#6EE7B7]">Nhân vật</span>
-                                <span className="font-mono-code font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                                <span className="text-[var(--accent-text)]">Nhân vật</span>
+                                <span className="font-mono-code font-semibold text-[var(--ink)]">
                                   {point.nhanVatHits.toLocaleString('vi-VN')} lượt
                                 </span>
                               </div>
                               <div className="flex items-center justify-between gap-4">
                                 <span className="text-[#9A3412] dark:text-[#E07A5F]">Cảnh giới</span>
-                                <span className="font-mono-code font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                                <span className="font-mono-code font-semibold text-[var(--ink)]">
                                   {point.canhGioiHits.toLocaleString('vi-VN')} lượt
                                 </span>
                               </div>
@@ -594,8 +594,8 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
                         | undefined;
                       if (!s) return null;
                       return (
-                        <div className="rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#161A18] px-3 py-2 shadow-sm text-xs tabular-nums">
-                          <div className="font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                        <div className="rounded-lg border border-[var(--line-2)] bg-[var(--card)] dark:bg-[#161A18] px-3 py-2 shadow-sm text-xs tabular-nums">
+                          <div className="font-semibold text-[var(--ink)]">
                             {s.name}
                           </div>
                           <div className="text-[#666058] dark:text-[#9D978E]">
@@ -608,7 +608,7 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
                 </PieChart>
               </ResponsiveContainer>
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
-                <span className="font-display text-2xl font-semibold text-[#1C1917] dark:text-[#EAE6DF] tabular-nums leading-none">
+                <span className="font-display text-2xl font-semibold text-[var(--ink)] tabular-nums leading-none">
                   {distributionData.total.toLocaleString('vi-VN')}
                 </span>
                 <span className="text-[11px] text-[#666058] dark:text-[#9D978E] mt-1">
@@ -617,7 +617,7 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
               </div>
             </div>
 
-            <div className="divide-y divide-[#E3DDD1] dark:divide-[#232725] border-t border-[#E3DDD1] dark:border-[#232725] text-xs">
+            <div className="divide-y divide-[#E3DDD1] dark:divide-[#232725] border-t border-[var(--line)] text-xs">
               {distributionData.slices.map((slice) => (
                 <div
                   key={slice.key}
@@ -629,7 +629,7 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
                       className="inline-block w-2.5 h-2.5 rounded-[2px] shrink-0"
                       style={{ backgroundColor: slice.color }}
                     />
-                    <span className="font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                    <span className="font-medium text-[var(--ink)]">
                       {slice.name}
                     </span>
                     <span className="text-[11px] text-[#666058] dark:text-[#9D978E]">
@@ -637,7 +637,7 @@ export const FrequencyCharts: React.FC<FrequencyChartsProps> = ({
                     </span>
                   </div>
                   <div className="flex items-baseline gap-2.5 shrink-0">
-                    <span className="font-mono-code font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                    <span className="font-mono-code font-semibold text-[var(--ink)]">
                       {slice.value.toLocaleString('vi-VN')}
                     </span>
                     <span className="font-mono-code text-[11px] text-[#666058] dark:text-[#9D978E] w-11 text-right">

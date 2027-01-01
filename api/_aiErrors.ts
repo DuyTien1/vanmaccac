@@ -6,6 +6,7 @@ export type StandardAiErrorCode =
   | 'IP_OR_REFERRER_BLOCKED'
   | 'REGION_BLOCKED'
   | 'PERMISSION_DENIED'
+  | 'STREAM_REQUIRED'
   | 'MODEL_UNAVAILABLE'
   | 'QUOTA_EXHAUSTED'
   | 'RATE_LIMITED_RPM'
@@ -641,10 +642,12 @@ export function classifyXingchiErrorDetailed(
     };
   }
 
-  // 5. Model unavailable / not found / no channel
+  // 5. Model unavailable / not found / no channel / unsupported by group
   if (
     status === 404 ||
-    /model.*not found|model.*does not exist|no available channel|unsupported model/i.test(lower)
+    /model.*not found|model.*does not exist|no available channel|unsupported model|not supported by any configured account|not supported.*in this group/i.test(
+      lower
+    )
   ) {
     return {
       code: 'MODEL_UNAVAILABLE',
@@ -654,7 +657,25 @@ export function classifyXingchiErrorDetailed(
       isKeyAuthError: false,
       shortLabel: `Model không khả dụng (${statusTag})`,
       rawDetail: message,
-      hint: 'Model đang chọn không hỗ trợ hoặc hết kênh trên XingchiAPI; hãy chuyển sang model khác.',
+      hint: 'Model đang chọn không hỗ trợ trong group của key trên XingchiAPI; hãy tải lại danh mục /v1/models và chuyển sang model khả dụng (vd: gpt-6.1-sol).',
+    };
+  }
+
+  // 5b. Non-streaming blocked / streaming required policy (HTTP 403 or 400, Chinese/English)
+  if (
+    /(?:仅支持|只支持|must use|requires?).*(?:流式|stream)|stream\s*=\s*true|non[- ]?streaming|不支持非流式|同步调用/i.test(
+      lower
+    )
+  ) {
+    return {
+      code: 'STREAM_REQUIRED',
+      httpStatus: status || 403,
+      attemptStatus: 'error',
+      stopRotation: true,
+      isKeyAuthError: false,
+      shortLabel: `Bắt buộc stream=true (${statusTag})`,
+      rawDetail: message,
+      hint: 'XingchiAPI chỉ cho phép gọi dạng stream (SSE) và hạn chế gọi batch dồn dập. Hãy bật chế độ Streaming và giảm số luồng về 1–2.',
     };
   }
 
@@ -702,6 +723,20 @@ export function classifyXingchiErrorDetailed(
       shortLabel: `Quá thời gian chờ (${statusTag})`,
       rawDetail: message,
       hint: 'Giảm độ dài đoạn văn hoặc thử lại sau.',
+    };
+  }
+
+  // 8b. Network / socket errors
+  if (/fetch failed|econnreset|enotfound|econnrefused|etimedout|socket hang up|không thể kết nối/i.test(lower)) {
+    return {
+      code: 'NETWORK_ERROR',
+      httpStatus: status || 502,
+      attemptStatus: 'error',
+      stopRotation: false,
+      isKeyAuthError: false,
+      shortLabel: `Lỗi mạng (${statusTag})`,
+      rawDetail: message,
+      hint: 'Kết nối tới XingchiAPI bị gián đoạn tạm thời; thử lại sau.',
     };
   }
 

@@ -1090,15 +1090,15 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-5">
       {/* Sticky Novel-First Header */}
-      <header className="rounded-xl border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#141715] p-4 sm:p-5 space-y-4">
+      <header className="rounded-xl border border-[var(--line)] bg-[var(--card)] p-4 sm:p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="flex items-start gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-lg bg-[#2C5E4F]/10 border border-[#2C5E4F]/20 flex items-center justify-center shrink-0 text-[#2C5E4F] dark:text-[#6EE7B7]">
+            <div className="w-10 h-10 rounded-lg bg-[var(--accent)]/10 border border-[var(--accent)]/20 flex items-center justify-center shrink-0 text-[var(--accent-text)]">
               <BookOpen className="w-5 h-5" />
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="font-display text-lg sm:text-xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                <h1 className="font-display text-lg sm:text-xl font-semibold text-[var(--ink)]">
                   Từ điển &amp; Tên riêng
                 </h1>
                 <span className="text-[11px] font-mono-code text-[#666058] dark:text-[#9D978E]">
@@ -1110,7 +1110,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                   aria-label="Chọn truyện quản lý từ điển"
                   value={selectedNovelId}
                   onChange={(e) => setSelectedNovelId(e.target.value)}
-                  className="max-w-full sm:max-w-xs h-9 px-3 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C] text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF]"
+                  className="max-w-full sm:max-w-xs h-9 px-3 rounded-lg border border-[var(--line-2)] bg-white dark:bg-[#1A1E1C] text-xs font-medium text-[var(--ink)]"
                 >
                   {novels.map((n) => (
                     <option key={n.id} value={n.id}>
@@ -1120,12 +1120,12 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                   <option value="__global__">— Từ điển nền dùng chung —</option>
                 </select>
                 {!isGlobalView && (
-                  <label className="inline-flex items-center gap-1.5 text-[11.5px] text-[#57524C] dark:text-[#A8A29B] cursor-pointer select-none px-2.5 py-1.5 rounded-lg border border-[#E3DDD1] dark:border-[#232725] bg-white/70 dark:bg-[#1A1E1C]/60">
+                  <label className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--muted)] cursor-pointer select-none px-2.5 py-1.5 rounded-lg border border-[var(--line)] bg-white/70 dark:bg-[#1A1E1C]/60">
                     <input
                       type="checkbox"
                       checked={novelPref.inheritGlobal}
                       onChange={handleToggleInheritGlobal}
-                      className="rounded accent-[#2C5E4F]"
+                      className="rounded accent-[var(--accent)]"
                     />
                     <span>Kế thừa nền ({globalApproved.length})</span>
                   </label>
@@ -1142,7 +1142,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                 setAddScopeNovel(!isGlobalView);
                 setShowAddModal(true);
               }}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[#2C5E4F] text-[#FBF9F5] text-xs font-medium hover:bg-[#234A3E] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] text-xs font-medium hover:bg-[#234A3E] transition-colors cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Thêm từ</span>
@@ -1151,7 +1151,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowExtractModal(true)}
-                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg border border-[#2C5E4F]/40 bg-[#2C5E4F]/8 text-[#2C5E4F] dark:text-[#6EE7B7] text-xs font-medium hover:bg-[#2C5E4F]/15 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent)]/8 text-[var(--accent-text)] text-xs font-medium hover:bg-[var(--accent)]/15 transition-colors cursor-pointer"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>Rút trích từ Raw</span>
@@ -1161,14 +1161,14 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
         </div>
 
         {/* 3 Compact Counters + Navigation Tabs */}
-        <div className="pt-3 border-t border-[#E3DDD1] dark:border-[#232725] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="pt-3 border-t border-[var(--line)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#F1ECE2] dark:bg-[#1C201E] w-fit">
             <button
               type="button"
               onClick={() => setActiveTab('dictionary')}
               className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                 activeTab === 'dictionary'
-                  ? 'bg-white dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] shadow-sm'
+                  ? 'bg-white  text-[var(--ink)] shadow-sm'
                   : 'text-[#666058] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF]'
               }`}
             >
@@ -1179,7 +1179,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
               onClick={() => setActiveTab('inbox')}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                 activeTab === 'inbox'
-                  ? 'bg-white dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] shadow-sm'
+                  ? 'bg-white  text-[var(--ink)] shadow-sm'
                   : 'text-[#666058] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF]'
               }`}
             >
@@ -1187,7 +1187,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
               <span
                 className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono-code ${
                   pendingEntries.length > 0
-                    ? 'bg-[#9A3412]/15 text-[#9A3412] dark:text-[#FCA5A5]'
+                    ? 'bg-[#9A3412]/15 text-[var(--bad)]'
                     : 'bg-black/5 dark:bg-white/10 text-[#666058] dark:text-[#9D978E]'
                 }`}
               >
@@ -1199,7 +1199,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
               onClick={() => setActiveTab('analytics')}
               className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                 activeTab === 'analytics'
-                  ? 'bg-white dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] shadow-sm'
+                  ? 'bg-white  text-[var(--ink)] shadow-sm'
                   : 'text-[#666058] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF]'
               }`}
             >
@@ -1209,12 +1209,12 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
 
           <div className="flex flex-wrap items-center gap-3 text-[11.5px] text-[#666058] dark:text-[#9D978E] tabular-nums">
             <span>
-              Nhân vật: <strong className="text-[#1C1917] dark:text-[#EAE6DF]">{characterCount}</strong>
+              Nhân vật: <strong className="text-[var(--ink)]">{characterCount}</strong>
             </span>
             <span aria-hidden="true">·</span>
             <span>
               Riêng truyện:{' '}
-              <strong className="text-[#2C5E4F] dark:text-[#6EE7B7]">{novelApproved.length}</strong>
+              <strong className="text-[var(--accent-text)]">{novelApproved.length}</strong>
             </span>
             {ignoredEntries.length > 0 && (
               <>
@@ -1230,8 +1230,8 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
         <div
           className={`px-3.5 py-2 rounded-lg border text-xs flex items-center justify-between gap-2 ${
             feedback.kind === 'err'
-              ? 'border-[#9A3412]/35 bg-[#9A3412]/8 text-[#9A3412] dark:text-[#FCA5A5]'
-              : 'border-[#2C5E4F]/35 bg-[#2C5E4F]/8 text-[#2C5E4F] dark:text-[#6EE7B7]'
+              ? 'border-[#9A3412]/35 bg-[#9A3412]/8 text-[var(--bad)]'
+              : 'border-[var(--accent)]/35 bg-[var(--accent)]/8 text-[var(--accent-text)]'
           }`}
         >
           <span>{feedback.text}</span>
@@ -1245,7 +1245,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
       {activeTab === 'dictionary' && (
         <section className="space-y-3">
           {/* Search + Category Chips + Tools Button */}
-          <div className="rounded-xl border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#141715] p-3.5 space-y-3">
+          <div className="rounded-xl border border-[var(--line)] bg-[var(--card)] p-3.5 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
               <div className="relative flex-1">
                 <Search className="w-3.5 h-3.5 text-[#8A8277] absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1257,7 +1257,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                     setVisibleLimit(INITIAL_VISIBLE);
                   }}
                   placeholder="Tìm chữ Hán, tiếng Việt, bí danh hoặc ghi chú..."
-                  className="w-full h-9 pl-9 pr-3 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C] text-xs text-[#1C1917] dark:text-[#EAE6DF]"
+                  className="w-full h-9 pl-9 pr-3 rounded-lg border border-[var(--line-2)] bg-white dark:bg-[#1A1E1C] text-xs text-[var(--ink)]"
                 />
               </div>
               {!isGlobalView && novelPref.inheritGlobal && (
@@ -1265,7 +1265,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                   aria-label="Lọc nguồn từ điển"
                   value={scopeChip}
                   onChange={(e) => setScopeChip(e.target.value as ScopeChip)}
-                  className="h-9 px-2.5 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C] text-xs text-[#1C1917] dark:text-[#EAE6DF]"
+                  className="h-9 px-2.5 rounded-lg border border-[var(--line-2)] bg-white dark:bg-[#1A1E1C] text-xs text-[var(--ink)]"
                 >
                   <option value="all">Tất cả (riêng + nền)</option>
                   <option value="novel">Chỉ riêng truyện ({novelApproved.length})</option>
@@ -1277,8 +1277,8 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                 onClick={() => setShowTools((v) => !v)}
                 className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
                   showTools
-                    ? 'border-[#2C5E4F] bg-[#2C5E4F]/10 text-[#2C5E4F] dark:text-[#6EE7B7]'
-                    : 'border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C] text-[#57524C] dark:text-[#A8A29B]'
+                    ? 'border-[#2C5E4F] bg-[var(--accent)]/10 text-[var(--accent-text)]'
+                    : 'border-[var(--line-2)] bg-white dark:bg-[#1A1E1C] text-[var(--muted)]'
                 }`}
               >
                 <Wrench className="w-3.5 h-3.5" />
@@ -1297,8 +1297,8 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                 }}
                 className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
                   categoryFilter === 'all'
-                    ? 'border-[#2C5E4F] bg-[#2C5E4F] text-[#FBF9F5]'
-                    : 'border-[#E3DDD1] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:border-[#2C5E4F]/50'
+                    ? 'border-[#2C5E4F] bg-[var(--accent)] text-[var(--accent-ink)]'
+                    : 'border-[var(--line)] dark:border-[#2B302E] text-[var(--muted)] hover:border-[var(--accent)]/50'
                 }`}
               >
                 Tất cả
@@ -1316,8 +1316,8 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                     }}
                     className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
                       categoryFilter === cat
-                        ? 'border-[#2C5E4F] bg-[#2C5E4F] text-[#FBF9F5]'
-                        : 'border-[#E3DDD1] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:border-[#2C5E4F]/50'
+                        ? 'border-[#2C5E4F] bg-[var(--accent)] text-[var(--accent-ink)]'
+                        : 'border-[var(--line)] dark:border-[#2B302E] text-[var(--muted)] hover:border-[var(--accent)]/50'
                     }`}
                   >
                     {cat} ({count})
@@ -1328,15 +1328,15 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
 
             {/* Compact collapsible Tools Drawer */}
             {showTools && (
-              <div className="pt-3 border-t border-[#E3DDD1] dark:border-[#232725] space-y-3">
+              <div className="pt-3 border-t border-[var(--line)] space-y-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setActiveTool(activeTool === 'bulk' ? 'none' : 'bulk')}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-[11px] font-medium cursor-pointer ${
                       activeTool === 'bulk'
-                        ? 'border-[#2C5E4F] bg-[#2C5E4F]/10 text-[#2C5E4F] dark:text-[#6EE7B7]'
-                        : 'border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B]'
+                        ? 'border-[#2C5E4F] bg-[var(--accent)]/10 text-[var(--accent-text)]'
+                        : 'border-[var(--line-2)] text-[var(--muted)]'
                     }`}
                   >
                     <Upload className="w-3 h-3" />
@@ -1345,7 +1345,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleExportNovelDict('json')}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[11px] font-medium text-[#57524C] dark:text-[#A8A29B] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[var(--line-2)] text-[11px] font-medium text-[var(--muted)] cursor-pointer"
                   >
                     <Download className="w-3 h-3" />
                     Xuất JSON
@@ -1353,7 +1353,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleExportNovelDict('txt')}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[11px] font-medium text-[#57524C] dark:text-[#A8A29B] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[var(--line-2)] text-[11px] font-medium text-[var(--muted)] cursor-pointer"
                   >
                     <Download className="w-3 h-3" />
                     Xuất TXT
@@ -1364,8 +1364,8 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                       onClick={() => setActiveTool(activeTool === 'rename' ? 'none' : 'rename')}
                       className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-[11px] font-medium cursor-pointer ${
                         activeTool === 'rename'
-                          ? 'border-[#2C5E4F] bg-[#2C5E4F]/10 text-[#2C5E4F] dark:text-[#6EE7B7]'
-                          : 'border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B]'
+                          ? 'border-[#2C5E4F] bg-[var(--accent)]/10 text-[var(--accent-text)]'
+                          : 'border-[var(--line-2)] text-[var(--muted)]'
                       }`}
                     >
                       <Replace className="w-3 h-3" />
@@ -1377,8 +1377,8 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                     onClick={() => setActiveTool(activeTool === 'dupes' ? 'none' : 'dupes')}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-[11px] font-medium cursor-pointer ${
                       activeTool === 'dupes'
-                        ? 'border-[#2C5E4F] bg-[#2C5E4F]/10 text-[#2C5E4F] dark:text-[#6EE7B7]'
-                        : 'border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B]'
+                        ? 'border-[#2C5E4F] bg-[var(--accent)]/10 text-[var(--accent-text)]'
+                        : 'border-[var(--line-2)] text-[var(--muted)]'
                     }`}
                   >
                     <GitMerge className="w-3 h-3" />
@@ -1394,8 +1394,8 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                       }}
                       className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-[11px] font-medium cursor-pointer ${
                         activeTool === 'split'
-                          ? 'border-[#2C5E4F] bg-[#2C5E4F]/10 text-[#2C5E4F] dark:text-[#6EE7B7]'
-                          : 'border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B]'
+                          ? 'border-[#2C5E4F] bg-[var(--accent)]/10 text-[var(--accent-text)]'
+                          : 'border-[var(--line-2)] text-[var(--muted)]'
                       }`}
                     >
                       <BookOpen className="w-3 h-3" />
@@ -1407,8 +1407,8 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                     onClick={() => setActiveTool(activeTool === 'blacklist' ? 'none' : 'blacklist')}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-[11px] font-medium cursor-pointer ${
                       activeTool === 'blacklist'
-                        ? 'border-[#2C5E4F] bg-[#2C5E4F]/10 text-[#2C5E4F] dark:text-[#6EE7B7]'
-                        : 'border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B]'
+                        ? 'border-[#2C5E4F] bg-[var(--accent)]/10 text-[var(--accent-text)]'
+                        : 'border-[var(--line-2)] text-[var(--muted)]'
                     }`}
                   >
                     <EyeOff className="w-3 h-3" />
@@ -1418,19 +1418,19 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
 
                 {/* Tool: Bulk Import */}
                 {activeTool === 'bulk' && (
-                  <div className="p-3 rounded-lg border border-[#E3DDD1] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C] space-y-2.5">
+                  <div className="p-3 rounded-lg border border-[var(--line)] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C] space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                      <span className="font-medium text-[var(--ink)]">
                         Dán danh sách (`Hán=Việt|Loại`) hoặc JSON array
                       </span>
                       <div className="flex items-center gap-3">
                         {!isGlobalView && (
-                          <label className="inline-flex items-center gap-1.5 text-[11px] text-[#57524C] dark:text-[#A8A29B] cursor-pointer">
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--muted)] cursor-pointer">
                             <input
                               type="checkbox"
                               checked={bulkTargetGlobal}
                               onChange={(e) => setBulkTargetGlobal(e.target.checked)}
-                              className="rounded accent-[#2C5E4F]"
+                              className="rounded accent-[var(--accent)]"
                             />
                             Nhập vào Từ điển nền
                           </label>
@@ -1445,7 +1445,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                         <button
                           type="button"
                           onClick={() => fileInputRef.current?.click()}
-                          className="px-2.5 py-1 rounded border border-[#2C5E4F]/40 text-[#2C5E4F] dark:text-[#6EE7B7] text-[11px] font-medium cursor-pointer"
+                          className="px-2.5 py-1 rounded border border-[var(--accent)]/40 text-[var(--accent-text)] text-[11px] font-medium cursor-pointer"
                         >
                           Chọn tệp TXT/JSON
                         </button>
@@ -1456,13 +1456,13 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                       value={bulkText}
                       onChange={(e) => setBulkText(e.target.value)}
                       placeholder={'林尘=Lâm Trần|Nhân Vật\n青云宗=Thanh Vân Tông|Tông Môn'}
-                      className="w-full p-2 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-xs font-mono-code text-[#1C1917] dark:text-[#EAE6DF]"
+                      className="w-full p-2 rounded-md border border-[var(--line-2)] bg-[var(--card)] text-xs font-mono-code text-[var(--ink)]"
                     />
                     <div className="flex justify-end">
                       <button
                         type="button"
                         onClick={handleBulkTextSubmit}
-                        className="px-3 py-1.5 rounded-md bg-[#2C5E4F] text-[#FBF9F5] text-xs font-medium cursor-pointer"
+                        className="px-3 py-1.5 rounded-md bg-[var(--accent)] text-[var(--accent-ink)] text-xs font-medium cursor-pointer"
                       >
                         Nhập vào từ điển
                       </button>
@@ -1472,29 +1472,29 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
 
                 {/* Tool: Bulk Rename across novel */}
                 {activeTool === 'rename' && currentNovel && (
-                  <div className="p-3 rounded-lg border border-[#E3DDD1] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C] space-y-2.5 text-xs">
+                  <div className="p-3 rounded-lg border border-[var(--line)] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C] space-y-2.5 text-xs">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <input
                         value={renameOld}
                         onChange={(e) => setRenameOld(e.target.value)}
                         placeholder="Từ cũ trong bản dịch (vd: Thanh Vân Môn)"
-                        className="h-9 px-2.5 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715]"
+                        className="h-9 px-2.5 rounded-md border border-[var(--line-2)] bg-[var(--card)]"
                       />
                       <input
                         value={renameNew}
                         onChange={(e) => setRenameNew(e.target.value)}
                         placeholder="Đổi thành (vd: Thanh Vân Tông)"
-                        className="h-9 px-2.5 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715]"
+                        className="h-9 px-2.5 rounded-md border border-[var(--line-2)] bg-[var(--card)]"
                       />
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <div className="flex flex-wrap items-center gap-3 text-[#57524C] dark:text-[#A8A29B]">
+                      <div className="flex flex-wrap items-center gap-3 text-[var(--muted)]">
                         <label className="inline-flex items-center gap-1 cursor-pointer">
                           <input
                             type="checkbox"
                             checked={renameCaseSensitive}
                             onChange={(e) => setRenameCaseSensitive(e.target.checked)}
-                            className="rounded accent-[#2C5E4F]"
+                            className="rounded accent-[var(--accent)]"
                           />
                           Phân biệt hoa/thường
                         </label>
@@ -1503,7 +1503,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                             type="checkbox"
                             checked={renameUseRegex}
                             onChange={(e) => setRenameUseRegex(e.target.checked)}
-                            className="rounded accent-[#2C5E4F]"
+                            className="rounded accent-[var(--accent)]"
                           />
                           Regex
                         </label>
@@ -1512,7 +1512,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                             type="checkbox"
                             checked={renameUpdateGlossary}
                             onChange={(e) => setRenameUpdateGlossary(e.target.checked)}
-                            className="rounded accent-[#2C5E4F]"
+                            className="rounded accent-[var(--accent)]"
                           />
                           Cập nhật cả từ điển
                         </label>
@@ -1526,7 +1526,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                               setLastRenameUndo(null);
                               flash('Đã hoàn tác lần đổi tên gần nhất.');
                             }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--line-2)] cursor-pointer"
                           >
                             <RotateCcw className="w-3 h-3" />
                             Hoàn tác
@@ -1536,7 +1536,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                           type="button"
                           disabled={renameBusy || !renameOld.trim()}
                           onClick={() => void handleExecuteRename()}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-[#2C5E4F] text-[#FBF9F5] font-medium disabled:opacity-50 cursor-pointer"
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-[var(--accent)] text-[var(--accent-ink)] font-medium disabled:opacity-50 cursor-pointer"
                         >
                           {renameBusy && <Loader2 className="w-3 h-3 animate-spin" />}
                           Thay toàn truyện
@@ -1554,7 +1554,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
 
                 {/* Tool: Duplicate Merger */}
                 {activeTool === 'dupes' && (
-                  <div className="p-3 rounded-lg border border-[#E3DDD1] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C] space-y-2 text-xs">
+                  <div className="p-3 rounded-lg border border-[var(--line)] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C] space-y-2 text-xs">
                     {duplicateGroups.length === 0 ? (
                       <p className="text-[#666058] dark:text-[#9D978E]">
                         Không có chữ Hán trùng lặp trong phạm vi hiện tại.
@@ -1566,10 +1566,10 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                           return (
                             <div
                               key={grp.hanzi}
-                              className="flex flex-wrap items-center justify-between gap-2 p-2 rounded border border-[#E3DDD1] dark:border-[#2B302E]"
+                              className="flex flex-wrap items-center justify-between gap-2 p-2 rounded border border-[var(--line)] dark:border-[#2B302E]"
                             >
                               <div className="flex flex-wrap items-center gap-2">
-                                <span className="font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                                <span className="font-semibold text-[var(--ink)]">
                                   {grp.hanzi}:
                                 </span>
                                 {grp.items.map((item) => (
@@ -1594,7 +1594,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                                   onMergeDuplicates?.([keep], removeIds);
                                   flash(`Đã gộp trùng "${grp.hanzi}".`);
                                 }}
-                                className="px-2 py-1 rounded bg-[#2C5E4F] text-[#FBF9F5] text-[11px] cursor-pointer"
+                                className="px-2 py-1 rounded bg-[var(--accent)] text-[var(--accent-ink)] text-[11px] cursor-pointer"
                               >
                                 Gộp
                               </button>
@@ -1608,7 +1608,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
 
                 {/* Tool: Split Global entries into matching novels */}
                 {activeTool === 'split' && (
-                  <div className="p-3 rounded-lg border border-[#E3DDD1] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C] space-y-2 text-xs">
+                  <div className="p-3 rounded-lg border border-[var(--line)] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C] space-y-2 text-xs">
                     {splitBusy ? (
                       <div className="flex items-center gap-2 text-[#666058]">
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1622,7 +1622,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                         <button
                           type="button"
                           onClick={() => void handleScanGlobalSplit()}
-                          className="text-[#2C5E4F] dark:text-[#6EE7B7] font-medium cursor-pointer"
+                          className="text-[var(--accent-text)] font-medium cursor-pointer"
                         >
                           Quét lại
                         </button>
@@ -1632,10 +1632,10 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                         {splitSuggestions.slice(0, 40).map((s) => (
                           <div
                             key={s.entry.id}
-                            className="flex flex-wrap items-center justify-between gap-2 p-2 rounded border border-[#E3DDD1] dark:border-[#2B302E]"
+                            className="flex flex-wrap items-center justify-between gap-2 p-2 rounded border border-[var(--line)] dark:border-[#2B302E]"
                           >
                             <div>
-                              <strong className="text-[#1C1917] dark:text-[#EAE6DF]">{s.entry.hanzi}</strong>{' '}
+                              <strong className="text-[var(--ink)]">{s.entry.hanzi}</strong>{' '}
                               → {s.entry.vietnamese}
                             </div>
                             <div className="flex flex-wrap gap-1.5">
@@ -1644,7 +1644,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                                   key={m.novelId}
                                   type="button"
                                   onClick={() => handleAssignGlobalToNovel(s.entry, m.novelId)}
-                                  className="px-2 py-0.5 rounded border border-[#2C5E4F]/40 text-[#2C5E4F] dark:text-[#6EE7B7] text-[10.5px] cursor-pointer hover:bg-[#2C5E4F]/10"
+                                  className="px-2 py-0.5 rounded border border-[var(--accent)]/40 text-[var(--accent-text)] text-[10.5px] cursor-pointer hover:bg-[var(--accent)]/10"
                                 >
                                   → {m.title} ({m.chapterHits} ch)
                                 </button>
@@ -1659,7 +1659,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
 
                 {/* Tool: Blacklist (Ignored terms) */}
                 {activeTool === 'blacklist' && (
-                  <div className="p-3 rounded-lg border border-[#E3DDD1] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C] space-y-2 text-xs">
+                  <div className="p-3 rounded-lg border border-[var(--line)] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C] space-y-2 text-xs">
                     {ignoredEntries.length === 0 ? (
                       <p className="text-[#666058] dark:text-[#9D978E]">
                         Danh sách bỏ qua trống. Các từ bạn bấm “Bỏ qua” sẽ nằm ở đây để AI không gợi ý lại.
@@ -1669,20 +1669,20 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                         {ignoredEntries.map((entry) => (
                           <span
                             key={entry.id}
-                            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[11px]"
+                            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-[var(--line-2)] text-[11px]"
                           >
-                            <span className="font-medium text-[#1C1917] dark:text-[#EAE6DF]">{entry.hanzi}</span>
+                            <span className="font-medium text-[var(--ink)]">{entry.hanzi}</span>
                             <button
                               type="button"
                               onClick={() => handleRestoreEntry(entry, 'pending')}
-                              className="text-[#2C5E4F] dark:text-[#6EE7B7] hover:underline cursor-pointer"
+                              className="text-[var(--accent-text)] hover:underline cursor-pointer"
                             >
                               Khôi phục
                             </button>
                             <button
                               type="button"
                               onClick={() => onDeleteEntry(entry.id)}
-                              className="text-[#9A3412] dark:text-[#FCA5A5] cursor-pointer"
+                              className="text-[var(--bad)] cursor-pointer"
                               title="Xóa khỏi blacklist"
                             >
                               <X className="w-3 h-3" />
@@ -1698,10 +1698,10 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
           </div>
 
           {/* Main Dictionary Table with Inline Editing */}
-          <div className="rounded-xl border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#141715] overflow-hidden">
+          <div className="rounded-xl border border-[var(--line)] bg-[var(--card)] overflow-hidden">
             {visibleApproved.length === 0 ? (
               <div className="p-10 text-center space-y-2">
-                <p className="text-sm font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                <p className="text-sm font-medium text-[var(--ink)]">
                   {effectiveApproved.length === 0
                     ? 'Truyện này chưa có từ điển riêng.'
                     : 'Không có mục từ nào khớp bộ lọc.'}
@@ -1714,7 +1714,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-[#E3DDD1] dark:border-[#232725] bg-[#F4EFE6]/70 dark:bg-[#191D1B] text-[11px] uppercase tracking-wider text-[#666058] dark:text-[#9D978E]">
+                    <tr className="border-b border-[var(--line)] bg-[#F4EFE6]/70 dark:bg-[#191D1B] text-[11px] uppercase tracking-wider text-[#666058] dark:text-[#9D978E]">
                       <th className="py-2.5 px-3 font-medium">Chữ Hán</th>
                       <th className="py-2.5 px-3 font-medium">Tiếng Việt</th>
                       <th className="py-2.5 px-3 font-medium">Loại</th>
@@ -1731,19 +1731,19 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
 
                       if (isEditing && editDraft) {
                         return (
-                          <tr key={entry.id} className="bg-[#2C5E4F]/5">
+                          <tr key={entry.id} className="bg-[var(--accent)]/5">
                             <td className="p-2">
                               <input
                                 value={editDraft.hanzi}
                                 onChange={(e) => setEditDraft({ ...editDraft, hanzi: e.target.value })}
-                                className="w-full h-8 px-2 rounded border border-[#2C5E4F]/50 bg-white dark:bg-[#141715]"
+                                className="w-full h-8 px-2 rounded border border-[var(--accent)]/50 bg-white "
                               />
                             </td>
                             <td className="p-2">
                               <input
                                 value={editDraft.vietnamese}
                                 onChange={(e) => setEditDraft({ ...editDraft, vietnamese: e.target.value })}
-                                className="w-full h-8 px-2 rounded border border-[#2C5E4F]/50 bg-white dark:bg-[#141715]"
+                                className="w-full h-8 px-2 rounded border border-[var(--accent)]/50 bg-white "
                               />
                             </td>
                             <td className="p-2">
@@ -1755,7 +1755,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                                     category: e.target.value as GlossaryCategory,
                                   })
                                 }
-                                className="h-8 px-1.5 rounded border border-[#2C5E4F]/50 bg-white dark:bg-[#141715]"
+                                className="h-8 px-1.5 rounded border border-[var(--accent)]/50 bg-white "
                               >
                                 {GLOSSARY_CATEGORIES.map((c) => (
                                   <option key={c} value={c}>
@@ -1775,7 +1775,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                                         gender: e.target.value as GlossaryGender,
                                       })
                                     }
-                                    className="h-8 px-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#141715]"
+                                    className="h-8 px-1 rounded border border-[var(--line-2)] bg-white "
                                   >
                                     <option value="">GT</option>
                                     <option value="nam">Nam</option>
@@ -1787,13 +1787,13 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                                   value={editDraft.aliasesText}
                                   onChange={(e) => setEditDraft({ ...editDraft, aliasesText: e.target.value })}
                                   placeholder="Bí danh Hán (phẩy)"
-                                  className="w-28 h-8 px-2 rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#141715]"
+                                  className="w-28 h-8 px-2 rounded border border-[var(--line-2)] bg-white "
                                 />
                                 <input
                                   value={editDraft.note}
                                   onChange={(e) => setEditDraft({ ...editDraft, note: e.target.value })}
                                   placeholder="Ghi chú"
-                                  className="flex-1 min-w-[90px] h-8 px-2 rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#141715]"
+                                  className="flex-1 min-w-[90px] h-8 px-2 rounded border border-[var(--line-2)] bg-white "
                                 />
                               </div>
                             </td>
@@ -1806,7 +1806,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                                     mode: e.target.value as GlossaryMatchMode,
                                   })
                                 }
-                                className="h-8 px-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#141715]"
+                                className="h-8 px-1 rounded border border-[var(--line-2)] bg-white "
                               >
                                 <option value="exact">Chính xác</option>
                                 <option value="contextual">Tham khảo</option>
@@ -1817,7 +1817,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                               <button
                                 type="button"
                                 onClick={saveInlineEdit}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#2C5E4F] text-[#FBF9F5] mr-1 cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--accent)] text-[var(--accent-ink)] mr-1 cursor-pointer"
                               >
                                 <Check className="w-3 h-3" />
                                 Lưu
@@ -1828,7 +1828,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                                   setEditingId(null);
                                   setEditDraft(null);
                                 }}
-                                className="px-2 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] cursor-pointer"
+                                className="px-2 py-1 rounded border border-[var(--line-2)] cursor-pointer"
                               >
                                 Hủy
                               </button>
@@ -1842,7 +1842,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                           key={entry.id}
                           className="hover:bg-[#F4EFE6]/45 dark:hover:bg-[#191D1B]/70 transition-colors"
                         >
-                          <td className="py-2.5 px-3 font-medium text-[#1C1917] dark:text-[#EAE6DF] whitespace-nowrap">
+                          <td className="py-2.5 px-3 font-medium text-[var(--ink)] whitespace-nowrap">
                             {entry.hanzi}
                             {isShared && (
                               <span className="ml-1.5 text-[9.5px] px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10 text-[#666058] dark:text-[#9D978E]">
@@ -1850,7 +1850,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                               </span>
                             )}
                           </td>
-                          <td className="py-2.5 px-3 font-semibold text-[#2C5E4F] dark:text-[#6EE7B7]">
+                          <td className="py-2.5 px-3 font-semibold text-[var(--accent-text)]">
                             {entry.vietnamese}
                           </td>
                           <td className="py-2.5 px-3 whitespace-nowrap">
@@ -1879,7 +1879,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                                 type="button"
                                 onClick={() => startInlineEdit(entry)}
                                 title="Sửa nhanh trên dòng"
-                                className="p-1.5 rounded hover:bg-black/5 dark:hover:bg-white/10 text-[#57524C] dark:text-[#A8A29B] cursor-pointer"
+                                className="p-1.5 rounded hover:bg-black/5 dark:hover:bg-white/10 text-[var(--muted)] cursor-pointer"
                               >
                                 <Pencil className="w-3.5 h-3.5" />
                               </button>
@@ -1893,7 +1893,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                                     setActiveTool('rename');
                                   }}
                                   title="Đổi tên từ này toàn truyện"
-                                  className="p-1.5 rounded hover:bg-black/5 dark:hover:bg-white/10 text-[#57524C] dark:text-[#A8A29B] cursor-pointer"
+                                  className="p-1.5 rounded hover:bg-black/5 dark:hover:bg-white/10 text-[var(--muted)] cursor-pointer"
                                 >
                                   <Replace className="w-3.5 h-3.5" />
                                 </button>
@@ -1910,7 +1910,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                                 type="button"
                                 onClick={() => onDeleteEntry(entry.id)}
                                 title="Xóa"
-                                className="p-1.5 rounded hover:bg-[#9A3412]/10 text-[#9A3412] dark:text-[#FCA5A5] cursor-pointer"
+                                className="p-1.5 rounded hover:bg-[#9A3412]/10 text-[var(--bad)] cursor-pointer"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -1925,11 +1925,11 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
             )}
 
             {filteredApproved.length > visibleLimit && (
-              <div className="p-3 border-t border-[#E3DDD1] dark:border-[#232725] text-center">
+              <div className="p-3 border-t border-[var(--line)] text-center">
                 <button
                   type="button"
                   onClick={() => setVisibleLimit((v) => v + 80)}
-                  className="px-4 py-1.5 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF] hover:border-[#2C5E4F] cursor-pointer"
+                  className="px-4 py-1.5 rounded-lg border border-[var(--line-2)] text-xs font-medium text-[var(--ink)] hover:border-[#2C5E4F] cursor-pointer"
                 >
                   Xem thêm ({filteredApproved.length - visibleLimit} mục còn lại)
                 </button>
@@ -1942,10 +1942,10 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
       {/* ==================== TAB 2: REVIEW INBOX ==================== */}
       {activeTab === 'inbox' && (
         <section className="space-y-3">
-          <div className="rounded-xl border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#141715] p-4 space-y-3">
+          <div className="rounded-xl border border-[var(--line)] bg-[var(--card)] p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="font-display text-base font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                <h2 className="font-display text-base font-semibold text-[var(--ink)]">
                   Hộp duyệt từ mới ({pendingEntries.length})
                 </h2>
                 <p className="text-xs text-[#666058] dark:text-[#9D978E]">
@@ -1962,7 +1962,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                           pendingEntries.filter((g) => (g.confidence || 0) >= 75 && g.vietnamese.trim()).map((g) => g.id)
                         )
                       }
-                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#2C5E4F] text-[#FBF9F5] text-[11.5px] font-medium cursor-pointer"
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[var(--accent)] text-[var(--accent-ink)] text-[11.5px] font-medium cursor-pointer"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       Duyệt tin cậy ≥ 75%
@@ -1972,14 +1972,14 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                         <button
                           type="button"
                           onClick={() => handleBulkApprove(Array.from(selectedPendingIds))}
-                          className="h-8 px-3 rounded-md border border-[#2C5E4F]/40 text-[#2C5E4F] dark:text-[#6EE7B7] text-[11.5px] font-medium cursor-pointer"
+                          className="h-8 px-3 rounded-md border border-[var(--accent)]/40 text-[var(--accent-text)] text-[11.5px] font-medium cursor-pointer"
                         >
                           Duyệt đã chọn ({selectedPendingIds.size})
                         </button>
                         <button
                           type="button"
                           onClick={() => handleBulkIgnore(Array.from(selectedPendingIds))}
-                          className="h-8 px-3 rounded-md border border-[#9A3412]/35 text-[#9A3412] dark:text-[#FCA5A5] text-[11.5px] font-medium cursor-pointer"
+                          className="h-8 px-3 rounded-md border border-[#9A3412]/35 text-[var(--bad)] text-[11.5px] font-medium cursor-pointer"
                         >
                           Bỏ qua ({selectedPendingIds.size})
                         </button>
@@ -1991,15 +1991,15 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
             </div>
 
             {pendingEntries.length === 0 ? (
-              <div className="py-10 text-center space-y-2 border-t border-[#E3DDD1] dark:border-[#232725]">
-                <p className="text-sm font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+              <div className="py-10 text-center space-y-2 border-t border-[var(--line)]">
+                <p className="text-sm font-medium text-[var(--ink)]">
                   Hộp duyệt đang sạch sẽ!
                 </p>
                 {!isGlobalView && (
                   <button
                     type="button"
                     onClick={() => setShowExtractModal(true)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#2C5E4F] text-[#FBF9F5] text-xs font-medium cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] text-xs font-medium cursor-pointer"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     Rút trích từ mới từ Raw
@@ -2007,7 +2007,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                 )}
               </div>
             ) : (
-              <div className="divide-y divide-[#ECE7DC] dark:divide-[#202422] border-t border-[#E3DDD1] dark:border-[#232725]">
+              <div className="divide-y divide-[#ECE7DC] dark:divide-[#202422] border-t border-[var(--line)]">
                 {pendingEntries.map((entry) => {
                   const draft = inboxDrafts[entry.id];
                   const valViet = draft?.vietnamese ?? entry.vietnamese;
@@ -2031,10 +2031,10 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                                 return next;
                               });
                             }}
-                            className="rounded accent-[#2C5E4F]"
+                            className="rounded accent-[var(--accent)]"
                           />
                           <div className="min-w-0">
-                            <div className="font-semibold text-sm text-[#1C1917] dark:text-[#EAE6DF]">
+                            <div className="font-semibold text-sm text-[var(--ink)]">
                               {entry.hanzi}
                             </div>
                             <div className="text-[10.5px] text-[#666058] dark:text-[#9D978E] tabular-nums">
@@ -2055,7 +2055,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                               }))
                             }
                             placeholder="Nhập nghĩa tiếng Việt..."
-                            className="flex-1 min-w-[140px] h-8 px-2.5 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C] text-xs"
+                            className="flex-1 min-w-[140px] h-8 px-2.5 rounded-md border border-[var(--line-2)] bg-white dark:bg-[#1A1E1C] text-xs"
                           />
                           <select
                             value={valCat}
@@ -2068,7 +2068,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                                 },
                               }))
                             }
-                            className="h-8 px-2 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C] text-xs"
+                            className="h-8 px-2 rounded-md border border-[var(--line-2)] bg-white dark:bg-[#1A1E1C] text-xs"
                           >
                             {GLOSSARY_CATEGORIES.map((c) => (
                               <option key={c} value={c}>
@@ -2088,7 +2088,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                                   },
                                 }))
                               }
-                              className="h-8 px-1.5 rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C] text-xs"
+                              className="h-8 px-1.5 rounded-md border border-[var(--line-2)] bg-white dark:bg-[#1A1E1C] text-xs"
                             >
                               <option value="">GT</option>
                               <option value="nam">Nam</option>
@@ -2109,7 +2109,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                                   return next;
                                 })
                               }
-                              className="px-2 py-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[11px] text-[#57524C] dark:text-[#A8A29B] cursor-pointer"
+                              className="px-2 py-1 rounded border border-[var(--line-2)] text-[11px] text-[var(--muted)] cursor-pointer"
                             >
                               Ngữ cảnh
                             </button>
@@ -2118,7 +2118,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                             <button
                               type="button"
                               onClick={() => void handleAISuggestSingleInbox(entry)}
-                              className="px-2 py-1 rounded border border-[#2C5E4F]/40 text-[#2C5E4F] dark:text-[#6EE7B7] text-[11px] cursor-pointer"
+                              className="px-2 py-1 rounded border border-[var(--accent)]/40 text-[var(--accent-text)] text-[11px] cursor-pointer"
                               title="Nhờ AI gợi ý tên Việt"
                             >
                               AI gợi ý
@@ -2127,7 +2127,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                           <button
                             type="button"
                             onClick={() => handleApprovePending(entry)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#2C5E4F] text-[#FBF9F5] text-[11px] font-medium cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--accent)] text-[var(--accent-ink)] text-[11px] font-medium cursor-pointer"
                           >
                             <Check className="w-3 h-3" />
                             Duyệt
@@ -2135,7 +2135,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                           <button
                             type="button"
                             onClick={() => handleIgnoreEntry(entry)}
-                            className="px-2 py-1 rounded border border-[#9A3412]/35 text-[#9A3412] dark:text-[#FCA5A5] text-[11px] cursor-pointer"
+                            className="px-2 py-1 rounded border border-[#9A3412]/35 text-[var(--bad)] text-[11px] cursor-pointer"
                           >
                             Bỏ qua
                           </button>
@@ -2143,7 +2143,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                       </div>
 
                       {isExpanded && entry.sampleContext && (
-                        <div className="ml-6 px-3 py-1.5 rounded bg-[#F4EFE6] dark:bg-[#1C201E] text-[11.5px] text-[#57524C] dark:text-[#A8A29B]">
+                        <div className="ml-6 px-3 py-1.5 rounded bg-[#F4EFE6] dark:bg-[#1C201E] text-[11.5px] text-[var(--muted)]">
                           …{entry.sampleContext}…
                         </div>
                       )}
@@ -2160,10 +2160,10 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
       {activeTab === 'analytics' && (
         <section className="space-y-4">
           {/* Consistency / Drift Detector */}
-          <div className="rounded-xl border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#141715] p-4 space-y-3">
+          <div className="rounded-xl border border-[var(--line)] bg-[var(--card)] p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="font-display text-base font-semibold text-[#1C1917] dark:text-[#EAE6DF] flex items-center gap-2">
+                <h2 className="font-display text-base font-semibold text-[var(--ink)] flex items-center gap-2">
                   <AlertTriangle className="w-4 h-4 text-[#B45309]" />
                   Kiểm tra dịch lệch &amp; đồng nhất
                 </h2>
@@ -2176,7 +2176,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                   type="button"
                   disabled={driftBusy}
                   onClick={() => void handleRunDriftCheck()}
-                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#2C5E4F] text-[#FBF9F5] text-xs font-medium disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] text-xs font-medium disabled:opacity-50 cursor-pointer"
                 >
                   {driftBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   Quét kiểm tra
@@ -2186,7 +2186,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
 
             {driftItems !== null && (
               driftItems.length === 0 ? (
-                <div className="p-3 rounded-lg border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-xs text-[#2C5E4F] dark:text-[#6EE7B7]">
+                <div className="p-3 rounded-lg border border-[var(--accent)]/30 bg-[var(--accent)]/5 text-xs text-[var(--accent-text)]">
                   Chưa phát hiện từ điển nào bị dịch lệch trong truyện này.
                 </div>
               ) : (
@@ -2194,12 +2194,12 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                   {driftItems.slice(0, 50).map((d) => (
                     <div
                       key={d.entry.id}
-                      className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg border border-[#E3DDD1] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C] text-xs"
+                      className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg border border-[var(--line)] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C] text-xs"
                     >
                       <div>
-                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">{d.entry.hanzi}</strong>{' '}
-                        → <span className="text-[#2C5E4F] dark:text-[#6EE7B7] font-medium">{d.entry.vietnamese}</span>
-                        <span className="ml-2 text-[11px] text-[#9A3412] dark:text-[#FCA5A5]">
+                        <strong className="text-[var(--ink)]">{d.entry.hanzi}</strong>{' '}
+                        → <span className="text-[var(--accent-text)] font-medium">{d.entry.vietnamese}</span>
+                        <span className="ml-2 text-[11px] text-[var(--bad)]">
                           lệch ở {d.missingChapterCount}/{d.rawChapterCount} chương
                         </span>
                         <div className="text-[10.5px] text-[#666058] dark:text-[#9D978E]">
@@ -2216,7 +2216,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                           setShowTools(true);
                           setActiveTool('rename');
                         }}
-                        className="px-2.5 py-1 rounded border border-[#2C5E4F]/40 text-[#2C5E4F] dark:text-[#6EE7B7] text-[11px] font-medium cursor-pointer"
+                        className="px-2.5 py-1 rounded border border-[var(--accent)]/40 text-[var(--accent-text)] text-[11px] font-medium cursor-pointer"
                       >
                         Mở Đổi tên
                       </button>
@@ -2228,15 +2228,15 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
           </div>
 
           {/* Toggleable Charts */}
-          <div className="rounded-xl border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#141715] p-4 space-y-3">
+          <div className="rounded-xl border border-[var(--line)] bg-[var(--card)] p-4 space-y-3">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setShowFreqCharts((v) => !v)}
                 className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border text-xs font-medium cursor-pointer ${
                   showFreqCharts
-                    ? 'border-[#2C5E4F] bg-[#2C5E4F]/10 text-[#2C5E4F] dark:text-[#6EE7B7]'
-                    : 'border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B]'
+                    ? 'border-[#2C5E4F] bg-[var(--accent)]/10 text-[var(--accent-text)]'
+                    : 'border-[var(--line-2)] text-[var(--muted)]'
                 }`}
               >
                 <BarChart3 className="w-3.5 h-3.5" />
@@ -2247,8 +2247,8 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                 onClick={() => setShowHanVietChart((v) => !v)}
                 className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border text-xs font-medium cursor-pointer ${
                   showHanVietChart
-                    ? 'border-[#2C5E4F] bg-[#2C5E4F]/10 text-[#2C5E4F] dark:text-[#6EE7B7]'
-                    : 'border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B]'
+                    ? 'border-[#2C5E4F] bg-[var(--accent)]/10 text-[var(--accent-text)]'
+                    : 'border-[var(--line-2)] text-[var(--muted)]'
                 }`}
               >
                 <BarChart3 className="w-3.5 h-3.5" />
@@ -2257,12 +2257,12 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
             </div>
 
             {showFreqCharts && freqResult && (
-              <div className="space-y-3 pt-2 border-t border-[#E3DDD1] dark:border-[#232725]">
+              <div className="space-y-3 pt-2 border-t border-[var(--line)]">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <select
                     value={freqSourceMode}
                     onChange={(e) => setFreqSourceMode(e.target.value as FrequencySourceMode)}
-                    className="h-8 px-2 rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C]"
+                    className="h-8 px-2 rounded border border-[var(--line-2)] bg-white dark:bg-[#1A1E1C]"
                   >
                     <option value="smart">Thông minh (dịch + raw)</option>
                     <option value="translated">Chỉ bản dịch</option>
@@ -2271,7 +2271,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                   <select
                     value={freqGroup}
                     onChange={(e) => setFreqGroup(e.target.value as 'all' | TermFrequencyGroup)}
-                    className="h-8 px-2 rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C]"
+                    className="h-8 px-2 rounded border border-[var(--line-2)] bg-white dark:bg-[#1A1E1C]"
                   >
                     <option value="all">Tất cả nhóm</option>
                     <option value="nhan_vat">Nhân vật</option>
@@ -2301,7 +2301,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
             )}
 
             {showHanVietChart && hanVietStats && (
-              <div className="pt-2 border-t border-[#E3DDD1] dark:border-[#232725]">
+              <div className="pt-2 border-t border-[var(--line)]">
                 <GlossaryHanVietChart
                   analysis={hanVietStats}
                   activeSearch={search}
@@ -2325,9 +2325,9 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
       {/* ==================== MODAL: ADD ENTRY ==================== */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-xl border border-[#E3DDD1] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] p-5 space-y-4 shadow-xl">
+          <div className="w-full max-w-lg rounded-xl border border-[var(--line)] dark:border-[#2B302E] bg-[var(--card)] p-5 space-y-4 shadow-xl">
             <div className="flex items-center justify-between">
-              <h3 className="font-display text-base font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+              <h3 className="font-display text-base font-semibold text-[var(--ink)]">
                 Thêm thuật ngữ / tên riêng
               </h3>
               <button type="button" onClick={() => setShowAddModal(false)} className="cursor-pointer opacity-70 hover:opacity-100">
@@ -2338,35 +2338,35 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
             <form onSubmit={handleSubmitAdd} className="space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="space-y-1">
-                  <span className="font-medium text-[#57524C] dark:text-[#A8A29B]">Chữ Hán *</span>
+                  <span className="font-medium text-[var(--muted)]">Chữ Hán *</span>
                   <input
                     autoFocus
                     required
                     value={addHanzi}
                     onChange={(e) => setAddHanzi(e.target.value)}
                     placeholder="vd: 林尘"
-                    className="w-full h-9 px-2.5 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C]"
+                    className="w-full h-9 px-2.5 rounded-lg border border-[var(--line-2)] bg-white dark:bg-[#1A1E1C]"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="font-medium text-[#57524C] dark:text-[#A8A29B]">Tiếng Việt *</span>
+                  <span className="font-medium text-[var(--muted)]">Tiếng Việt *</span>
                   <input
                     required
                     value={addViet}
                     onChange={(e) => setAddViet(e.target.value)}
                     placeholder="vd: Lâm Trần"
-                    className="w-full h-9 px-2.5 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C]"
+                    className="w-full h-9 px-2.5 rounded-lg border border-[var(--line-2)] bg-white dark:bg-[#1A1E1C]"
                   />
                 </label>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <label className="space-y-1">
-                  <span className="font-medium text-[#57524C] dark:text-[#A8A29B]">Phân loại</span>
+                  <span className="font-medium text-[var(--muted)]">Phân loại</span>
                   <select
                     value={addCategory}
                     onChange={(e) => setAddCategory(e.target.value as GlossaryCategory)}
-                    className="w-full h-9 px-2 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C]"
+                    className="w-full h-9 px-2 rounded-lg border border-[var(--line-2)] bg-white dark:bg-[#1A1E1C]"
                   >
                     {GLOSSARY_CATEGORIES.map((c) => (
                       <option key={c} value={c}>
@@ -2376,11 +2376,11 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                   </select>
                 </label>
                 <label className="space-y-1">
-                  <span className="font-medium text-[#57524C] dark:text-[#A8A29B]">Chế độ khớp</span>
+                  <span className="font-medium text-[var(--muted)]">Chế độ khớp</span>
                   <select
                     value={addMode}
                     onChange={(e) => setAddMode(e.target.value as GlossaryMatchMode)}
-                    className="w-full h-9 px-2 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C]"
+                    className="w-full h-9 px-2 rounded-lg border border-[var(--line-2)] bg-white dark:bg-[#1A1E1C]"
                   >
                     <option value="exact">Khớp chính xác</option>
                     <option value="contextual">Tham khảo</option>
@@ -2389,11 +2389,11 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                 </label>
                 {addCategory === 'Nhân Vật' && (
                   <label className="space-y-1">
-                    <span className="font-medium text-[#57524C] dark:text-[#A8A29B]">Giới tính</span>
+                    <span className="font-medium text-[var(--muted)]">Giới tính</span>
                     <select
                       value={addGender}
                       onChange={(e) => setAddGender(e.target.value as GlossaryGender)}
-                      className="w-full h-9 px-2 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C]"
+                      className="w-full h-9 px-2 rounded-lg border border-[var(--line-2)] bg-white dark:bg-[#1A1E1C]"
                     >
                       <option value="">Chưa rõ</option>
                       <option value="nam">Nam</option>
@@ -2406,34 +2406,34 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="space-y-1">
-                  <span className="font-medium text-[#57524C] dark:text-[#A8A29B]">
+                  <span className="font-medium text-[var(--muted)]">
                     Bí danh Hán (phân tách dấu phẩy)
                   </span>
                   <input
                     value={addAliases}
                     onChange={(e) => setAddAliases(e.target.value)}
                     placeholder="vd: 尘儿, 林师弟"
-                    className="w-full h-9 px-2.5 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C]"
+                    className="w-full h-9 px-2.5 rounded-lg border border-[var(--line-2)] bg-white dark:bg-[#1A1E1C]"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="font-medium text-[#57524C] dark:text-[#A8A29B]">Ghi chú ngắn</span>
+                  <span className="font-medium text-[var(--muted)]">Ghi chú ngắn</span>
                   <input
                     value={addNote}
                     onChange={(e) => setAddNote(e.target.value)}
                     placeholder="vd: nam chính, gọi sư phụ"
-                    className="w-full h-9 px-2.5 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C]"
+                    className="w-full h-9 px-2.5 rounded-lg border border-[var(--line-2)] bg-white dark:bg-[#1A1E1C]"
                   />
                 </label>
               </div>
 
               {!isGlobalView && (
-                <label className="inline-flex items-center gap-2 text-[11.5px] text-[#57524C] dark:text-[#A8A29B] cursor-pointer">
+                <label className="inline-flex items-center gap-2 text-[11.5px] text-[var(--muted)] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={addScopeNovel}
                     onChange={(e) => setAddScopeNovel(e.target.checked)}
-                    className="rounded accent-[#2C5E4F]"
+                    className="rounded accent-[var(--accent)]"
                   />
                   <span>Lưu riêng cho “{currentNovel?.title}” (khuyên dùng)</span>
                 </label>
@@ -2443,13 +2443,13 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowAddModal(false)}
-                  className="h-9 px-3.5 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] cursor-pointer"
+                  className="h-9 px-3.5 rounded-lg border border-[var(--line-2)] cursor-pointer"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
-                  className="h-9 px-4 rounded-lg bg-[#2C5E4F] text-[#FBF9F5] font-medium cursor-pointer"
+                  className="h-9 px-4 rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] font-medium cursor-pointer"
                 >
                   Lưu mục từ
                 </button>
@@ -2462,10 +2462,10 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
       {/* ==================== MODAL: 2-STAGE RAW EXTRACTOR ==================== */}
       {showExtractModal && currentNovel && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-xl border border-[#E3DDD1] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] p-5 space-y-4 shadow-xl">
+          <div className="w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-xl border border-[var(--line)] dark:border-[#2B302E] bg-[var(--card)] p-5 space-y-4 shadow-xl">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h3 className="font-display text-base font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                <h3 className="font-display text-base font-semibold text-[var(--ink)]">
                   Rút trích từ mới 2 tầng — {currentNovel.title}
                 </h3>
                 <p className="text-xs text-[#666058] dark:text-[#9D978E]">
@@ -2483,11 +2483,11 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <label className="space-y-1">
-                <span className="font-medium text-[#57524C] dark:text-[#A8A29B]">Phạm vi chương</span>
+                <span className="font-medium text-[var(--muted)]">Phạm vi chương</span>
                 <select
                   value={extractRangeMode}
                   onChange={(e) => setExtractRangeMode(e.target.value as 'all' | 'new' | 'custom')}
-                  className="w-full h-9 px-2 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C]"
+                  className="w-full h-9 px-2 rounded-lg border border-[var(--line-2)] bg-white dark:bg-[#1A1E1C]"
                 >
                   <option value="new">
                     Chỉ chương mới (sau ch.{novelPref.lastScannedChapter || 0})
@@ -2497,11 +2497,11 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                 </select>
               </label>
               <label className="space-y-1">
-                <span className="font-medium text-[#57524C] dark:text-[#A8A29B]">Lặp tối thiểu</span>
+                <span className="font-medium text-[var(--muted)]">Lặp tối thiểu</span>
                 <select
                   value={extractMinOcc}
                   onChange={(e) => setExtractMinOcc(Number(e.target.value))}
-                  className="w-full h-9 px-2 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C]"
+                  className="w-full h-9 px-2 rounded-lg border border-[var(--line-2)] bg-white dark:bg-[#1A1E1C]"
                 >
                   <option value={2}>≥ 2 lần (bắt rộng)</option>
                   <option value={3}>≥ 3 lần (cân bằng)</option>
@@ -2509,11 +2509,11 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                 </select>
               </label>
               <label className="space-y-1">
-                <span className="font-medium text-[#57524C] dark:text-[#A8A29B]">Tối đa ứng viên</span>
+                <span className="font-medium text-[var(--muted)]">Tối đa ứng viên</span>
                 <select
                   value={extractMaxCand}
                   onChange={(e) => setExtractMaxCand(Number(e.target.value))}
-                  className="w-full h-9 px-2 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C]"
+                  className="w-full h-9 px-2 rounded-lg border border-[var(--line-2)] bg-white dark:bg-[#1A1E1C]"
                 >
                   <option value={60}>60 ứng viên</option>
                   <option value={120}>120 ứng viên</option>
@@ -2530,7 +2530,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                   min={1}
                   value={extractFromCh}
                   onChange={(e) => setExtractFromCh(Number(e.target.value) || 1)}
-                  className="w-20 h-8 px-2 rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C]"
+                  className="w-20 h-8 px-2 rounded border border-[var(--line-2)] bg-white dark:bg-[#1A1E1C]"
                 />
                 <span>đến</span>
                 <input
@@ -2538,7 +2538,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                   min={1}
                   value={extractToCh}
                   onChange={(e) => setExtractToCh(Number(e.target.value) || 1)}
-                  className="w-20 h-8 px-2 rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-white dark:bg-[#1A1E1C]"
+                  className="w-20 h-8 px-2 rounded border border-[var(--line-2)] bg-white dark:bg-[#1A1E1C]"
                 />
               </div>
             )}
@@ -2548,34 +2548,34 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                 type="button"
                 disabled={extractScanning || extractAIBusy}
                 onClick={() => void handleRunLocalExtract()}
-                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-[#2C5E4F] text-[#FBF9F5] text-xs font-medium disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] text-xs font-medium disabled:opacity-50 cursor-pointer"
               >
                 {extractScanning && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 Quét cục bộ (0 token)
               </button>
               {extractAIProgress && (
-                <span className="text-xs text-[#2C5E4F] dark:text-[#6EE7B7]">{extractAIProgress}</span>
+                <span className="text-xs text-[var(--accent-text)]">{extractAIProgress}</span>
               )}
             </div>
 
             {extractError && (
-              <div className="px-3 py-2 rounded-lg border border-[#9A3412]/35 bg-[#9A3412]/8 text-xs text-[#9A3412] dark:text-[#FCA5A5]">
+              <div className="px-3 py-2 rounded-lg border border-[#9A3412]/35 bg-[#9A3412]/8 text-xs text-[var(--bad)]">
                 {extractError}
               </div>
             )}
 
             {extractCandidates && extractCandidates.length > 0 && (
-              <div className="space-y-3 pt-2 border-t border-[#E3DDD1] dark:border-[#232725]">
+              <div className="space-y-3 pt-2 border-t border-[var(--line)]">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="text-[#1C1917] dark:text-[#EAE6DF]">
+                  <span className="text-[var(--ink)]">
                     Tìm thấy <strong>{extractCandidates.length}</strong> ứng viên tiềm năng (đã loại từ phổ thông, từ có sẵn &amp; blacklist).
                   </span>
                 </div>
-                <div className="max-h-56 overflow-y-auto rounded-lg border border-[#E3DDD1] dark:border-[#2B302E] divide-y divide-[#ECE7DC] dark:divide-[#202422] text-xs">
+                <div className="max-h-56 overflow-y-auto rounded-lg border border-[var(--line)] dark:border-[#2B302E] divide-y divide-[#ECE7DC] dark:divide-[#202422] text-xs">
                   {extractCandidates.slice(0, 60).map((c) => (
                     <div key={c.hanzi} className="px-3 py-2 flex items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <strong className="text-[#1C1917] dark:text-[#EAE6DF]">{c.hanzi}</strong>
+                        <strong className="text-[var(--ink)]">{c.hanzi}</strong>
                         <span className="ml-2 text-[10.5px] text-[#666058] dark:text-[#9D978E]">
                           {c.suggestedCategory} · {c.occurrences} lần / {c.chapterCount} ch · tin cậy {c.confidence}%
                         </span>
@@ -2588,7 +2588,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                     type="button"
                     disabled={extractAIBusy}
                     onClick={handlePushCandidatesRaw}
-                    className="h-9 px-3.5 rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-xs font-medium cursor-pointer"
+                    className="h-9 px-3.5 rounded-lg border border-[var(--line-2)] text-xs font-medium cursor-pointer"
                   >
                     Đưa thẳng vào Hộp duyệt (0 token)
                   </button>
@@ -2596,7 +2596,7 @@ const GlossaryViewInner: React.FC<GlossaryViewProps> = ({
                     type="button"
                     disabled={extractAIBusy}
                     onClick={() => void handleSendCandidatesToAI()}
-                    className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-[#2C5E4F] text-[#FBF9F5] text-xs font-medium disabled:opacity-50 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] text-xs font-medium disabled:opacity-50 cursor-pointer"
                   >
                     {extractAIBusy ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />

@@ -120,13 +120,13 @@ export const WorkspaceBackupModal: React.FC<WorkspaceBackupModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4">
       <div className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-[22px] border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-[#E3DDD1] dark:border-[#232725] flex items-center justify-between gap-4">
+        <div className="px-6 py-4 border-b border-[var(--line)] flex items-center justify-between gap-4">
           <div className="space-y-0.5">
-            <div className="flex items-center gap-2 text-xs text-[#2C5E4F] dark:text-[#6EE7B7] font-medium">
+            <div className="flex items-center gap-2 text-xs text-[var(--accent-text)] font-medium">
               <HardDriveDownload className="w-3.5 h-3.5" />
               <span>Bảo Toàn Thư Viện Cục Bộ</span>
             </div>
-            <h2 className="font-display text-2xl font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+            <h2 className="font-display text-2xl font-semibold text-[var(--ink)]">
               Sao Lưu &amp; Khôi Phục Không Gian Làm Việc
             </h2>
           </div>
@@ -134,7 +134,7 @@ export const WorkspaceBackupModal: React.FC<WorkspaceBackupModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Đóng"
-            className="p-2 rounded-lg text-[#666058] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+            className="p-2 rounded-lg text-[#666058] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -143,10 +143,10 @@ export const WorkspaceBackupModal: React.FC<WorkspaceBackupModalProps> = ({
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
           {/* Export Section */}
-          <section className="p-4 rounded-lg border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/70 dark:bg-[#101311] space-y-3.5">
+          <section className="p-4 rounded-lg border border-[var(--line)] bg-[#F5F1E8]/70 dark:bg-[#101311] space-y-3.5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="space-y-1">
-                <h3 className="text-sm font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                <h3 className="text-sm font-semibold text-[var(--ink)]">
                   1. Xuất bản sao lưu (.json)
                 </h3>
                 <p className="text-xs text-[#666058] dark:text-[#9D978E]">
@@ -156,33 +156,33 @@ export const WorkspaceBackupModal: React.FC<WorkspaceBackupModalProps> = ({
             </div>
 
             <div className="grid grid-cols-3 gap-2.5 text-xs">
-              <div className="px-3 py-2 rounded border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#141715]">
+              <div className="px-3 py-2 rounded border border-[var(--line)] bg-[var(--card)]">
                 <div className="text-[11px] text-[#666058] dark:text-[#9D978E]">Tác phẩm</div>
-                <div className="font-display text-xl font-semibold text-[#1C1917] dark:text-[#EAE6DF] tabular-nums">
+                <div className="font-display text-xl font-semibold text-[var(--ink)] tabular-nums">
                   {novels.length} bộ
                 </div>
               </div>
-              <div className="px-3 py-2 rounded border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#141715]">
+              <div className="px-3 py-2 rounded border border-[var(--line)] bg-[var(--card)]">
                 <div className="text-[11px] text-[#666058] dark:text-[#9D978E]">Chương truyện</div>
-                <div className="font-display text-xl font-semibold text-[#2C5E4F] dark:text-[#6EE7B7] tabular-nums">
+                <div className="font-display text-xl font-semibold text-[var(--accent-text)] tabular-nums">
                   {totalTranslated}/{totalChapters} đã dịch
                 </div>
               </div>
-              <div className="px-3 py-2 rounded border border-[#E3DDD1] dark:border-[#232725] bg-[#FBF9F5] dark:bg-[#141715]">
+              <div className="px-3 py-2 rounded border border-[var(--line)] bg-[var(--card)]">
                 <div className="text-[11px] text-[#666058] dark:text-[#9D978E]">Từ điển</div>
-                <div className="font-display text-xl font-semibold text-[#1C1917] dark:text-[#EAE6DF] tabular-nums">
+                <div className="font-display text-xl font-semibold text-[var(--ink)] tabular-nums">
                   {glossary.length} mục
                 </div>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <label className="inline-flex items-start gap-2 text-xs text-[#57524C] dark:text-[#A8A29B] cursor-pointer select-none">
+              <label className="inline-flex items-start gap-2 text-xs text-[var(--muted)] cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={includeApiKeys}
                   onChange={(e) => setIncludeApiKeys(e.target.checked)}
-                  className="mt-0.5 rounded accent-[#2C5E4F]"
+                  className="mt-0.5 rounded accent-[var(--accent)]"
                 />
                 <span>
                   Kèm cả API Keys (Gemini &amp; XingchiAPI){' '}
@@ -195,7 +195,7 @@ export const WorkspaceBackupModal: React.FC<WorkspaceBackupModalProps> = ({
               <button
                 type="button"
                 onClick={handleExportBackup}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] dark:bg-[#5B9A84] dark:text-[#0D0F0E] whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Tải xuống bản sao lưu (.json)</span>
@@ -204,10 +204,10 @@ export const WorkspaceBackupModal: React.FC<WorkspaceBackupModalProps> = ({
           </section>
 
           {/* Import / Restore Section */}
-          <section className="p-4 rounded-lg border border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/70 dark:bg-[#101311] space-y-4">
+          <section className="p-4 rounded-lg border border-[var(--line)] bg-[#F5F1E8]/70 dark:bg-[#101311] space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-0.5">
-                <h3 className="text-sm font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                <h3 className="text-sm font-semibold text-[var(--ink)]">
                   2. Khôi phục từ tệp sao lưu (.json)
                 </h3>
                 <p className="text-xs text-[#666058] dark:text-[#9D978E]">
@@ -218,7 +218,7 @@ export const WorkspaceBackupModal: React.FC<WorkspaceBackupModalProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1C201E] whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] hover:bg-[var(--card-2)]  whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />
                 <span>Chọn tệp .json</span>
@@ -239,9 +239,9 @@ export const WorkspaceBackupModal: React.FC<WorkspaceBackupModalProps> = ({
             </div>
 
             {preview && (
-              <div className="p-4 rounded-md border border-[#2C5E4F]/35 bg-[#FBF9F5] dark:bg-[#141715] space-y-3">
+              <div className="p-4 rounded-md border border-[var(--accent)]/35 bg-[var(--card)] space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-semibold text-[#2C5E4F] dark:text-[#6EE7B7]">
+                  <span className="font-semibold text-[var(--accent-text)]">
                     Đã kiểm tra tệp sao lưu hợp lệ
                   </span>
                   <span className="text-[#666058] dark:text-[#9D978E] tabular-nums">
@@ -249,7 +249,7 @@ export const WorkspaceBackupModal: React.FC<WorkspaceBackupModalProps> = ({
                   </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3 text-xs text-[#1C1917] dark:text-[#EAE6DF] tabular-nums">
+                <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--ink)] tabular-nums">
                   <span>{preview.novelCount} tác phẩm</span>
                   <span aria-hidden="true">·</span>
                   <span>{preview.chapterCount} chương</span>
@@ -268,17 +268,17 @@ export const WorkspaceBackupModal: React.FC<WorkspaceBackupModalProps> = ({
                   )}
                 </div>
 
-                <div className="space-y-2 pt-2 border-t border-[#E3DDD1] dark:border-[#232725] text-xs">
+                <div className="space-y-2 pt-2 border-t border-[var(--line)] text-xs">
                   <label className="flex items-start gap-2 cursor-pointer">
                     <input
                       type="radio"
                       name="restore-mode"
                       checked={restoreMode === 'merge'}
                       onChange={() => setRestoreMode('merge')}
-                      className="mt-0.5 accent-[#2C5E4F]"
+                      className="mt-0.5 accent-[var(--accent)]"
                     />
                     <span>
-                      <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+                      <strong className="text-[var(--ink)]">
                         Gộp thêm vào dữ liệu hiện có (An toàn)
                       </strong>
                       <span className="block text-[11px] text-[#666058] dark:text-[#9D978E]">
@@ -310,17 +310,17 @@ export const WorkspaceBackupModal: React.FC<WorkspaceBackupModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setPreview(null)}
-                    className="px-3 py-1.5 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#666058] dark:text-[#9D978E] cursor-pointer"
+                    className="px-3 py-1.5 text-xs rounded-md border border-[var(--line-2)] text-[#666058] dark:text-[#9D978E] cursor-pointer"
                   >
                     Hủy tệp này
                   </button>
                   <button
                     type="button"
                     onClick={handleConfirmRestore}
-                    className={`px-4 py-1.5 text-xs font-medium rounded-md text-[#FBF9F5] cursor-pointer ${
+                    className={`px-4 py-1.5 text-xs font-medium rounded-md text-[var(--accent-ink)] cursor-pointer ${
                       restoreMode === 'overwrite'
-                        ? 'bg-[#9A3412] hover:bg-[#7C2D12] dark:bg-[#E07A5F] dark:text-[#0D0F0E]'
-                        : 'bg-[#2C5E4F] hover:bg-[#234C40] dark:bg-[#5B9A84] dark:text-[#0D0F0E]'
+                        ? 'bg-[#9A3412] hover:bg-[#7C2D12] dark:bg-[#E07A5F] '
+                        : 'bg-[#2C5E4F] hover:bg-[#234C40] dark:bg-[#5B9A84] '
                     }`}
                   >
                     {restoreMode === 'overwrite'
@@ -333,14 +333,14 @@ export const WorkspaceBackupModal: React.FC<WorkspaceBackupModalProps> = ({
           </section>
 
           {notice && (
-            <div className="flex items-start gap-2 px-4 py-3 text-xs rounded-md border border-[#2C5E4F]/35 bg-[#2C5E4F]/8 text-[#2C5E4F] dark:text-[#6EE7B7]">
+            <div className="flex items-start gap-2 px-4 py-3 text-xs rounded-md border border-[var(--accent)]/35 bg-[var(--accent)]/8 text-[var(--accent-text)]">
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{notice}</span>
             </div>
           )}
 
           {errorMsg && (
-            <div className="flex items-start gap-2 px-4 py-3 text-xs rounded-md border border-[#9A3412]/35 bg-[#9A3412]/8 text-[#9A3412] dark:text-[#FCA5A5]">
+            <div className="flex items-start gap-2 px-4 py-3 text-xs rounded-md border border-[#9A3412]/35 bg-[#9A3412]/8 text-[var(--bad)]">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{errorMsg}</span>
             </div>

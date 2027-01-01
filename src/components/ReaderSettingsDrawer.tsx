@@ -109,20 +109,20 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
       aria-label="Cài đặt hiển thị trình đọc"
     >
       <div
-        className="w-full max-w-[440px] h-full overflow-y-auto bg-[#FBF9F5] dark:bg-[#111413] text-[#1C1917] dark:text-[#EAE6DF] border-l border-[#E5DFD3] dark:border-[#242826] shadow-2xl flex flex-col"
+        className="w-full max-w-[440px] h-full overflow-y-auto bg-[var(--card)] dark:bg-[#111413] text-[var(--ink)] border-l border-[var(--line)] shadow-2xl flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Drawer Header */}
-        <div className="sticky top-0 z-10 flex items-center justify-between px-6 py-4 border-b border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5]/95 dark:bg-[#111413]/95 backdrop-blur-sm">
+        <div className="sticky top-0 z-10 flex items-center justify-between px-6 py-4 border-b border-[var(--line)] bg-[#FBF9F5]/95 dark:bg-[#111413]/95 backdrop-blur-sm">
           <div className="flex items-center gap-2.5">
-            <SlidersHorizontal className="w-4 h-4 text-[#2C5E4F] dark:text-[#4D8B76]" />
+            <SlidersHorizontal className="w-4 h-4 text-[var(--accent-text)]" />
             <h2 className="font-display text-2xl font-semibold">Cài Đặt Đọc Truyện</h2>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => onChange({ ...DEFAULT_READER_SETTINGS, zenMode: settings.zenMode })}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--muted)] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] transition-colors cursor-pointer"
               title="Khôi phục thông số mặc định"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -132,7 +132,7 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Đóng cài đặt"
-              className="p-1.5 rounded-lg text-[#6B655E] dark:text-[#9D978E] hover:bg-[#EFEAE0] dark:hover:bg-[#1C211F] transition-colors cursor-pointer"
+              className="p-1.5 rounded-lg text-[var(--muted)] hover:bg-[var(--card-2)] dark:hover:bg-[#1C211F] transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -142,7 +142,7 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
         <div className="p-6 space-y-8 flex-1">
           {/* Quick Presets */}
           <section className="space-y-3">
-            <div className="text-xs font-medium text-[#6B655E] dark:text-[#9D978E]">
+            <div className="text-xs font-medium text-[var(--muted)]">
               Hồ sơ đọc nhanh
             </div>
             <div className="grid grid-cols-2 gap-2">
@@ -151,7 +151,7 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                   key={preset.id}
                   type="button"
                   onClick={() => onChange({ ...settings, ...preset.patch })}
-                  className="px-3 py-2 text-left text-xs font-medium rounded-lg border border-[#E5DFD3] dark:border-[#242826] bg-[#F4EFE6]/60 dark:bg-[#171B19] hover:border-[#2C5E4F] dark:hover:border-[#4D8B76] transition-colors cursor-pointer"
+                  className="px-3 py-2 text-left text-xs font-medium rounded-lg border border-[var(--line)] bg-[#F4EFE6]/60 dark:bg-[#171B19] hover:border-[var(--accent)] transition-colors cursor-pointer"
                 >
                   {preset.label}
                 </button>
@@ -160,9 +160,9 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
           </section>
 
           {/* Reading Surface Themes */}
-          <section className="space-y-3 pt-5 border-t border-[#E5DFD3] dark:border-[#242826]">
+          <section className="space-y-3 pt-5 border-t border-[var(--line)]">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[#6B655E] dark:text-[#9D978E]">
+              <span className="text-xs font-medium text-[var(--muted)]">
                 Màu giấy &amp; ánh sáng đọc
               </span>
               <button
@@ -170,8 +170,8 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                 onClick={() => update('theme', 'auto')}
                 className={`text-xs cursor-pointer transition-colors ${
                   settings.theme === 'auto'
-                    ? 'text-[#2C5E4F] dark:text-[#6EE7B7] font-medium'
-                    : 'text-[#6B655E] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF]'
+                    ? 'text-[var(--accent-text)] font-medium'
+                    : 'text-[var(--muted)] hover:text-[#1C1917] dark:hover:text-[#EAE6DF]'
                 }`}
               >
                 {settings.theme === 'auto' ? 'Đang đồng bộ giao diện web' : 'Đồng bộ web'}
@@ -191,7 +191,7 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                     className={`relative px-3 py-2.5 rounded-xl border text-left transition-all cursor-pointer ${
                       active
                         ? 'ring-2 ring-[#2C5E4F] dark:ring-[#5B9A84] border-transparent'
-                        : 'border-[#D6CFC2] dark:border-[#2B302E] hover:scale-[1.01]'
+                        : 'border-[var(--line-2)] hover:scale-[1.01]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1">
@@ -206,9 +206,9 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
           </section>
 
           {/* Font Family & Custom Font Upload */}
-          <section className="space-y-3 pt-5 border-t border-[#E5DFD3] dark:border-[#242826]">
+          <section className="space-y-3 pt-5 border-t border-[var(--line)]">
             <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#6B655E] dark:text-[#9D978E]">
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--muted)]">
                 <Type className="w-3.5 h-3.5" />
                 <span>Kiểu chữ đọc truyện</span>
               </span>
@@ -216,7 +216,7 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={uploadingFont}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] hover:bg-[#F3EFE6] dark:hover:bg-[#191E1C] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border border-[var(--line-2)] hover:bg-[#F3EFE6] dark:hover:bg-[#191E1C] transition-colors cursor-pointer"
               >
                 <Upload className="w-3 h-3" />
                 <span>{uploadingFont ? 'Đang nạp...' : 'Tải font (.ttf/.woff2)'}</span>
@@ -231,7 +231,7 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
             </div>
 
             {fontError && (
-              <p className="text-xs text-[#9A3412] dark:text-[#FCA5A5]">{fontError}</p>
+              <p className="text-xs text-[var(--bad)]">{fontError}</p>
             )}
 
             <div className="space-y-2">
@@ -244,17 +244,17 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                     onClick={() => update('fontFamily', font.id)}
                     className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
                       active
-                        ? 'border-[#2C5E4F] dark:border-[#4D8B76] bg-[#2C5E4F]/5 dark:bg-[#4D8B76]/10'
-                        : 'border-[#E5DFD3] dark:border-[#242826] hover:bg-[#F4EFE6]/50 dark:hover:bg-[#171B19]'
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/12'
+                        : 'border-[var(--line)] hover:bg-[#F4EFE6]/50 '
                     }`}
                   >
                     <div>
                       <div style={{ fontFamily: font.cssFamily }} className="text-base font-medium">
                         {font.label}
                       </div>
-                      <div className="text-[11px] text-[#6B655E] dark:text-[#9D978E]">{font.note}</div>
+                      <div className="text-[11px] text-[var(--muted)]">{font.note}</div>
                     </div>
-                    {active && <Check className="w-4 h-4 text-[#2C5E4F] dark:text-[#4D8B76]" />}
+                    {active && <Check className="w-4 h-4 text-[var(--accent-text)]" />}
                   </button>
                 );
               })}
@@ -266,8 +266,8 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                     key={cf.id}
                     className={`flex items-center justify-between px-3.5 py-2.5 rounded-xl border transition-colors ${
                       active
-                        ? 'border-[#2C5E4F] dark:border-[#4D8B76] bg-[#2C5E4F]/5 dark:bg-[#4D8B76]/10'
-                        : 'border-[#E5DFD3] dark:border-[#242826]'
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/12'
+                        : 'border-[var(--line)]'
                     }`}
                   >
                     <button
@@ -281,12 +281,12 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                       >
                         {cf.name}
                       </div>
-                      <div className="text-[11px] text-[#6B655E] dark:text-[#9D978E]">
+                      <div className="text-[11px] text-[var(--muted)]">
                         Font cá nhân · {cf.format.toUpperCase()}
                       </div>
                     </button>
                     <div className="flex items-center gap-2 shrink-0">
-                      {active && <Check className="w-4 h-4 text-[#2C5E4F] dark:text-[#4D8B76]" />}
+                      {active && <Check className="w-4 h-4 text-[var(--accent-text)]" />}
                       <button
                         type="button"
                         onClick={() => handleDeleteCustomFont(cf.id)}
@@ -303,8 +303,8 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
           </section>
 
           {/* Typography Sliders */}
-          <section className="space-y-5 pt-5 border-t border-[#E5DFD3] dark:border-[#242826]">
-            <div className="text-xs font-medium text-[#6B655E] dark:text-[#9D978E]">
+          <section className="space-y-5 pt-5 border-t border-[var(--line)]">
+            <div className="text-xs font-medium text-[var(--muted)]">
               Kích thước &amp; khoảng cách chữ
             </div>
 
@@ -316,12 +316,12 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                   <button
                     type="button"
                     onClick={() => update('fontSize', clampReaderFontSize(settings.fontSize - 1))}
-                    className="p-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] cursor-pointer"
+                    className="p-1 rounded border border-[var(--line-2)] cursor-pointer"
                     aria-label="Giảm cỡ chữ"
                   >
                     <Minus className="w-3 h-3" />
                   </button>
-                  <div className="inline-flex items-center rounded border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] px-1.5 py-0.5">
+                  <div className="inline-flex items-center rounded border border-[var(--line-2)] bg-[var(--page)] px-1.5 py-0.5">
                     <input
                       type="number"
                       min={MIN_READER_FONT_SIZE}
@@ -337,12 +337,12 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                       aria-label="Nhập cỡ chữ tùy ý"
                       className="w-9 text-center font-mono-code text-xs tabular-nums bg-transparent focus:outline-none"
                     />
-                    <span className="text-[11px] text-[#6B655E] dark:text-[#9D978E]">px</span>
+                    <span className="text-[11px] text-[var(--muted)]">px</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => update('fontSize', clampReaderFontSize(settings.fontSize + 1))}
-                    className="p-1 rounded border border-[#D6CFC2] dark:border-[#2B302E] cursor-pointer"
+                    className="p-1 rounded border border-[var(--line-2)] cursor-pointer"
                     aria-label="Tăng cỡ chữ"
                   >
                     <Plus className="w-3 h-3" />
@@ -356,7 +356,7 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                 step={1}
                 value={settings.fontSize}
                 onChange={(e) => update('fontSize', Number(e.target.value))}
-                className="w-full accent-[#2C5E4F] dark:accent-[#4D8B76] cursor-pointer"
+                className="w-full accent-[var(--accent)] dark:accent-[#4D8B76] cursor-pointer"
               />
             </div>
 
@@ -373,7 +373,7 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                 step={0.05}
                 value={settings.lineHeight}
                 onChange={(e) => update('lineHeight', Number(e.target.value))}
-                className="w-full accent-[#2C5E4F] dark:accent-[#4D8B76] cursor-pointer"
+                className="w-full accent-[var(--accent)] dark:accent-[#4D8B76] cursor-pointer"
               />
             </div>
 
@@ -390,7 +390,7 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                 step={2}
                 value={settings.paragraphSpacing}
                 onChange={(e) => update('paragraphSpacing', Number(e.target.value))}
-                className="w-full accent-[#2C5E4F] dark:accent-[#4D8B76] cursor-pointer"
+                className="w-full accent-[var(--accent)] dark:accent-[#4D8B76] cursor-pointer"
               />
             </div>
 
@@ -409,7 +409,7 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                 step={0.005}
                 value={settings.letterSpacing}
                 onChange={(e) => update('letterSpacing', Number(e.target.value))}
-                className="w-full accent-[#2C5E4F] dark:accent-[#4D8B76] cursor-pointer"
+                className="w-full accent-[var(--accent)] dark:accent-[#4D8B76] cursor-pointer"
               />
             </div>
 
@@ -430,15 +430,15 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                   disabled={settings.maxWidth === 0}
                   value={settings.maxWidth === 0 ? 1080 : settings.maxWidth}
                   onChange={(e) => update('maxWidth', Number(e.target.value))}
-                  className="flex-1 accent-[#2C5E4F] dark:accent-[#4D8B76] cursor-pointer disabled:opacity-40"
+                  className="flex-1 accent-[var(--accent)] dark:accent-[#4D8B76] cursor-pointer disabled:opacity-40"
                 />
                 <button
                   type="button"
                   onClick={() => update('maxWidth', settings.maxWidth === 0 ? 740 : 0)}
                   className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-lg border transition-colors cursor-pointer ${
                     settings.maxWidth === 0
-                      ? 'border-[#2C5E4F] bg-[#2C5E4F] text-[#FBF9F5] dark:border-[#4D8B76] dark:bg-[#4D8B76] dark:text-[#0D0F0E]'
-                      : 'border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B]'
+                      ? 'border-[#2C5E4F] bg-[var(--accent)] text-[var(--accent-ink)]  dark:bg-[#4D8B76] '
+                      : 'border-[var(--line-2)] text-[var(--muted)]'
                   }`}
                 >
                   <Maximize2 className="w-3 h-3" />
@@ -449,18 +449,18 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
           </section>
 
           {/* Layout & Formatting Options */}
-          <section className="space-y-4 pt-5 border-t border-[#E5DFD3] dark:border-[#242826]">
-            <div className="text-xs font-medium text-[#6B655E] dark:text-[#9D978E]">
+          <section className="space-y-4 pt-5 border-t border-[var(--line)]">
+            <div className="text-xs font-medium text-[var(--muted)]">
               Dàn trang &amp; hiển thị hỗ trợ
             </div>
 
             {/* Page Mode: Scroll / 1 Page / 2 Pages (Book Spread Flip) */}
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-[#6B655E] dark:text-[#9D978E]">
+                <span className="text-xs text-[var(--muted)]">
                   Kiểu đọc &amp; lật trang
                 </span>
-                <span className="text-[11px] text-[#2C5E4F] dark:text-[#6EE7B7] font-medium">
+                <span className="text-[11px] text-[var(--accent-text)] font-medium">
                   {settings.pageMode === 'double'
                     ? 'Sách mở 2 trang'
                     : settings.pageMode === 'single'
@@ -468,7 +468,7 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                     : 'Cuộn dọc'}
                 </span>
               </div>
-              <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#EFEAE0] dark:bg-[#191E1C]">
+              <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[var(--card-2)] dark:bg-[#191E1C]">
                 {(
                   [
                     {
@@ -496,8 +496,8 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                       onClick={() => update('pageMode', id)}
                       className={`inline-flex flex-col items-center justify-center gap-1 py-2 px-1 text-xs rounded-lg transition-all cursor-pointer ${
                         active
-                          ? 'bg-[#FBF9F5] dark:bg-[#262B29] text-[#2C5E4F] dark:text-[#6EE7B7] font-semibold shadow-xs'
-                          : 'text-[#6B655E] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF]'
+                          ? 'bg-[var(--card)] dark:bg-[#262B29] text-[var(--accent-text)] font-semibold shadow-xs'
+                          : 'text-[var(--muted)] hover:text-[#1C1917] dark:hover:text-[#EAE6DF]'
                       }`}
                     >
                       <Icon className="w-4 h-4" />
@@ -507,7 +507,7 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                 })}
               </div>
               {settings.pageMode && settings.pageMode !== 'scroll' && (
-                <p className="text-[11px] leading-relaxed text-[#6B655E] dark:text-[#9D978E]">
+                <p className="text-[11px] leading-relaxed text-[var(--muted)]">
                   Nhấn mép trái/phải, phím mũi tên ← / →, lăn chuột hoặc vuốt ngang để lật nguyên
                   trang sang phải.
                   {settings.pageMode === 'double'
@@ -520,15 +520,15 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
             {/* Text Align & Font Weight */}
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <span className="text-xs text-[#6B655E] dark:text-[#9D978E]">Căn lề</span>
-                <div className="grid grid-cols-2 p-1 rounded-lg bg-[#EFEAE0] dark:bg-[#191E1C]">
+                <span className="text-xs text-[var(--muted)]">Căn lề</span>
+                <div className="grid grid-cols-2 p-1 rounded-lg bg-[var(--card-2)] dark:bg-[#191E1C]">
                   <button
                     type="button"
                     onClick={() => update('textAlign', 'left')}
                     className={`inline-flex items-center justify-center gap-1 py-1.5 text-xs rounded-md transition-colors cursor-pointer ${
                       settings.textAlign === 'left'
-                        ? 'bg-[#FBF9F5] dark:bg-[#262B29] text-[#1C1917] dark:text-[#EAE6DF] shadow-xs'
-                        : 'text-[#6B655E] dark:text-[#9D978E]'
+                        ? 'bg-[var(--card)] dark:bg-[#262B29] text-[var(--ink)] shadow-xs'
+                        : 'text-[var(--muted)]'
                     }`}
                   >
                     <AlignLeft className="w-3.5 h-3.5" />
@@ -539,8 +539,8 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                     onClick={() => update('textAlign', 'justify')}
                     className={`inline-flex items-center justify-center gap-1 py-1.5 text-xs rounded-md transition-colors cursor-pointer ${
                       settings.textAlign === 'justify'
-                        ? 'bg-[#FBF9F5] dark:bg-[#262B29] text-[#1C1917] dark:text-[#EAE6DF] shadow-xs'
-                        : 'text-[#6B655E] dark:text-[#9D978E]'
+                        ? 'bg-[var(--card)] dark:bg-[#262B29] text-[var(--ink)] shadow-xs'
+                        : 'text-[var(--muted)]'
                     }`}
                   >
                     <AlignJustify className="w-3.5 h-3.5" />
@@ -550,15 +550,15 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
               </div>
 
               <div className="space-y-1.5">
-                <span className="text-xs text-[#6B655E] dark:text-[#9D978E]">Độ đậm nét chữ</span>
-                <div className="grid grid-cols-2 p-1 rounded-lg bg-[#EFEAE0] dark:bg-[#191E1C]">
+                <span className="text-xs text-[var(--muted)]">Độ đậm nét chữ</span>
+                <div className="grid grid-cols-2 p-1 rounded-lg bg-[var(--card-2)] dark:bg-[#191E1C]">
                   <button
                     type="button"
                     onClick={() => update('fontWeight', 400)}
                     className={`py-1.5 text-xs rounded-md transition-colors cursor-pointer ${
                       settings.fontWeight === 400
-                        ? 'bg-[#FBF9F5] dark:bg-[#262B29] text-[#1C1917] dark:text-[#EAE6DF] shadow-xs'
-                        : 'text-[#6B655E] dark:text-[#9D978E]'
+                        ? 'bg-[var(--card)] dark:bg-[#262B29] text-[var(--ink)] shadow-xs'
+                        : 'text-[var(--muted)]'
                     }`}
                   >
                     Thường
@@ -568,8 +568,8 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                     onClick={() => update('fontWeight', 500)}
                     className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
                       settings.fontWeight === 500
-                        ? 'bg-[#FBF9F5] dark:bg-[#262B29] text-[#1C1917] dark:text-[#EAE6DF] shadow-xs'
-                        : 'text-[#6B655E] dark:text-[#9D978E]'
+                        ? 'bg-[var(--card)] dark:bg-[#262B29] text-[var(--ink)] shadow-xs'
+                        : 'text-[var(--muted)]'
                     }`}
                   >
                     Đậm vừa
@@ -580,17 +580,17 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
 
             {/* Bilingual Layout */}
             <div className="space-y-1.5">
-              <span className="text-xs text-[#6B655E] dark:text-[#9D978E]">
+              <span className="text-xs text-[var(--muted)]">
                 Bố cục chế độ Song ngữ
               </span>
-              <div className="grid grid-cols-2 p-1 rounded-lg bg-[#EFEAE0] dark:bg-[#191E1C]">
+              <div className="grid grid-cols-2 p-1 rounded-lg bg-[var(--card-2)] dark:bg-[#191E1C]">
                 <button
                   type="button"
                   onClick={() => update('bilingualLayout', 'side-by-side')}
                   className={`inline-flex items-center justify-center gap-1.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer ${
                     settings.bilingualLayout === 'side-by-side'
-                      ? 'bg-[#FBF9F5] dark:bg-[#262B29] text-[#1C1917] dark:text-[#EAE6DF] shadow-xs'
-                      : 'text-[#6B655E] dark:text-[#9D978E]'
+                      ? 'bg-[var(--card)] dark:bg-[#262B29] text-[var(--ink)] shadow-xs'
+                      : 'text-[var(--muted)]'
                   }`}
                 >
                   <Columns2 className="w-3.5 h-3.5" />
@@ -601,8 +601,8 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                   onClick={() => update('bilingualLayout', 'interleaved')}
                   className={`inline-flex items-center justify-center gap-1.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer ${
                     settings.bilingualLayout === 'interleaved'
-                      ? 'bg-[#FBF9F5] dark:bg-[#262B29] text-[#1C1917] dark:text-[#EAE6DF] shadow-xs'
-                      : 'text-[#6B655E] dark:text-[#9D978E]'
+                      ? 'bg-[var(--card)] dark:bg-[#262B29] text-[var(--ink)] shadow-xs'
+                      : 'text-[var(--muted)]'
                   }`}
                 >
                   <Rows2 className="w-3.5 h-3.5" />
@@ -650,13 +650,13 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                   >
                     <div>
                       <div className="text-sm font-medium">{item.label}</div>
-                      <div className="text-xs text-[#6B655E] dark:text-[#9D978E]">{item.desc}</div>
+                      <div className="text-xs text-[var(--muted)]">{item.desc}</div>
                     </div>
                     <input
                       type="checkbox"
                       checked={checked}
                       onChange={(e) => update(item.key, e.target.checked)}
-                      className="mt-1 h-4 w-4 accent-[#2C5E4F] dark:accent-[#4D8B76] rounded cursor-pointer"
+                      className="mt-1 h-4 w-4 accent-[var(--accent)] dark:accent-[#4D8B76] rounded cursor-pointer"
                     />
                   </label>
                 );
@@ -665,12 +665,12 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
           </section>
 
           {onDownloadOfflinePack && (
-            <section className="space-y-3 pt-5 border-t border-[#E5DFD3] dark:border-[#242826]">
+            <section className="space-y-3 pt-5 border-t border-[var(--line)]">
               <div>
-                <div className="text-xs font-medium text-[#6B655E] dark:text-[#9D978E]">
+                <div className="text-xs font-medium text-[var(--muted)]">
                   Đọc ngoại tuyến (Ghim bộ nhớ máy)
                 </div>
-                <p className="text-xs text-[#6B655E] dark:text-[#9D978E] mt-1">
+                <p className="text-xs text-[var(--muted)] mt-1">
                   Tải sẵn các chương kế tiếp vào thiết bị để đọc mượt ngay cả khi mất mạng. Các chương tải theo gói sẽ được ưu tiên giữ lại.
                 </p>
               </div>
@@ -679,7 +679,7 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                   type="button"
                   disabled={Boolean(offlinePackProgress?.running) || remainingChaptersAhead <= 0}
                   onClick={() => onDownloadOfflinePack(50)}
-                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border border-[#D6CFC2] dark:border-[#2B302E] text-xs font-semibold hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border border-[var(--line-2)] text-xs font-semibold hover:bg-[var(--card-2)] disabled:opacity-50 cursor-pointer"
                 >
                   {offlinePackProgress?.running ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -692,7 +692,7 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                   type="button"
                   disabled={Boolean(offlinePackProgress?.running) || remainingChaptersAhead <= 0}
                   onClick={() => onDownloadOfflinePack(100)}
-                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border border-[#D6CFC2] dark:border-[#2B302E] text-xs font-semibold hover:bg-[#F3EFE6] dark:hover:bg-[#171B19] disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border border-[var(--line-2)] text-xs font-semibold hover:bg-[var(--card-2)] disabled:opacity-50 cursor-pointer"
                 >
                   <HardDriveDownload className="w-3.5 h-3.5" />
                   <span>Tải 100 chương tiếp</span>
@@ -703,7 +703,7 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                   {offlinePackProgress.total > 0 && (
                     <div className="h-1.5 w-full rounded-full bg-[#E5DFD3] dark:bg-[#242826] overflow-hidden">
                       <div
-                        className="h-full rounded-full bg-[#2C5E4F] dark:bg-[#4D8B76] transition-all duration-200"
+                        className="h-full rounded-full bg-[var(--accent)] transition-all duration-200"
                         style={{
                           width: `${Math.min(
                             100,
@@ -713,7 +713,7 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
                       />
                     </div>
                   )}
-                  <div className="text-[11px] text-[#6B655E] dark:text-[#9D978E] tabular-nums">
+                  <div className="text-[11px] text-[var(--muted)] tabular-nums">
                     {offlinePackProgress.running
                       ? `Đang lưu ${offlinePackProgress.done}/${offlinePackProgress.total} chương…`
                       : offlinePackProgress.message || `Đã lưu ${offlinePackProgress.done} chương để đọc offline.`}
@@ -724,11 +724,11 @@ export const ReaderSettingsDrawer: React.FC<ReaderSettingsDrawerProps> = ({
           )}
 
           {/* Keyboard Shortcuts Reference */}
-          <section className="space-y-2.5 pt-5 border-t border-[#E5DFD3] dark:border-[#242826]">
-            <div className="text-xs font-medium text-[#6B655E] dark:text-[#9D978E]">
+          <section className="space-y-2.5 pt-5 border-t border-[var(--line)]">
+            <div className="text-xs font-medium text-[var(--muted)]">
               Phím tắt khi đọc
             </div>
-            <div className="grid grid-cols-2 gap-2 text-xs text-[#57524C] dark:text-[#A8A29B]">
+            <div className="grid grid-cols-2 gap-2 text-xs text-[var(--muted)]">
               <div className="flex items-center justify-between py-1">
                 <span>Lật trang / Chương</span>
                 <span className="font-mono-code text-[11px]">← / →</span>

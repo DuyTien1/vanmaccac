@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "iconsax": {
+      "type": "http",
+      "url": "https://app.iconsax.io/api/mcp"
+    }
+  }
+}

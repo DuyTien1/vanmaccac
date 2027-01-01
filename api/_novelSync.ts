@@ -85,6 +85,7 @@ interface NovelSyncBody {
   }>;
   allowEmptyOverwrite?: boolean;
   deltaMode?: boolean;
+  forceOverwrite?: boolean;
   includeGlossary?: boolean;
   novelProfile?: unknown;
   glossary?: GlossarySyncInput[];
@@ -2161,6 +2162,7 @@ export async function handleNovelSyncRequest(
       const chapters = Array.isArray(body.chapters) ? body.chapters : [];
       const allowEmptyOverwrite = Boolean(body.allowEmptyOverwrite);
       const deltaMode = Boolean(body.deltaMode);
+      const forceOverwrite = Boolean(body.forceOverwrite);
       if (!targetNovelId) {
         res.status(400).json({ error: 'Thiếu novelId.' });
         return;
@@ -2169,6 +2171,11 @@ export async function handleNovelSyncRequest(
       const now = Date.now();
       const syncedChapterIds: string[] = [];
       const conflictChapterIds: string[] = [];
+      const conflictDetails: Record<
+        string,
+        { cloudUpdatedAt: number; cloudLen: number; localLen: number; cloudTitle: string }
+      > = {};
+      const normalizeForCompare = (v?: string | null) => (v || '').replace(/\r\n/g, '\n').trim();
       let novelCreated = false;
       const novelMeta = body.novel && body.novel.title ? body.novel : null;
 
@@ -2210,15 +2217,40 @@ export async function handleNovelSyncRequest(
                 syncedChapterIds.push(ch.id);
                 continue;
               }
-              if (typeof ch.baseUpdatedAt === 'number' && ch.baseUpdatedAt > 0) {
-                const existingRes = await client.query<{ updated_at: string | number }>(
-                  `select updated_at from public.chapters where user_id = $1::uuid and novel_id = $2 and id = $3`,
+              if (!forceOverwrite && typeof ch.baseUpdatedAt === 'number' && ch.baseUpdatedAt > 0) {
+                const existingRes = await client.query<{
+                  updated_at: string | number;
+                  title: string | null;
+                  translated_text: string | null;
+                }>(
+                  `select updated_at, title, translated_text
+                   from public.chapters
+                   where user_id = $1::uuid and novel_id = $2 and id = $3`,
                   [ownerUserId, targetNovelId, ch.id]
                 );
-                const cloudTs = existingRes.rows[0] ? Number(existingRes.rows[0].updated_at) : 0;
-                if (cloudTs > ch.baseUpdatedAt + 1000) {
-                  conflictChapterIds.push(ch.id);
-                  continue;
+                const row = existingRes.rows[0];
+                if (row) {
+                  const cloudTs = Number(row.updated_at) || 0;
+                  if (cloudTs > ch.baseUpdatedAt + 1000) {
+                    const cloudTrans = normalizeForCompare(row.translated_text);
+                    const localTrans = normalizeForCompare(incomingTrans);
+                    const cloudTitle = (row.title || '').trim();
+                    const localTitle = (ch.title || '').trim();
+                    const sameContent =
+                      cloudTrans === localTrans && (!localTitle || localTitle === cloudTitle);
+                    if (sameContent) {
+                      syncedChapterIds.push(ch.id);
+                      continue;
+                    }
+                    conflictChapterIds.push(ch.id);
+                    conflictDetails[ch.id] = {
+                      cloudUpdatedAt: cloudTs,
+                      cloudLen: (row.translated_text || '').length,
+                      localLen: incomingTrans.length,
+                      cloudTitle,
+                    };
+                    continue;
+                  }
                 }
               }
               const updRes = await client.query(
@@ -2229,7 +2261,14 @@ export async function handleNovelSyncRequest(
                      revision = coalesce(revision, 1) + 1,
                      updated_at = $6
                  where user_id = $1::uuid and novel_id = $2 and id = $3`,
-                [ownerUserId, targetNovelId, ch.id, ch.title || '', incomingTrans, ch.updatedAt || now]
+                [
+                  ownerUserId,
+                  targetNovelId,
+                  ch.id,
+                  ch.title || '',
+                  incomingTrans,
+                  forceOverwrite ? Math.max(ch.updatedAt || now, now) : ch.updatedAt || now,
+                ]
               );
               if ((updRes.rowCount || 0) > 0) {
                 syncedChapterIds.push(ch.id);
@@ -2299,6 +2338,7 @@ export async function handleNovelSyncRequest(
           upserted: syncedChapterIds.length,
           syncedChapterIds,
           conflictChapterIds,
+          ...(Object.keys(conflictDetails).length > 0 ? { conflictDetails } : {}),
           ...(novelCreated ? { novelCreated: true, resolvedNovelId: targetNovelId } : {}),
         });
         return;
@@ -2351,7 +2391,7 @@ export async function handleNovelSyncRequest(
               }
               const { data: existingRow, error: readErr } = await adminClient
                 .from('chapters')
-                .select('id, updated_at')
+                .select('id, updated_at, title, translated_text')
                 .eq('user_id', ownerUserId)
                 .eq('novel_id', targetNovelId)
                 .eq('id', ch.id)
@@ -2363,11 +2403,32 @@ export async function handleNovelSyncRequest(
               if (existingRow) {
                 const cloudTs = Number(existingRow.updated_at) || 0;
                 if (
+                  !forceOverwrite &&
                   typeof ch.baseUpdatedAt === 'number' &&
                   ch.baseUpdatedAt > 0 &&
                   cloudTs > ch.baseUpdatedAt + 1000
                 ) {
+                  const row = existingRow as {
+                    title?: string | null;
+                    translated_text?: string | null;
+                  };
+                  const cloudTrans = normalizeForCompare(row.translated_text);
+                  const localTrans = normalizeForCompare(incomingTrans);
+                  const cloudTitle = (row.title || '').trim();
+                  const localTitle = (ch.title || '').trim();
+                  const sameContent =
+                    cloudTrans === localTrans && (!localTitle || localTitle === cloudTitle);
+                  if (sameContent) {
+                    syncedChapterIds.push(ch.id);
+                    continue;
+                  }
                   conflictChapterIds.push(ch.id);
+                  conflictDetails[ch.id] = {
+                    cloudUpdatedAt: cloudTs,
+                    cloudLen: (row.translated_text || '').length,
+                    localLen: incomingTrans.length,
+                    cloudTitle,
+                  };
                   continue;
                 }
                 const { error: updErr } = await adminClient
@@ -2375,7 +2436,7 @@ export async function handleNovelSyncRequest(
                   .update({
                     ...(ch.title ? { title: ch.title } : {}),
                     translated_text: incomingTrans,
-                    updated_at: ch.updatedAt || now,
+                    updated_at: forceOverwrite ? Math.max(ch.updatedAt || now, now) : ch.updatedAt || now,
                   })
                   .eq('user_id', ownerUserId)
                   .eq('novel_id', targetNovelId)
@@ -2419,6 +2480,7 @@ export async function handleNovelSyncRequest(
             upserted: syncedChapterIds.length,
             syncedChapterIds,
             conflictChapterIds,
+            ...(Object.keys(conflictDetails).length > 0 ? { conflictDetails } : {}),
             ...(novelCreated ? { novelCreated: true, resolvedNovelId: targetNovelId } : {}),
           });
           return;

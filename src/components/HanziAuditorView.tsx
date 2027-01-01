@@ -165,8 +165,8 @@ const DirectChapterEditor = React.memo<DirectChapterEditorProps>(
 
     return (
       <div className="flex flex-col h-full gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E5DFD3] dark:border-[#242826] text-[11px]">
-          <span className="text-[#6B655E] dark:text-[#9D978E]">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--line)] text-[11px]">
+          <span className="text-[var(--muted)]">
             {isDirty
               ? 'Đang soạn (tự lưu sau khi ngừng gõ ~1 giây · không gây giật lag)'
               : 'Đã lưu cục bộ — chỉnh sửa mượt trực tiếp trên bản nháp'}
@@ -176,7 +176,7 @@ const DirectChapterEditor = React.memo<DirectChapterEditorProps>(
               <button
                 type="button"
                 onClick={() => flush()}
-                className="px-2.5 py-1 rounded bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E] font-medium hover:opacity-90 cursor-pointer"
+                className="px-2.5 py-1 rounded bg-[var(--accent)] text-[var(--accent-ink)] font-medium hover:opacity-90 cursor-pointer"
               >
                 Lưu ngay (Ctrl+S)
               </button>
@@ -190,7 +190,7 @@ const DirectChapterEditor = React.memo<DirectChapterEditorProps>(
           onKeyDown={handleKeyDown}
           rows={24}
           spellCheck={false}
-          className="w-full flex-1 bg-transparent font-display text-[19px] leading-[1.85] text-[#1C1917] dark:text-[#EAE6DF] focus:outline-none resize-y"
+          className="w-full flex-1 bg-transparent font-display text-[19px] leading-[1.85] text-[var(--ink)] focus:outline-none resize-y"
         />
       </div>
     );
@@ -516,14 +516,14 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
             const colorCls =
               match.kind === 'signature'
                 ? isSelected
-                  ? 'bg-[#334155] text-[#FBF9F5] dark:bg-[#94A3B8] dark:text-[#0D0F0E] ring-2 ring-[#334155]/40'
+                  ? 'bg-[#334155] text-[var(--accent-ink)] dark:bg-[#94A3B8]  ring-2 ring-[#334155]/40'
                   : 'bg-[#334155]/12 text-[#334155] dark:bg-[#94A3B8]/20 dark:text-[#CBD5E1] border-b border-dashed border-[#475569]/60'
                 : match.kind === 'punctuation'
                 ? isSelected
-                  ? 'bg-[#B45309] text-[#FBF9F5] ring-2 ring-[#B45309]/40'
+                  ? 'bg-[#B45309] text-[var(--accent-ink)] ring-2 ring-[#B45309]/40'
                   : 'bg-[#B45309]/12 text-[#B45309] dark:text-[#FCD34D] border-b border-[#B45309]/40'
                 : isSelected
-                ? 'bg-[#9A3412] text-[#FBF9F5] dark:bg-[#E07A5F] dark:text-[#0D0F0E] ring-2 ring-[#9A3412]/40'
+                ? 'bg-[#9A3412] text-[var(--accent-ink)] dark:bg-[#E07A5F]  ring-2 ring-[#9A3412]/40'
                 : 'bg-[#9A3412]/12 text-[#9A3412] dark:bg-[#E07A5F]/20 dark:text-[#FCA5A5] border-b border-[#9A3412]/50';
 
             segs.push(
@@ -580,7 +580,7 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
   if (!novel || novel.chapters.length === 0) {
     return (
       <div className="mx-auto max-w-2xl px-6 py-20 text-center">
-        <p className="font-display text-2xl text-[#1C1917] dark:text-[#EAE6DF]">
+        <p className="font-display text-2xl text-[var(--ink)]">
           Chưa có chương truyện để rà soát.
         </p>
       </div>
@@ -1391,13 +1391,13 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="flex flex-wrap items-end gap-3">
             <div>
-              <label className="block text-[11px] font-medium text-[#6B655E] dark:text-[#9D978E] mb-1">
+              <label className="block text-[11px] font-medium text-[var(--muted)] mb-1">
                 Từ chương
               </label>
               <select
                 value={fromChapterIdx}
                 onChange={(e) => setFromChapterIdx(Number(e.target.value))}
-                className="px-3 py-1.5 text-xs rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF] max-w-[220px]"
+                className="px-3 py-1.5 text-xs rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)] max-w-[220px]"
               >
                 {novel.chapters.map((c, idx) => (
                   <option key={c.id} value={idx}>
@@ -1408,13 +1408,13 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
             </div>
 
             <div>
-              <label className="block text-[11px] font-medium text-[#6B655E] dark:text-[#9D978E] mb-1">
+              <label className="block text-[11px] font-medium text-[var(--muted)] mb-1">
                 Đến chương
               </label>
               <select
                 value={toChapterIdx}
                 onChange={(e) => setToChapterIdx(Number(e.target.value))}
-                className="px-3 py-1.5 text-xs rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF] max-w-[220px]"
+                className="px-3 py-1.5 text-xs rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)] max-w-[220px]"
               >
                 {novel.chapters.map((c, idx) => (
                   <option key={c.id} value={idx}>
@@ -1424,14 +1424,14 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
               </select>
             </div>
 
-            <div className="inline-flex items-center p-1 rounded-lg bg-[#EFEAE0] dark:bg-[#1C201E]">
+            <div className="inline-flex items-center p-1 rounded-lg bg-[var(--card-2)]">
               <button
                 type="button"
                 onClick={() => setScanTarget('translated')}
                 className={`px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
                   scanTarget === 'translated'
-                    ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF]'
-                    : 'text-[#6B655E] dark:text-[#9D978E]'
+                    ? 'bg-[var(--card)] text-[var(--ink)]'
+                    : 'text-[var(--muted)]'
                 }`}
               >
                 Bản Dịch
@@ -1441,20 +1441,20 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                 onClick={() => setScanTarget('raw')}
                 className={`px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
                   scanTarget === 'raw'
-                    ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF]'
-                    : 'text-[#6B655E] dark:text-[#9D978E]'
+                    ? 'bg-[var(--card)] text-[var(--ink)]'
+                    : 'text-[var(--muted)]'
                 }`}
               >
                 Bản Gốc (Raw)
               </button>
             </div>
 
-            <label className="inline-flex items-center gap-2 text-xs text-[#57524C] dark:text-[#A8A29B] pb-1.5 cursor-pointer select-none">
+            <label className="inline-flex items-center gap-2 text-xs text-[var(--muted)] pb-1.5 cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={includePunctuation}
                 onChange={(e) => setIncludePunctuation(e.target.checked)}
-                className="rounded accent-[#2C5E4F]"
+                className="rounded accent-[var(--accent)]"
               />
               <span>Quét thêm dấu câu Trung (。、「」【】)</span>
             </label>
@@ -1464,21 +1464,21 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
             <button
               type="button"
               onClick={() => handleQuickPreset('current')}
-              className="px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:text-[#1C1917] cursor-pointer"
+              className="px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--muted)] hover:text-[#1C1917] cursor-pointer"
             >
               Chỉ chương đang mở
             </button>
             <button
               type="button"
               onClick={() => handleQuickPreset('all')}
-              className="px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#57524C] dark:text-[#A8A29B] hover:text-[#1C1917] cursor-pointer"
+              className="px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--muted)] hover:text-[#1C1917] cursor-pointer"
             >
               Cả bộ truyện
             </button>
             <button
               type="button"
               onClick={handleRunRangeScan}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#1C1917] text-[#FBF9F5] hover:bg-[#332E2A] dark:bg-[#EAE6DF] dark:text-[#0D0F0E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#1C1917] text-[var(--accent-ink)] hover:bg-[#332E2A] dark:bg-[#EAE6DF]  transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Search className="w-3.5 h-3.5" />
               <span>Tìm &amp; Rà Soát</span>
@@ -1487,11 +1487,11 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
         </div>
 
         {/* Summary & Batch Action Bar */}
-        <div className="pt-3 border-t border-[#E5DFD3] dark:border-[#242826] flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-[#6B655E] dark:text-[#9D978E] tabular-nums">
+        <div className="pt-3 border-t border-[var(--line)] flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--muted)] tabular-nums">
             <span>
               Đang rà:{' '}
-              <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+              <strong className="text-[var(--ink)]">
                 Chương {novel.chapters[committedRange.fromIdx]?.number} →{' '}
                 {novel.chapters[committedRange.toIdx]?.number}
               </strong>
@@ -1502,7 +1502,7 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                 {rangeScan.stats.totalIssues}
               </strong>{' '}
               vị trí sót tại{' '}
-              <strong className="text-[#1C1917] dark:text-[#EAE6DF]">
+              <strong className="text-[var(--ink)]">
                 {rangeScan.stats.affectedParagraphs}
               </strong>{' '}
               đoạn ({rangeScan.stats.chaptersWithIssues} chương)
@@ -1541,7 +1541,7 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                   type="button"
                   onClick={() => deleteSignatureIssues(signatureIssuesInRange)}
                   title="Xóa toàn bộ chữ ký website tìm thấy trong dải chương này"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#9A3412] dark:text-[#E07A5F] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[#9A3412] dark:text-[#E07A5F] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] whitespace-nowrap cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span className="tabular-nums">
@@ -1556,7 +1556,7 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                 type="button"
                 onClick={handleStripParentheticalRange}
                 title="Xóa ngoặc tròn giải thích đi kèm chữ Hán, giữ lại nguyên chữ Hán để dịch"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer"
               >
                 <Eraser className="w-3.5 h-3.5 text-[#9A3412] dark:text-[#E07A5F]" />
                 <span>Xóa ngoặc () giữ Hán</span>
@@ -1567,7 +1567,7 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
               <button
                 type="button"
                 onClick={handleNormalizePunctuationRange}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer"
               >
                 <Eraser className="w-3.5 h-3.5" />
                 <span>Chuẩn hóa dấu câu</span>
@@ -1577,7 +1577,7 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
             <button
               type="button"
               onClick={handleApplyGlossaryRange}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer"
             >
               <BookMarked className="w-3.5 h-3.5" />
               <span>Áp dụng Từ điển</span>
@@ -1587,9 +1587,9 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
               type="button"
               onClick={handleRunQAScan}
               title="Quét nhanh lỗi cụt bản dịch, lặp đoạn, rò rỉ lời dẫn AI và lệch từ điển trong dải chương"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer whitespace-nowrap"
             >
-              <ShieldCheck className="w-3.5 h-3.5 text-[#2C5E4F] dark:text-[#6EE7B7]" />
+              <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent-text)]" />
               <span>Kiểm tra QA</span>
             </button>
 
@@ -1597,21 +1597,21 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
               type="button"
               onClick={handleOpenSnapshots}
               title="Xem và khôi phục bản lưu tự động trước các lần chỉnh sửa hàng loạt"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer whitespace-nowrap"
             >
               <History className="w-3.5 h-3.5" />
               <span>Hoàn tác</span>
             </button>
 
             {!batchProgress && chaptersWithHanziInNovel.length > 0 && (
-              <div className="inline-flex items-center rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] overflow-hidden shrink-0">
+              <div className="inline-flex items-center rounded-lg border border-[var(--line-2)] bg-[var(--page)] overflow-hidden shrink-0">
                 <select
                   aria-label="Chế độ tự sửa hàng loạt"
                   value={autoFixAllMode}
                   onChange={(e) =>
                     setAutoFixAllMode(e.target.value as 'local_only' | 'local_and_ai')
                   }
-                  className="px-2 py-1.5 text-[11px] bg-transparent text-[#57524C] dark:text-[#A8A29B] border-r border-[#E5DFD3] dark:border-[#242826] focus:outline-none cursor-pointer"
+                  className="px-2 py-1.5 text-[11px] bg-transparent text-[var(--muted)] border-r border-[var(--line)] focus:outline-none cursor-pointer"
                 >
                   <option value="local_and_ai">Lọc ngoặc + AI</option>
                   <option value="local_only">Chỉ lọc ngoặc</option>
@@ -1620,7 +1620,7 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                   type="button"
                   onClick={() => void handleAutoFixAllChapters()}
                   title="Tự động lọc ngoặc chú thích Hán tự (và gọi AI vá đoạn còn sót nếu bật) cho toàn bộ các chương đang còn Hán tự"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/10 whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--accent-text)] hover:bg-[var(--accent)]/10 whitespace-nowrap cursor-pointer"
                 >
                   <Wand2 className="w-3.5 h-3.5" />
                   <span className="tabular-nums">
@@ -1636,7 +1636,7 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                 onClick={() => {
                   cancelBatchRef.current = true;
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg bg-[#9A3412] text-[#FBF9F5] cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg bg-[#9A3412] text-[var(--accent-ink)] cursor-pointer"
               >
                 <Square className="w-3 h-3 fill-current" />
                 <span>
@@ -1648,7 +1648,7 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                 type="button"
                 disabled={selectedParagraphUnits.length === 0}
                 onClick={handleBatchAIRepairSelected}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] disabled:opacity-40 dark:bg-[#4D8B76] dark:text-[#0D0F0E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] disabled:opacity-40 dark:bg-[#4D8B76]  transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span className="tabular-nums">
@@ -1661,7 +1661,7 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
       </div>
 
       {batchProgress && (
-        <div className="px-4 py-3 text-xs rounded-lg border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-[#2C5E4F] dark:text-[#6EE7B7] space-y-2">
+        <div className="px-4 py-3 text-xs rounded-lg border border-[var(--accent)]/30 bg-[var(--accent)]/5 text-[var(--accent-text)] space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <Loader2 className="w-4 h-4 animate-spin shrink-0" />
@@ -1683,9 +1683,9 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
               Sẽ tổng kết sau khi hoàn tất
             </span>
           </div>
-          <div className="w-full h-1.5 rounded-full bg-[#2C5E4F]/15 overflow-hidden">
+          <div className="w-full h-1.5 rounded-full bg-[var(--accent)]/15 overflow-hidden">
             <div
-              className="h-full bg-[#2C5E4F] dark:bg-[#6EE7B7]"
+              className="h-full bg-[var(--accent)]"
               style={{
                 width: `${
                   batchProgress.total > 0
@@ -1699,29 +1699,29 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
       )}
 
       {notice && (
-        <div className="px-4 py-2.5 text-xs rounded-lg border border-[#2C5E4F]/30 bg-[#2C5E4F]/5 text-[#2C5E4F] dark:text-[#6EE7B7]">
+        <div className="px-4 py-2.5 text-xs rounded-lg border border-[var(--accent)]/30 bg-[var(--accent)]/5 text-[var(--accent-text)]">
           {notice}
         </div>
       )}
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-lg border border-[#9A3412]/30 bg-[#9A3412]/5 text-[#9A3412] dark:text-[#FCA5A5]">
+        <div className="px-4 py-2.5 text-xs rounded-lg border border-[#9A3412]/30 bg-[#9A3412]/5 text-[var(--bad)]">
           {errorMsg}
         </div>
       )}
 
       {showQaPanel && qaReport && (
-        <section className="rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5] dark:bg-[#111412] p-4 sm:p-5 space-y-3">
+        <section className="rounded-xl border border-[var(--line)] bg-[var(--card)] dark:bg-[#111412] p-4 sm:p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-[#2C5E4F] dark:text-[#6EE7B7]" />
-              <h3 className="text-sm font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+              <ShieldCheck className="w-4 h-4 text-[var(--accent-text)]" />
+              <h3 className="text-sm font-semibold text-[var(--ink)]">
                 Báo cáo QA ({qaReport.scannedChapters} chương · {qaReport.issues.length} cảnh báo)
               </h3>
             </div>
             <button
               type="button"
               onClick={() => setShowQaPanel(false)}
-              className="inline-flex items-center gap-1 text-xs text-[#6B655E] dark:text-[#9D978E] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
+              className="inline-flex items-center gap-1 text-xs text-[var(--muted)] hover:text-[#1C1917] dark:hover:text-[#EAE6DF] cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
               <span>Đóng</span>
@@ -1735,21 +1735,21 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
               return (
                 <span
                   key={typeKey}
-                  className="px-2.5 py-1 rounded-md border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE] dark:bg-[#161A18] text-[#1C1917] dark:text-[#EAE6DF] tabular-nums"
+                  className="px-2.5 py-1 rounded-md border border-[var(--line)] bg-[var(--card-2)] dark:bg-[#161A18] text-[var(--ink)] tabular-nums"
                 >
                   {QA_TYPE_LABELS[typeKey]}: <strong>{count}</strong>
                 </span>
               );
             })}
             {qaReport.issues.length === 0 && (
-              <span className="text-xs text-[#2C5E4F] dark:text-[#6EE7B7]">
+              <span className="text-xs text-[var(--accent-text)]">
                 Không phát hiện dấu hiệu cụt đoạn, lặp đoạn, rò rỉ lời dẫn AI hay lệch từ điển trong dải chương này.
               </span>
             )}
           </div>
 
           {qaReport.issues.length > 0 && (
-            <div className="max-h-56 overflow-y-auto divide-y divide-[#E5DFD3] dark:divide-[#242826] border border-[#E5DFD3] dark:border-[#242826] rounded-lg">
+            <div className="max-h-56 overflow-y-auto divide-y divide-[#E5DFD3] dark:divide-[#242826] border border-[var(--line)] rounded-lg">
               {qaReport.issues.slice(0, 80).map((issue) => (
                 <button
                   key={issue.id}
@@ -1766,13 +1766,13 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                       <span
                         className={`font-semibold ${
                           issue.severity === 'high'
-                            ? 'text-[#9A3412] dark:text-[#FCA5A5]'
+                            ? 'text-[var(--bad)]'
                             : 'text-[#8C6D3F] dark:text-[#D4AF6A]'
                         }`}
                       >
                         [{QA_TYPE_LABELS[issue.type]}]
                       </span>
-                      <span className="font-medium text-[#1C1917] dark:text-[#EAE6DF] truncate">
+                      <span className="font-medium text-[var(--ink)] truncate">
                         {formatChapterLabel(issue.chapterNumber, issue.chapterTitle)}
                       </span>
                     </div>
@@ -1785,7 +1785,7 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                       </p>
                     )}
                   </div>
-                  <span className="text-[11px] text-[#2C5E4F] dark:text-[#6EE7B7] shrink-0">
+                  <span className="text-[11px] text-[var(--accent-text)] shrink-0">
                     Mở song ngữ →
                   </span>
                 </button>
@@ -1798,29 +1798,29 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
       {/* 2-Column Precision Split: Left Selectable Multi-Chapter Issue List / Right Context & Manuscript */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Column: Multi-Chapter Flagged Checklist */}
-        <section className="lg:col-span-6 rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5] dark:bg-[#111412] overflow-hidden flex flex-col max-h-[780px]">
-          <div className="px-5 py-3.5 border-b border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE] dark:bg-[#161A18] space-y-3">
+        <section className="lg:col-span-6 rounded-xl border border-[var(--line)] bg-[var(--card)] dark:bg-[#111412] overflow-hidden flex flex-col max-h-[780px]">
+          <div className="px-5 py-3.5 border-b border-[var(--line)] bg-[var(--card-2)] dark:bg-[#161A18] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF] cursor-pointer select-none">
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--ink)] cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={allVisibleSelected}
                   onChange={toggleSelectAllVisible}
                   disabled={filteredIssues.length === 0}
-                  className="rounded accent-[#2C5E4F]"
+                  className="rounded accent-[var(--accent)]"
                 />
                 <span className="tabular-nums">
                   Chọn tất cả ({filteredIssues.length} lỗi)
                 </span>
               </label>
 
-              <span className="text-[11px] text-[#6B655E] dark:text-[#9D978E] tabular-nums">
+              <span className="text-[11px] text-[var(--muted)] tabular-nums">
                 Đã tick: {selectedIds.size} vị trí ({selectedParagraphUnits.length} đoạn)
               </span>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center p-0.5 rounded-md bg-[#EFEAE0] dark:bg-[#1F2421]">
+              <div className="inline-flex items-center p-0.5 rounded-md bg-[var(--card-2)] dark:bg-[#1F2421]">
                 {(
                   [
                     { id: 'all', label: 'Tất cả' },
@@ -1844,8 +1844,8 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                     onClick={() => setKindFilter(f.id)}
                     className={`px-2.5 py-1 text-[11px] font-medium rounded whitespace-nowrap tabular-nums cursor-pointer ${
                       kindFilter === f.id
-                        ? 'bg-[#FBF9F5] dark:bg-[#2A302C] text-[#1C1917] dark:text-[#EAE6DF]'
-                        : 'text-[#6B655E] dark:text-[#9D978E]'
+                        ? 'bg-[var(--card)] dark:bg-[#2A302C] text-[var(--ink)]'
+                        : 'text-[var(--muted)]'
                     }`}
                   >
                     {f.label}
@@ -1858,7 +1858,7 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Lọc theo chữ hoặc tên chương..."
-                className="flex-1 min-w-[140px] px-2.5 py-1 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                className="flex-1 min-w-[140px] px-2.5 py-1 text-xs rounded-md border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
               />
             </div>
           </div>
@@ -1866,12 +1866,12 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
           <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain [contain:layout_paint_style] divide-y divide-[#E5DFD3] dark:divide-[#242826]">
             {filteredIssues.length === 0 ? (
               <div className="py-16 px-6 text-center space-y-2">
-                <p className="font-display text-2xl font-semibold text-[#2C5E4F] dark:text-[#4D8B76]">
+                <p className="font-display text-2xl font-semibold text-[var(--accent-text)]">
                   {kindFilter === 'signature'
                     ? 'Không có chữ ký website nào'
                     : 'Dải chương đã sạch Hán tự'}
                 </p>
-                <p className="text-xs text-[#6B655E] dark:text-[#9D978E]">
+                <p className="text-xs text-[var(--muted)]">
                   {kindFilter === 'signature'
                     ? 'Không phát hiện dòng chữ ký, tên miền hoặc câu mời đọc quảng cáo nào trong dải chương đã chọn.'
                     : 'Không tìm thấy chữ Trung Quốc, chữ ký website hay dấu câu CJK nào còn sót trong dải chương đã chọn.'}
@@ -1899,7 +1899,7 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                         checked={isChecked}
                         onChange={() => toggleSelectIssue(issue.id)}
                         aria-label={`Chọn lỗi ${issue.text} tại ${issue.chapterTitle}`}
-                        className="mt-1 rounded accent-[#2C5E4F] cursor-pointer"
+                        className="mt-1 rounded accent-[var(--accent)] cursor-pointer"
                       />
 
                       <div className="flex-1 min-w-0 space-y-1.5">
@@ -1911,15 +1911,15 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                           >
                             <div
                               title={formatChapterLabel(issue.chapterNumber, issue.chapterTitle)}
-                              className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#6B655E] dark:text-[#9D978E] tabular-nums"
+                              className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--muted)] tabular-nums"
                             >
                               <span>#{String(idx + 1).padStart(2, '0')}</span>
                               <span aria-hidden="true">·</span>
-                              <span className="font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                              <span className="font-medium text-[var(--ink)]">
                                 Chương {issue.chapterNumber}
                               </span>
                               <span aria-hidden="true">·</span>
-                              <span className="font-medium text-[#1C1917] dark:text-[#EAE6DF]">
+                              <span className="font-medium text-[var(--ink)]">
                                 Đoạn {issue.paragraphNumber}
                               </span>
                               <span aria-hidden="true">·</span>
@@ -1944,7 +1944,7 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                                   type="button"
                                   disabled={isFixingThis || Boolean(batchProgress)}
                                   onClick={() => handleSingleAISuggestRepair(issue)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md bg-[#2C5E4F]/10 text-[#2C5E4F] dark:bg-[#4D8B76]/20 dark:text-[#6EE7B7] hover:bg-[#2C5E4F]/20 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md bg-[var(--accent)]/10 text-[#2C5E4F]   hover:bg-[var(--accent)]/20 disabled:opacity-50 whitespace-nowrap cursor-pointer"
                                   title="AI đọc đoạn trước + đoạn này + đoạn sau rồi dịch lại sạch đoạn có lỗi"
                                 >
                                   {isFixingThis ? (
@@ -2043,19 +2043,19 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                                   ? `Nhập bản dịch thay thế, hoặc bấm "Bỏ ngoặc ()" để giữ "${extractHanziBeforeRoundParen(issue.text)}"...`
                                   : 'Hoặc nhập tay từ thay thế nhanh...'
                               }
-                              className="flex-1 min-w-0 px-2.5 py-1 text-xs rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF]"
+                              className="flex-1 min-w-0 px-2.5 py-1 text-xs rounded-md border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)]"
                             />
                             <button
                               type="button"
                               onClick={() => handleManualReplaceSingle(issue, draftVal)}
-                              className="px-2.5 py-1 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] whitespace-nowrap shrink-0 cursor-pointer"
+                              className="px-2.5 py-1 text-xs font-medium rounded-md border border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] whitespace-nowrap shrink-0 cursor-pointer"
                             >
                               Thay
                             </button>
                             <button
                               type="button"
                               onClick={() => handleManualReplaceAllInChapter(issue, draftVal)}
-                              className="px-2 py-1 text-[11px] font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#6B655E] dark:text-[#9D978E] hover:text-[#1C1917] whitespace-nowrap shrink-0 cursor-pointer"
+                              className="px-2 py-1 text-[11px] font-medium rounded-md border border-[var(--line-2)] text-[var(--muted)] hover:text-[#1C1917] whitespace-nowrap shrink-0 cursor-pointer"
                               title="Thay toàn bộ cụm này trong chương"
                             >
                               Cả chương
@@ -2069,7 +2069,7 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                                     `Đã lưu "${issue.text} = ${draftVal.trim()}" vào Từ điển.`
                                   );
                                 }}
-                                className="px-2 py-1 text-[11px] rounded-md border border-[#D6CFC2] dark:border-[#2B302E] text-[#2C5E4F] dark:text-[#4D8B76] whitespace-nowrap shrink-0 cursor-pointer"
+                                className="px-2 py-1 text-[11px] rounded-md border border-[var(--line-2)] text-[var(--accent-text)] whitespace-nowrap shrink-0 cursor-pointer"
                               >
                                 + Từ điển
                               </button>
@@ -2083,11 +2083,11 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
               })
             )}
             {filteredIssues.length > visibleIssueLimit && (
-              <div className="px-4 py-3 text-center bg-[#F7F4EE]/60 dark:bg-[#141715]/60">
+              <div className="px-4 py-3 text-center bg-[var(--card-2)]/60">
                 <button
                   type="button"
                   onClick={() => setVisibleIssueLimit((prev) => prev + 120)}
-                  className="px-4 py-1.5 text-xs font-medium rounded-md border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#161A18] text-[#2C5E4F] dark:text-[#6EE7B7] hover:bg-[#F1EDE4] dark:hover:bg-[#1E2320] cursor-pointer"
+                  className="px-4 py-1.5 text-xs font-medium rounded-md border border-[var(--line-2)] bg-[var(--card)] dark:bg-[#161A18] text-[var(--accent-text)] hover:bg-[#F1EDE4] dark:hover:bg-[#1E2320] cursor-pointer"
                 >
                   Hiển thị thêm ({filteredIssues.length - visibleIssueLimit} lỗi còn lại)
                 </button>
@@ -2097,30 +2097,30 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
         </section>
 
         {/* Right Column: Focused Context (Prev / Target / Next) & Full Chapter Manuscript */}
-        <section className="lg:col-span-6 rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5] dark:bg-[#111412] overflow-hidden flex flex-col max-h-[780px]">
-          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-b border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE] dark:bg-[#161A18]">
+        <section className="lg:col-span-6 rounded-xl border border-[var(--line)] bg-[var(--card)] dark:bg-[#111412] overflow-hidden flex flex-col max-h-[780px]">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-b border-[var(--line)] bg-[var(--card-2)] dark:bg-[#161A18]">
             <div className="min-w-0">
-              <div className="text-xs font-semibold text-[#1C1917] dark:text-[#EAE6DF] truncate">
+              <div className="text-xs font-semibold text-[var(--ink)] truncate">
                 {inspectedChapter
                   ? formatChapterLabel(inspectedChapter.number, inspectedChapter.title)
                   : 'Bản thảo chương'}
               </div>
               {focusedIssue && (
-                <div className="text-[11px] text-[#6B655E] dark:text-[#9D978E] tabular-nums">
+                <div className="text-[11px] text-[var(--muted)] tabular-nums">
                   Đang xem Chương {focusedIssue.chapterNumber} · Đoạn {focusedIssue.paragraphNumber}
                 </div>
               )}
             </div>
 
             <div className="flex items-center gap-2">
-              <div className="inline-flex items-center p-0.5 rounded-md bg-[#EFEAE0] dark:bg-[#1F2421]">
+              <div className="inline-flex items-center p-0.5 rounded-md bg-[var(--card-2)] dark:bg-[#1F2421]">
                 <button
                   type="button"
                   onClick={() => setRightPaneMode('highlighted')}
                   className={`px-2.5 py-1 text-[11px] font-medium rounded cursor-pointer ${
                     rightPaneMode === 'highlighted'
-                      ? 'bg-[#FBF9F5] dark:bg-[#2A302C] text-[#1C1917] dark:text-[#EAE6DF]'
-                      : 'text-[#6B655E] dark:text-[#9D978E]'
+                      ? 'bg-[var(--card)] dark:bg-[#2A302C] text-[var(--ink)]'
+                      : 'text-[var(--muted)]'
                   }`}
                 >
                   Đánh dấu
@@ -2130,8 +2130,8 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                   onClick={() => setRightPaneMode('context_3')}
                   className={`px-2.5 py-1 text-[11px] font-medium rounded cursor-pointer ${
                     rightPaneMode === 'context_3'
-                      ? 'bg-[#FBF9F5] dark:bg-[#2A302C] text-[#1C1917] dark:text-[#EAE6DF]'
-                      : 'text-[#6B655E] dark:text-[#9D978E]'
+                      ? 'bg-[var(--card)] dark:bg-[#2A302C] text-[var(--ink)]'
+                      : 'text-[var(--muted)]'
                   }`}
                 >
                   Ngữ cảnh 3 đoạn
@@ -2144,8 +2144,8 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                   }}
                   className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded cursor-pointer ${
                     rightPaneMode === 'bilingual'
-                      ? 'bg-[#FBF9F5] dark:bg-[#2A302C] text-[#1C1917] dark:text-[#EAE6DF]'
-                      : 'text-[#6B655E] dark:text-[#9D978E]'
+                      ? 'bg-[var(--card)] dark:bg-[#2A302C] text-[var(--ink)]'
+                      : 'text-[var(--muted)]'
                   }`}
                 >
                   <Columns2 className="w-3 h-3" />
@@ -2156,8 +2156,8 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                   onClick={() => setRightPaneMode('raw_edit')}
                   className={`px-2.5 py-1 text-[11px] font-medium rounded cursor-pointer ${
                     rightPaneMode === 'raw_edit'
-                      ? 'bg-[#FBF9F5] dark:bg-[#2A302C] text-[#1C1917] dark:text-[#EAE6DF]'
-                      : 'text-[#6B655E] dark:text-[#9D978E]'
+                      ? 'bg-[var(--card)] dark:bg-[#2A302C] text-[var(--ink)]'
+                      : 'text-[var(--muted)]'
                   }`}
                 >
                   Sửa trực tiếp
@@ -2167,7 +2167,7 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
               <button
                 type="button"
                 onClick={handleCopyInspected}
-                className="inline-flex items-center gap-1 text-xs font-medium text-[#2C5E4F] dark:text-[#4D8B76] hover:underline cursor-pointer"
+                className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
               >
                 {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copied ? 'Đã chép' : 'Chép'}</span>
@@ -2180,10 +2180,10 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
               focusedIssue ? (
                 <div className="space-y-6">
                   <div className="space-y-1.5">
-                    <div className="text-[11px] font-medium text-[#6B655E] dark:text-[#9D978E]">
+                    <div className="text-[11px] font-medium text-[var(--muted)]">
                       Đoạn trước (Ngữ cảnh dẫn)
                     </div>
-                    <p className="p-4 rounded-lg border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/60 dark:bg-[#151917] font-display text-[17px] leading-relaxed text-[#57524C] dark:text-[#9D978E]">
+                    <p className="p-4 rounded-lg border border-[var(--line)] bg-[#F7F4EE]/60 dark:bg-[#151917] font-display text-[17px] leading-relaxed text-[#57524C] dark:text-[#9D978E]">
                       {focusedIssue.prevParagraph || '(Đây là đoạn mở đầu của chương)'}
                     </p>
                   </div>
@@ -2197,28 +2197,28 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                         type="button"
                         onClick={() => handleSingleAISuggestRepair(focusedIssue)}
                         disabled={singleFixingId === focusedIssue.id}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded bg-[#2C5E4F] text-[#FBF9F5] dark:bg-[#4D8B76] dark:text-[#0D0F0E] cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded bg-[var(--accent)] text-[var(--accent-ink)] cursor-pointer"
                       >
                         <Wand2 className="w-3 h-3" />
                         <span>AI Sửa đoạn này</span>
                       </button>
                     </div>
-                    <p className="p-4 rounded-lg border border-[#9A3412]/40 dark:border-[#E07A5F]/40 bg-[#9A3412]/5 dark:bg-[#E07A5F]/10 font-display text-[18px] leading-relaxed text-[#1C1917] dark:text-[#EAE6DF]">
+                    <p className="p-4 rounded-lg border border-[#9A3412]/40 dark:border-[#E07A5F]/40 bg-[#9A3412]/5 dark:bg-[#E07A5F]/10 font-display text-[18px] leading-relaxed text-[var(--ink)]">
                       {focusedIssue.paragraphText}
                     </p>
                   </div>
 
                   <div className="space-y-1.5">
-                    <div className="text-[11px] font-medium text-[#6B655E] dark:text-[#9D978E]">
+                    <div className="text-[11px] font-medium text-[var(--muted)]">
                       Đoạn sau (Ngữ cảnh tiếp nối)
                     </div>
-                    <p className="p-4 rounded-lg border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/60 dark:bg-[#151917] font-display text-[17px] leading-relaxed text-[#57524C] dark:text-[#9D978E]">
+                    <p className="p-4 rounded-lg border border-[var(--line)] bg-[#F7F4EE]/60 dark:bg-[#151917] font-display text-[17px] leading-relaxed text-[#57524C] dark:text-[#9D978E]">
                       {focusedIssue.nextParagraph || '(Đây là đoạn cuối của chương)'}
                     </p>
                   </div>
                 </div>
               ) : (
-                <div className="py-16 text-center text-xs text-[#6B655E] dark:text-[#9D978E]">
+                <div className="py-16 text-center text-xs text-[var(--muted)]">
                   Nhấn vào một lỗi bất kỳ ở danh sách bên trái để xem đầy đủ 3 đoạn ngữ cảnh (Trước / Lỗi / Sau).
                 </div>
               )
@@ -2228,7 +2228,7 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
               (() => {
                 if (!inspectedChapter) {
                   return (
-                    <div className="py-16 text-center text-xs text-[#6B655E] dark:text-[#9D978E]">
+                    <div className="py-16 text-center text-xs text-[var(--muted)]">
                       Chưa có chương để đối chiếu song ngữ.
                     </div>
                   );
@@ -2244,14 +2244,14 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                 const maxRows = Math.min(Math.max(rawParas.length, transParas.length), 220);
                 if (maxRows === 0) {
                   return (
-                    <div className="py-16 text-center text-xs text-[#6B655E] dark:text-[#9D978E]">
+                    <div className="py-16 text-center text-xs text-[var(--muted)]">
                       Chương này chưa có nội dung gốc hoặc bản dịch.
                     </div>
                   );
                 }
                 return (
                   <div className="space-y-3">
-                    <div className="text-[11px] text-[#6B655E] dark:text-[#9D978E]">
+                    <div className="text-[11px] text-[var(--muted)]">
                       Nhấn vào bất kỳ đoạn tiếng Việt nào để chỉnh sửa nhanh.
                     </div>
                     {Array.from({ length: maxRows }).map((_, idx) => {
@@ -2261,9 +2261,9 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                       return (
                         <div
                           key={`${inspectedChapter.id}-bi-${idx}`}
-                          className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg border border-[#E5DFD3] dark:border-[#242826] bg-[#F7F4EE]/50 dark:bg-[#151917] [content-visibility:auto] [contain-intrinsic-size:auto_92px]"
+                          className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg border border-[var(--line)] bg-[#F7F4EE]/50 dark:bg-[#151917] [content-visibility:auto] [contain-intrinsic-size:auto_92px]"
                         >
-                          <div className="text-[13px] leading-relaxed text-[#57524C] dark:text-[#9D978E] break-words border-b sm:border-b-0 sm:border-r border-[#E5DFD3] dark:border-[#242826] pb-2 sm:pb-0 sm:pr-3">
+                          <div className="text-[13px] leading-relaxed text-[#57524C] dark:text-[#9D978E] break-words border-b sm:border-b-0 sm:border-r border-[var(--line)] pb-2 sm:pb-0 sm:pr-3">
                             <span className="text-[10px] font-mono-code text-[#8E887E] mr-1.5 tabular-nums">
                               #{idx + 1}
                             </span>
@@ -2277,13 +2277,13 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                                   onChange={(e) => setBilingualDraft(e.target.value)}
                                   rows={3}
                                   autoFocus
-                                  className="w-full p-2 text-sm rounded border border-[#2C5E4F] bg-[#FBF9F5] dark:bg-[#0D0F0E] text-[#1C1917] dark:text-[#EAE6DF] focus:outline-none"
+                                  className="w-full p-2 text-sm rounded border border-[#2C5E4F] bg-[var(--page)] text-[var(--ink)] focus:outline-none"
                                 />
                                 <div className="flex items-center gap-2">
                                   <button
                                     type="button"
                                     onClick={() => handleSaveBilingualParagraph(idx)}
-                                    className="px-2.5 py-1 text-[11px] font-medium rounded bg-[#2C5E4F] text-[#FBF9F5] cursor-pointer"
+                                    className="px-2.5 py-1 text-[11px] font-medium rounded bg-[var(--accent)] text-[var(--accent-ink)] cursor-pointer"
                                   >
                                     Lưu đoạn
                                   </button>
@@ -2293,7 +2293,7 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                                       setEditingBilingualIdx(null);
                                       setBilingualDraft('');
                                     }}
-                                    className="px-2.5 py-1 text-[11px] rounded border border-[#D6CFC2] dark:border-[#2B302E] text-[#6B655E] dark:text-[#9D978E] cursor-pointer"
+                                    className="px-2.5 py-1 text-[11px] rounded border border-[var(--line-2)] text-[var(--muted)] cursor-pointer"
                                   >
                                     Hủy
                                   </button>
@@ -2306,7 +2306,7 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                                   setEditingBilingualIdx(idx);
                                   setBilingualDraft(transP);
                                 }}
-                                className="w-full text-left font-display text-[16px] leading-relaxed text-[#1C1917] dark:text-[#EAE6DF] hover:bg-[#EFEAE0]/60 dark:hover:bg-[#1E2320] rounded px-1 -mx-1 transition-colors cursor-text break-words"
+                                className="w-full text-left font-display text-[16px] leading-relaxed text-[var(--ink)] hover:bg-[#EFEAE0]/60 dark:hover:bg-[#1E2320] rounded px-1 -mx-1 transition-colors cursor-text break-words"
                               >
                                 {transP || (
                                   <span className="italic text-xs text-[#8E887E]">
@@ -2341,41 +2341,41 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
           onClick={() => setShowSnapshotsModal(false)}
         >
           <div
-            className="w-full max-w-lg rounded-xl border border-[#E5DFD3] dark:border-[#242826] bg-[#FBF9F5] dark:bg-[#111412] p-5 space-y-4 shadow-xl"
+            className="w-full max-w-lg rounded-xl border border-[var(--line)] bg-[var(--card)] dark:bg-[#111412] p-5 space-y-4 shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <History className="w-4 h-4 text-[#2C5E4F] dark:text-[#6EE7B7]" />
-                <h3 className="text-sm font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                <History className="w-4 h-4 text-[var(--accent-text)]" />
+                <h3 className="text-sm font-semibold text-[var(--ink)]">
                   Bản lưu Hoàn tác — {novel.title}
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setShowSnapshotsModal(false)}
-                className="p-1 rounded hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+                className="p-1 rounded hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             {snapshotsList.length === 0 ? (
-              <p className="text-xs text-[#6B655E] dark:text-[#9D978E] py-6 text-center">
+              <p className="text-xs text-[var(--muted)] py-6 text-center">
                 Chưa có bản lưu nào cho bộ truyện này. Hệ thống sẽ tự lưu mỗi khi bạn thực hiện chỉnh sửa hàng loạt.
               </p>
             ) : (
-              <div className="max-h-72 overflow-y-auto divide-y divide-[#E5DFD3] dark:divide-[#242826] border border-[#E5DFD3] dark:border-[#242826] rounded-lg">
+              <div className="max-h-72 overflow-y-auto divide-y divide-[#E5DFD3] dark:divide-[#242826] border border-[var(--line)] rounded-lg">
                 {snapshotsList.map((snap) => (
                   <div
                     key={snap.id}
                     className="px-3.5 py-3 flex items-center justify-between gap-3"
                   >
                     <div className="min-w-0">
-                      <div className="text-xs font-medium text-[#1C1917] dark:text-[#EAE6DF] truncate">
+                      <div className="text-xs font-medium text-[var(--ink)] truncate">
                         {snap.label}
                       </div>
-                      <div className="text-[11px] text-[#6B655E] dark:text-[#9D978E] tabular-nums">
+                      <div className="text-[11px] text-[var(--muted)] tabular-nums">
                         {formatSnapshotTime(snap.createdAt)} · {snap.chapterCount} chương ·{' '}
                         {snap.target === 'translated' ? 'Bản dịch' : 'Bản gốc'}
                       </div>
@@ -2384,7 +2384,7 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleRestoreSnapshot(snap)}
-                        className="px-2.5 py-1 text-[11px] font-medium rounded bg-[#2C5E4F] text-[#FBF9F5] hover:bg-[#234C40] cursor-pointer"
+                        className="px-2.5 py-1 text-[11px] font-medium rounded bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] cursor-pointer"
                       >
                         Khôi phục
                       </button>

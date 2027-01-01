@@ -123,14 +123,14 @@ export const NovelSearchModal: React.FC<NovelSearchModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4">
-      <div className="w-full max-w-3xl max-h-[86vh] flex flex-col rounded-xl border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] shadow-2xl overflow-hidden">
+      <div className="w-full max-w-3xl max-h-[86vh] flex flex-col rounded-xl border border-[var(--line-2)] bg-[var(--card)] shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-[#E3DDD1] dark:border-[#232725] flex items-center justify-between gap-4">
+        <div className="px-5 py-4 border-b border-[var(--line)] flex items-center justify-between gap-4">
           <div className="space-y-0.5 min-w-0">
-            <div className="text-xs font-medium text-[#2C5E4F] dark:text-[#6EE7B7]">
+            <div className="text-xs font-medium text-[var(--accent-text)]">
               Tra Cứu Toàn Bộ Truyện
             </div>
-            <h2 className="font-display text-2xl font-semibold text-[#1C1917] dark:text-[#EAE6DF] truncate">
+            <h2 className="font-display text-2xl font-semibold text-[var(--ink)] truncate">
               Tìm kiếm xuyên chương · {novel.title}
             </h2>
           </div>
@@ -138,14 +138,14 @@ export const NovelSearchModal: React.FC<NovelSearchModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Đóng tìm kiếm"
-            className="p-2 rounded-lg text-[#666058] hover:bg-[#EFEAE0] dark:hover:bg-[#1E2320] cursor-pointer"
+            className="p-2 rounded-lg text-[#666058] hover:bg-[var(--card-2)] dark:hover:bg-[#1E2320] cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Search Controls */}
-        <div className="px-5 py-3.5 border-b border-[#E3DDD1] dark:border-[#232725] bg-[#F5F1E8]/60 dark:bg-[#101311] space-y-3">
+        <div className="px-5 py-3.5 border-b border-[var(--line)] bg-[#F5F1E8]/60 dark:bg-[#101311] space-y-3">
           <div className="relative">
             <Search className="w-4 h-4 text-[#78716C] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -157,7 +157,7 @@ export const NovelSearchModal: React.FC<NovelSearchModalProps> = ({
                 if (e.key === 'Escape') onClose();
               }}
               placeholder="Nhập tên nhân vật, công pháp, chi tiết hoặc chữ Hán cần tìm..."
-              className="w-full pl-9 pr-9 py-2.5 text-sm rounded-lg border border-[#D6CFC2] dark:border-[#2B302E] bg-[#FBF9F5] dark:bg-[#141715] text-[#1C1917] dark:text-[#EAE6DF] focus:outline-none focus:border-[#2C5E4F] dark:focus:border-[#5B9A84]"
+              className="w-full pl-9 pr-9 py-2.5 text-sm rounded-lg border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)] dark:focus:border-[#5B9A84]"
             />
             {query && (
               <button
@@ -172,7 +172,7 @@ export const NovelSearchModal: React.FC<NovelSearchModalProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="inline-flex items-center p-0.5 rounded-md bg-[#EFEAE0] dark:bg-[#1C201E]">
+            <div className="inline-flex items-center p-0.5 rounded-md bg-[var(--card-2)]">
               {(
                 [
                   { id: 'translated', label: 'Bản dịch Việt' },
@@ -186,7 +186,7 @@ export const NovelSearchModal: React.FC<NovelSearchModalProps> = ({
                   onClick={() => setSearchScope(tab.id)}
                   className={`px-2.5 py-1 rounded transition-colors cursor-pointer whitespace-nowrap ${
                     searchScope === tab.id
-                      ? 'bg-[#FBF9F5] dark:bg-[#272C29] text-[#1C1917] dark:text-[#EAE6DF] font-medium'
+                      ? 'bg-[var(--card)] text-[var(--ink)] font-medium'
                       : 'text-[#666058] dark:text-[#9D978E]'
                   }`}
                 >
@@ -196,12 +196,12 @@ export const NovelSearchModal: React.FC<NovelSearchModalProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-4">
-              <label className="inline-flex items-center gap-1.5 text-[#57524C] dark:text-[#A8A29B] cursor-pointer select-none">
+              <label className="inline-flex items-center gap-1.5 text-[var(--muted)] cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={caseSensitive}
                   onChange={(e) => setCaseSensitive(e.target.checked)}
-                  className="rounded accent-[#2C5E4F]"
+                  className="rounded accent-[var(--accent)]"
                 />
                 <span>Phân biệt hoa/thường</span>
               </label>
@@ -244,13 +244,13 @@ export const NovelSearchModal: React.FC<NovelSearchModalProps> = ({
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="font-semibold text-[#1C1917] dark:text-[#EAE6DF]">
+                      <span className="font-semibold text-[var(--ink)]">
                         {m.chapterTitle}
                       </span>
                       <span aria-hidden="true" className="text-[#8C867E]">
                         ·
                       </span>
-                      <span className="text-[#2C5E4F] dark:text-[#6EE7B7] tabular-nums">
+                      <span className="text-[var(--accent-text)] tabular-nums">
                         Đoạn {m.paragraphIndex + 1}
                       </span>
                       <span aria-hidden="true" className="text-[#8C867E]">
@@ -276,7 +276,7 @@ export const NovelSearchModal: React.FC<NovelSearchModalProps> = ({
                       {m.after}
                     </p>
                   </div>
-                  <span className="inline-flex items-center gap-1 text-xs font-medium text-[#2C5E4F] dark:text-[#6EE7B7] opacity-75 group-hover:opacity-100 whitespace-nowrap shrink-0 pt-0.5">
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent-text)] opacity-75 group-hover:opacity-100 whitespace-nowrap shrink-0 pt-0.5">
                     <span>Tới đoạn</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </span>
@@ -287,7 +287,7 @@ export const NovelSearchModal: React.FC<NovelSearchModalProps> = ({
         </div>
 
         {totalMatches > matches.length && (
-          <div className="px-5 py-2.5 border-t border-[#E3DDD1] dark:border-[#232725] text-[11px] text-[#666058] dark:text-[#9D978E] bg-[#F5F1E8]/60 dark:bg-[#101311]">
+          <div className="px-5 py-2.5 border-t border-[var(--line)] text-[11px] text-[#666058] dark:text-[#9D978E] bg-[#F5F1E8]/60 dark:bg-[#101311]">
             Đang hiển thị {matches.length} đoạn đầu tiên trong tổng số {totalMatches} lượt khớp. Hãy nhập từ khóa cụ thể hơn để thu hẹp.
           </div>
         )}
