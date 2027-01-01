@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { LibraryReadingStatus, Novel } from '../types/xianxia';
 import { IconsaxIcon } from './IconsaxIcon';
 
@@ -71,8 +72,19 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
+    const prevOverflow = document.body.style.overflow;
+    const prevPaddingRight = document.body.style.paddingRight;
+    const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
+    document.body.style.overflow = 'hidden';
+    if (scrollbarWidth > 0) {
+      document.body.style.paddingRight = `${scrollbarWidth}px`;
+    }
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.body.style.overflow = prevOverflow;
+      document.body.style.paddingRight = prevPaddingRight;
+    };
   }, [novel, onClose]);
 
   if (!novel) return null;
@@ -94,9 +106,9 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
     setEditingTitle(false);
   };
 
-  return (
+  const drawerNode = (
     <div
-      className="fixed inset-0 z-50 flex justify-end"
+      className="fixed inset-0 z-[70] flex items-end sm:items-stretch justify-end"
       role="dialog"
       aria-modal="true"
       aria-label={`Chi tiết truyện ${novel.title}`}
@@ -106,11 +118,11 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
         type="button"
         onClick={onClose}
         aria-label="Đóng bảng chi tiết"
-        className="absolute inset-0 bg-black/40 backdrop-blur-[2px] cursor-pointer"
+        className="fixed inset-0 bg-black/45 backdrop-blur-[2px] cursor-pointer vmc-drawer-backdrop"
       />
 
-      {/* Drawer Panel */}
-      <aside className="relative w-full max-w-[460px] h-full bg-[var(--page)] text-[var(--ink)] border-l border-[var(--line-2)] shadow-2xl flex flex-col overflow-hidden">
+      {/* Drawer Panel — bottom sheet on mobile, right slide-over on desktop */}
+      <aside className="relative z-10 w-full sm:max-w-[460px] max-h-[88dvh] sm:max-h-none sm:h-dvh rounded-t-[20px] sm:rounded-none bg-[var(--page)] text-[var(--ink)] border-t sm:border-t-0 sm:border-l border-[var(--line-2)] shadow-2xl flex flex-col overflow-hidden vmc-drawer-panel">
         {/* Top bar */}
         <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-[var(--line)] shrink-0">
           <div className="text-xs font-medium text-[var(--muted)] truncate">
@@ -404,4 +416,6 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
       </aside>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(drawerNode, document.body) : drawerNode;
 };

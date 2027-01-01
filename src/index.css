@@ -590,3 +590,47 @@ html.dark .vmc-book-contact-shadow {
     rgba(0, 0, 0, 0) 72%
   );
 }
+
+/* Viewport-pinned slide-over drawer motion */
+@keyframes vmcDrawerFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes vmcDrawerSlideRight {
+  from {
+    opacity: 0.6;
+    transform: translateX(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+@keyframes vmcDrawerSlideUp {
+  from {
+    opacity: 0.6;
+    transform: translateY(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.vmc-drawer-backdrop {
+  animation: vmcDrawerFadeIn 0.2s ease-out both;
+}
+.vmc-drawer-panel {
+  animation: vmcDrawerSlideUp 0.26s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@media (min-width: 640px) {
+  .vmc-drawer-panel {
+    animation: vmcDrawerSlideRight 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vmc-drawer-backdrop,
+  .vmc-drawer-panel {
+    animation: none;
+  }
+}
+

@@ -4262,7 +4262,7 @@ export default function App() {
         </header>
 
         <main className="flex-1">
-        <div className={view === 'library' ? '[contain:layout_style]' : 'hidden'}>
+        <div className={view === 'library' ? '[contain:style]' : 'hidden'}>
           <LibraryView
             isActive={view === 'library'}
             progressRevision={progressSyncRevision}
@@ -4466,7 +4466,7 @@ export default function App() {
         )}
 
         {canTranslate && (view === 'batch' || visitedAdminTabs.has('batch')) && (
-          <div className={view === 'batch' ? '[contain:layout_style]' : 'hidden'}>
+          <div className={view === 'batch' ? '[contain:style]' : 'hidden'}>
             <AppErrorBoundary scopeLabel="Xưởng dịch hàng loạt" onGoHome={() => setView('library')}>
               <React.Suspense fallback={<LazyViewFallback />}>
                 <BatchTranslateView
@@ -4503,7 +4503,7 @@ export default function App() {
         )}
 
         {canTranslate && (view === 'auditor' || visitedAdminTabs.has('auditor')) && (
-          <div className={view === 'auditor' ? '[contain:layout_style]' : 'hidden'}>
+          <div className={view === 'auditor' ? '[contain:style]' : 'hidden'}>
             <AppErrorBoundary scopeLabel="Phòng rà soát Hán tự" onGoHome={() => setView('library')}>
               <React.Suspense fallback={<LazyViewFallback />}>
                 <HanziAuditorView
@@ -4529,7 +4529,7 @@ export default function App() {
         )}
 
         {canOpenGlossaryTab && (view === 'glossary' || visitedAdminTabs.has('glossary')) && (
-          <div className={view === 'glossary' ? '[contain:layout_style]' : 'hidden'}>
+          <div className={view === 'glossary' ? '[contain:style]' : 'hidden'}>
             <AppErrorBoundary scopeLabel="Từ điển thuật ngữ" onGoHome={() => setView('library')}>
               <React.Suspense fallback={<LazyViewFallback />}>
                 <GlossaryView
@@ -4853,7 +4853,7 @@ export default function App() {
         )}
 
         {canOpenSettingsTab && (view === 'settings' || visitedAdminTabs.has('settings')) && (
-          <div className={view === 'settings' ? '[contain:layout_style]' : 'hidden'}>
+          <div className={view === 'settings' ? '[contain:style]' : 'hidden'}>
             <AppErrorBoundary scopeLabel="Cấu hình AI" onGoHome={() => setView('library')}>
               <React.Suspense fallback={<LazyViewFallback />}>
                 <AISettingsView
