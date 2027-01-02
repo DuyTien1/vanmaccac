@@ -119,11 +119,16 @@ export const ChapterDeleteModal: React.FC<ChapterDeleteModalProps> = ({
           <div className="min-w-0">
             <h3 className="text-base font-semibold text-[var(--ink)] flex items-center gap-2">
               <Trash2 className="w-4 h-4 text-[var(--bad)] shrink-0" />
-              <span>{headerTitle}</span>
+              <span>
+                {isSingle
+                  ? `Xóa chương ${chapters[0].number}?`
+                  : `Xóa ${stats.total} chương?`}
+              </span>
             </h3>
             <p className="text-xs text-[var(--muted)] mt-0.5 truncate">
-              {novelTitle}
-              {isSingle ? ` · ${chapters[0].title}` : ` · ${stats.rangeLabel}`}
+              {isSingle
+                ? `"${chapters[0].title}" của "${novelTitle}"`
+                : `${stats.rangeLabel} của "${novelTitle}"`}
             </p>
           </div>
           <button
@@ -273,7 +278,7 @@ export const ChapterDeleteModal: React.FC<ChapterDeleteModalProps> = ({
           )}
 
           <p className="text-[11px] text-[var(--muted)]">
-            Bạn có <strong>20 giây Hoàn tác</strong> trước khi thao tác được xóa/cập nhật vĩnh viễn trên Cloud.
+            Chương xóa sẽ được chuyển vào <strong>Thùng rác 30 ngày</strong> (tự động khôi phục được trong Thống kê &amp; Quản lý) kèm <strong>20 giây Hoàn tác</strong> ngay lập tức.
           </p>
         </div>
 

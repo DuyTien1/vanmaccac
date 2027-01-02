@@ -5,6 +5,7 @@ import fs from 'fs';
 import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import { dispatchApiRequest } from './api/_router.ts';
+import { buildSitemapXml } from './api/_sitemap.ts';
 
 dotenv.config();
 
@@ -71,6 +72,26 @@ app.use('/api', (req: Request, res: Response) => {
   void dispatchApiRequest(req, res);
 });
 
+app.get('/sitemap.xml', async (req: Request, res: Response) => {
+  try {
+    const xml = await buildSitemapXml(req);
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+    res.status(200).send(xml);
+  } catch {
+    res.status(500).type('text/plain').send('Failed to generate sitemap');
+  }
+});
+
+app.get('/robots.txt', (req: Request, res: Response) => {
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  const sitemapLine = host ? `\nSitemap: ${proto}://${host}/sitemap.xml\n` : '\n';
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.status(200).send(`User-agent: *\nAllow: /\nDisallow: /api/${sitemapLine}`);
+});
+
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const enableHmr = process.env.ENABLE_HMR === 'true';
@@ -122,7 +143,19 @@ async function startServer() {
           },
         })
       );
-      app.get('*', (_req: Request, res: Response) => {
+      const STATIC_FILE_EXT_RE = /\.(json|webmanifest|js|mjs|cjs|css|map|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|eot|txt|xml)$/i;
+      app.get('*', (req: Request, res: Response) => {
+        const reqPath = (req.path || '').trim();
+        // Return a real HTTP 404 for missing static assets/files instead of serving index.html
+        if (
+          reqPath.startsWith('/assets/') ||
+          reqPath === '/manifest.json' ||
+          reqPath === '/service-worker.js' ||
+          STATIC_FILE_EXT_RE.test(reqPath)
+        ) {
+          res.status(404).type('text/plain').send('404 Not Found');
+          return;
+        }
         res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(path.join(distPath, 'index.html'));
       });

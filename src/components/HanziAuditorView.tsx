@@ -2,10 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookMarked,
   Check,
+  CheckCircle2,
   CloudUpload,
   Columns2,
   Copy,
   Eraser,
+  Flag,
   History,
   Loader2,
   Search,
@@ -48,6 +50,13 @@ import {
   scanChaptersQA,
   type QAReportSummary,
 } from '../utils/qaScanner';
+import {
+  deleteTranslationReport,
+  loadTranslationReports,
+  REPORT_CATEGORY_LABEL,
+  resolveTranslationReport,
+  type TranslationReport,
+} from '../utils/translationReports';
 
 interface HanziAuditorViewProps {
   novels: Novel[];
@@ -324,6 +333,16 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
   // On-demand QA checker panel (only scans when user explicitly clicks button)
   const [showQaPanel, setShowQaPanel] = useState(false);
   const [qaReport, setQaReport] = useState<QAReportSummary | null>(null);
+  const [readerReports, setReaderReports] = useState<TranslationReport[]>(() =>
+    loadTranslationReports()
+  );
+  const [showResolvedReports, setShowResolvedReports] = useState(false);
+
+  useEffect(() => {
+    if (isActive) {
+      setReaderReports(loadTranslationReports());
+    }
+  }, [isActive, activeNovelId, activeChapterId]);
 
   // Bilingual quick-edit paragraph state (avoids mounting dozens of textareas at once)
   const [editingBilingualIdx, setEditingBilingualIdx] = useState<number | null>(null);
@@ -1709,6 +1728,88 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
         </div>
       )}
 
+      {readerReports.some((r) => r.status === 'open' || showResolvedReports) && (
+        <section className="rounded-xl border border-[var(--line)] bg-[var(--card)] p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Flag className="w-4 h-4 text-[var(--bad)]" />
+              <h3 className="text-sm font-semibold text-[var(--ink)]">
+                Báo lỗi từ độc giả (
+                {readerReports.filter((r) => r.status === 'open').length} chờ xử lý)
+              </h3>
+            </div>
+            {readerReports.some((r) => r.status === 'resolved') && (
+              <button
+                type="button"
+                onClick={() => setShowResolvedReports((v) => !v)}
+                className="text-xs font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
+              >
+                {showResolvedReports ? 'Ẩn đã xử lý' : 'Xem cả đã xử lý'}
+              </button>
+            )}
+          </div>
+          <div className="divide-y divide-[var(--line)] max-h-64 overflow-y-auto pr-1">
+            {readerReports
+              .filter((r) => showResolvedReports || r.status === 'open')
+              .map((rpt) => (
+                <div
+                  key={rpt.id}
+                  className={`py-2.5 flex flex-col sm:flex-row sm:items-start justify-between gap-2 ${
+                    rpt.status === 'resolved' ? 'opacity-65' : ''
+                  }`}
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-semibold text-[var(--ink)] truncate">
+                        {rpt.novelTitle} · Ch.{rpt.chapterNumber}
+                      </span>
+                      <span className="text-[11px] font-medium text-[var(--bad)]">
+                        {REPORT_CATEGORY_LABEL[rpt.category]}
+                      </span>
+                      <span className="text-[10.5px] text-[var(--muted)] tabular-nums">
+                        {new Date(rpt.createdAt).toLocaleString('vi-VN')}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[var(--ink-2)] italic line-clamp-2">
+                      “{rpt.excerpt}”
+                    </p>
+                    {rpt.note && (
+                      <p className="text-xs text-[var(--muted)]">Ghi chú: {rpt.note}</p>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onSelectChapter(rpt.novelId, rpt.chapterId)}
+                      className="h-7 px-2.5 rounded-md border border-[var(--line-2)] text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--card-2)] cursor-pointer"
+                    >
+                      Mở chương
+                    </button>
+                    {rpt.status === 'open' && (
+                      <button
+                        type="button"
+                        onClick={() => setReaderReports(resolveTranslationReport(rpt.id))}
+                        className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-[var(--accent)] text-[var(--accent-ink)] text-[11px] font-semibold hover:opacity-90 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3 h-3" />
+                        <span>Đã sửa</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setReaderReports(deleteTranslationReport(rpt.id))}
+                      title="Xóa báo lỗi"
+                      className="h-7 w-7 rounded-md flex items-center justify-center text-[var(--muted)] hover:text-[var(--bad)] hover:bg-[var(--bad)]/10 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+          </div>
+        </section>
+      )}
+
       {showQaPanel && qaReport && (
         <section className="rounded-xl border border-[var(--line)] bg-[var(--card)] dark:bg-[#111412] p-4 sm:p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1743,14 +1844,37 @@ const HanziAuditorViewInner: React.FC<HanziAuditorViewProps> = ({
             })}
             {qaReport.issues.length === 0 && (
               <span className="text-xs text-[var(--accent-text)]">
-                Không phát hiện dấu hiệu cụt đoạn, lặp đoạn, rò rỉ lời dẫn AI hay lệch từ điển trong dải chương này.
+                Không phát hiện dấu hiệu cụt đoạn, lặp đoạn, rò rỉ lời dẫn AI, sót Hán tự, ngoặc 「」/【】 hay lệch từ điển trong dải chương này.
               </span>
             )}
           </div>
 
+          {(() => {
+            const cjkMetaRe = /[\u4E00-\u9FFF\u3400-\u4DBF]/;
+            const titleHasHz = cjkMetaRe.test(novel.title || '');
+            const synHasHz = cjkMetaRe.test(novel.synopsis || '');
+            const chTitleHz = novel.chapters.filter((c) => cjkMetaRe.test(c.title || '')).length;
+            if (!titleHasHz && !synHasHz && chTitleHz === 0) return null;
+            return (
+              <div className="px-3 py-2 rounded-lg border border-[#B45309]/40 bg-[#FEF3C7]/45 dark:bg-[#451A03]/25 text-[11px] text-[#92400E] dark:text-[#FCD34D]">
+                Rà soát metadata:{' '}
+                {[
+                  titleHasHz ? 'Tên truyện còn Hán tự' : null,
+                  synHasHz ? 'Tóm tắt còn Hán tự' : null,
+                  chTitleHz > 0 ? `${chTitleHz} tên chương còn Hán tự` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </div>
+            );
+          })()}
+
           {qaReport.issues.length > 0 && (
             <div className="max-h-56 overflow-y-auto divide-y divide-[#E5DFD3] dark:divide-[#242826] border border-[var(--line)] rounded-lg">
-              {qaReport.issues.slice(0, 80).map((issue) => (
+              {[...qaReport.issues]
+                .sort((a, b) => (a.severity === b.severity ? a.chapterNumber - b.chapterNumber : a.severity === 'high' ? -1 : 1))
+                .slice(0, 80)
+                .map((issue) => (
                 <button
                   key={issue.id}
                   type="button"

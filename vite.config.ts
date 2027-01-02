@@ -49,13 +49,42 @@ export default defineConfig(async ({command}) => {
                   purpose: 'maskable',
                 },
               ],
+              shortcuts: [
+                {
+                  name: 'Tàng Kinh Các',
+                  short_name: 'Thư viện',
+                  description: 'Mở danh sách truyện và kệ sách',
+                  url: '/',
+                  icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+                },
+                {
+                  name: 'Thống kê thư viện',
+                  short_name: 'Thống kê',
+                  description: 'Xem tiến độ dịch và chất lượng bản dịch',
+                  url: '/?view=stats',
+                  icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+                },
+              ],
             },
             workbox: {
               cleanupOutdatedCaches: true,
               skipWaiting: true,
               clientsClaim: true,
               globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff,woff2}'],
-              maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+              globIgnores: [
+                '**/StatsView-*.js',
+                '**/BatchTranslateView-*.js',
+                '**/HanziAuditorView-*.js',
+                '**/GlossaryView-*.js',
+                '**/AISettingsView-*.js',
+                '**/vendor-charts-*.js',
+                '**/vendor-jszip-*.js',
+                '**/NovelRawSourceModal-*.js',
+                '**/WorkspaceBackupModal-*.js',
+                '**/CloudSyncModal-*.js',
+                '**/assets/aistudio/**',
+              ],
+              maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
               navigateFallbackDenylist: [/^\/api/, /^\/assets\//, /\.[a-zA-Z0-9]+$/],
               runtimeCaching: [
                 {

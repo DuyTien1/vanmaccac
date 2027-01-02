@@ -8,14 +8,17 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronsDown,
+  Clock,
   Download,
   Edit3,
+  Flag,
   Headphones,
   History,
   Languages,
   Link2,
   ListOrdered,
   Loader2,
+  Lock,
   Maximize2,
   Minimize2,
   Minus,
@@ -36,6 +39,7 @@ import {
   Sun,
   Trash2,
   Type,
+  Unlock,
   Volume2,
   X,
 } from 'lucide-react';
@@ -114,11 +118,17 @@ import { pinCachedChapter } from '../utils/chapterCache';
 import { saveChapterRevisionSnapshot } from '../utils/chapterRevisions';
 import { ReaderSettingsDrawer } from './ReaderSettingsDrawer';
 import { ChapterRevisionsModal } from './ChapterRevisionsModal';
+import {
+  addTranslationReport,
+  REPORT_CATEGORY_LABEL,
+  type TranslationReportCategory,
+} from '../utils/translationReports';
 import { ChapterJumpModal } from './ChapterJumpModal';
 import { BOOKMARK_CATEGORIES, BookmarksNotesModal } from './BookmarksNotesModal';
 import { NovelSearchModal } from './NovelSearchModal';
 import { DiffReviewModal } from './DiffReviewModal';
 import { ImageLightboxModal } from './ImageLightboxModal';
+import { ChapterCommunitySection } from './ChapterCommunitySection';
 import {
   PaginatedBookReader,
   type PaginatedBookReaderHandle,
@@ -135,6 +145,8 @@ interface ReaderViewProps {
   activeChapterId: string;
   isDark: boolean;
   onToggleDark: () => void;
+  autoNightMode?: boolean;
+  onToggleAutoNightMode?: () => void;
   onSelectChapter: (novelId: string, chapterId: string) => void;
   onUpdateChapterTranslation: (
     novelId: string,
@@ -499,6 +511,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   activeChapterId,
   isDark,
   onToggleDark,
+  autoNightMode = false,
+  onToggleAutoNightMode,
   onSelectChapter,
   onUpdateChapterTranslation,
   onUpdateNovelTitle,
@@ -525,6 +539,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [isRevisionsOpen, setIsRevisionsOpen] = useState(false);
+  const [isEditMode, setIsEditMode] = useState(false);
   const [offlinePackProgress, setOfflinePackProgress] = useState<{
     done: number;
     total: number;
@@ -802,6 +817,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [quickNoteText, setQuickNoteText] = useState('');
   const [quickNoteCategory, setQuickNoteCategory] = useState<BookmarkCategory>('Tình tiết đắt giá');
   const [quickNoteSaved, setQuickNoteSaved] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportCategory, setReportCategory] = useState<TranslationReportCategory>('mistranslation');
+  const [reportNote, setReportNote] = useState('');
+  const [reportSaved, setReportSaved] = useState(false);
   const [lookupCopied, setLookupCopied] = useState(false);
   const [inlinePolishOpen, setInlinePolishOpen] = useState(false);
   const [inlinePolishBusy, setInlinePolishBusy] = useState(false);
@@ -813,12 +832,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const openFindReplaceModal = useCallback(
     (seedQuery?: string, seedTarget?: 'translated' | 'raw') => {
-      if (!isAdmin || !onBatchUpdateChapters) return;
+      if (!isAdmin || !isEditMode || !onBatchUpdateChapters) return;
       setFindReplaceInitialQuery(typeof seedQuery === 'string' ? seedQuery : '');
       setFindReplaceInitialTarget(seedTarget ?? (viewMode === 'raw' ? 'raw' : 'translated'));
       setIsFindReplaceOpen(true);
     },
-    [isAdmin, onBatchUpdateChapters, viewMode]
+    [isAdmin, isEditMode, onBatchUpdateChapters, viewMode]
   );
 
   const lookupCardRef = useRef<HTMLDivElement>(null);
@@ -997,8 +1016,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [selectedVoiceURI, setSelectedVoiceURI] = useState<string>('');
   const [ttsRate, setTtsRate] = useState<number>(1.0);
   const [ttsAutoNextChapter, setTtsAutoNextChapter] = useState<boolean>(true);
-  const [ttsSleepMode, setTtsSleepMode] = useState<'off' | '15m' | '30m' | 'chapter_end'>('off');
+  const [ttsSleepMode, setTtsSleepMode] = useState<
+    'off' | '15m' | '30m' | '45m' | '60m' | 'chapter_end'
+  >('off');
   const [ttsSleepDeadline, setTtsSleepDeadline] = useState<number | null>(null);
+  const [ttsSleepRemainingSec, setTtsSleepRemainingSec] = useState<number | null>(null);
+  const [orientationLocked, setOrientationLocked] = useState<boolean>(false);
   const [ttsError, setTtsError] = useState<string | null>(null);
 
   const [noteComposerParaIdx, setNoteComposerParaIdx] = useState<number | null>(null);
@@ -1254,6 +1277,89 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setTtsStatus('idle');
     setActiveTtsParaIdx(null);
   }, []);
+
+  // Active countdown timer for TTS sleep mode (stops immediately even mid-paragraph)
+  useEffect(() => {
+    if (!ttsSleepDeadline) {
+      setTtsSleepRemainingSec(null);
+      return;
+    }
+    const tick = () => {
+      const remMs = ttsSleepDeadline - Date.now();
+      if (remMs <= 0) {
+        stopTts();
+        setTtsSleepMode('off');
+        setTtsSleepDeadline(null);
+        setTtsSleepRemainingSec(null);
+        setStatusMsg('Đã hết thời gian hẹn giờ tắt nghe truyện.');
+        return;
+      }
+      setTtsSleepRemainingSec(Math.ceil(remMs / 1000));
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [ttsSleepDeadline, stopTts]);
+
+  const syncReadingPositionForTtsParagraph = useCallback(
+    (paraIdx: number, totalParas: number) => {
+      if (!novel?.id || !chapter?.id || totalParas <= 0) return;
+      const pct = Math.max(0, Math.min(100, Math.round(((paraIdx + 1) / totalParas) * 100)));
+      setProgressMap((prev) => {
+        const cur = prev[novel.id] || {
+          novelId: novel.id,
+          lastChapterId: chapter.id,
+          scrollByChapter: {},
+          readChapterIds: [],
+          bookmarks: [],
+          updatedAt: Date.now(),
+        };
+        if (cur.scrollByChapter?.[chapter.id] === pct && cur.lastChapterId === chapter.id) {
+          return prev;
+        }
+        return {
+          ...prev,
+          [novel.id]: {
+            ...cur,
+            lastChapterId: chapter.id,
+            scrollByChapter: {
+              ...(cur.scrollByChapter || {}),
+              [chapter.id]: pct,
+            },
+            updatedAt: Date.now(),
+          },
+        };
+      });
+    },
+    [novel?.id, chapter?.id]
+  );
+
+  const handleToggleOrientationLock = useCallback(async () => {
+    const orient =
+      typeof screen !== 'undefined'
+        ? (screen.orientation as ScreenOrientation & {
+            lock?: (orientation: string) => Promise<void>;
+            unlock?: () => void;
+          })
+        : undefined;
+    if (!orient || typeof orient.lock !== 'function') {
+      setStatusMsg('Trình duyệt hiện tại không hỗ trợ khóa xoay màn hình (hãy dùng xoay khóa của thiết bị).');
+      return;
+    }
+    try {
+      if (orientationLocked) {
+        orient.unlock?.();
+        setOrientationLocked(false);
+        setStatusMsg('Đã mở khóa xoay màn hình.');
+      } else {
+        await orient.lock('portrait');
+        setOrientationLocked(true);
+        setStatusMsg('Đã khóa xoay màn hình dọc.');
+      }
+    } catch {
+      setStatusMsg('Không thể khóa xoay màn hình ở chế độ hiện tại (cần toàn màn hình hoặc thiết bị di động).');
+    }
+  }, [orientationLocked]);
 
   // Load Web Speech voices & ensure strict cleanup on unmount (prioritizes natural Vietnamese voices)
   useEffect(() => {
@@ -2659,12 +2765,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     speakParagraphAt(startIdx, translatedParagraphs);
   };
 
-  const handleSelectSleepMode = (mode: 'off' | '15m' | '30m' | 'chapter_end') => {
+  const handleSelectSleepMode = (
+    mode: 'off' | '15m' | '30m' | '45m' | '60m' | 'chapter_end'
+  ) => {
     setTtsSleepMode(mode);
     if (mode === '15m') {
       setTtsSleepDeadline(Date.now() + 15 * 60 * 1000);
     } else if (mode === '30m') {
       setTtsSleepDeadline(Date.now() + 30 * 60 * 1000);
+    } else if (mode === '45m') {
+      setTtsSleepDeadline(Date.now() + 45 * 60 * 1000);
+    } else if (mode === '60m') {
+      setTtsSleepDeadline(Date.now() + 60 * 60 * 1000);
     } else {
       setTtsSleepDeadline(null);
     }
@@ -2706,9 +2818,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           <button
             type="button"
             disabled={translatedParagraphs.length === 0 || (activeTtsParaIdx ?? 0) <= 0}
-            onClick={() =>
-              speakParagraphAt(Math.max(0, (activeTtsParaIdx ?? 0) - 1), translatedParagraphs)
-            }
+            onClick={() => {
+              const target = Math.max(0, (activeTtsParaIdx ?? 0) - 1);
+              syncReadingPositionForTtsParagraph(target, translatedParagraphs.length);
+              speakParagraphAt(target, translatedParagraphs);
+            }}
             style={{ borderColor: theme.border }}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             title="Đọc đoạn trước"
@@ -2743,12 +2857,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               translatedParagraphs.length === 0 ||
               (activeTtsParaIdx !== null && activeTtsParaIdx >= translatedParagraphs.length - 1)
             }
-            onClick={() =>
-              speakParagraphAt(
-                Math.min(translatedParagraphs.length - 1, (activeTtsParaIdx ?? -1) + 1),
-                translatedParagraphs
-              )
-            }
+            onClick={() => {
+              const target = Math.min(
+                translatedParagraphs.length - 1,
+                (activeTtsParaIdx ?? -1) + 1
+              );
+              syncReadingPositionForTtsParagraph(target, translatedParagraphs.length);
+              speakParagraphAt(target, translatedParagraphs);
+            }}
             style={{ borderColor: theme.border }}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             title="Đọc đoạn sau"
@@ -2842,7 +2958,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             aria-label="Hẹn giờ tắt nghe truyện"
             value={ttsSleepMode}
             onChange={(e) =>
-              handleSelectSleepMode(e.target.value as 'off' | '15m' | '30m' | 'chapter_end')
+              handleSelectSleepMode(
+                e.target.value as 'off' | '15m' | '30m' | '45m' | '60m' | 'chapter_end'
+              )
             }
             style={{
               backgroundColor: theme.pageBg,
@@ -2854,8 +2972,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <option value="off">Tắt</option>
             <option value="15m">Sau 15 phút</option>
             <option value="30m">Sau 30 phút</option>
+            <option value="45m">Sau 45 phút</option>
+            <option value="60m">Sau 60 phút</option>
             <option value="chapter_end">Hết chương này</option>
           </select>
+          {ttsSleepRemainingSec !== null && ttsSleepRemainingSec > 0 && (
+            <span style={{ color: theme.accent }} className="text-[11px] font-semibold tabular-nums">
+              {String(Math.floor(ttsSleepRemainingSec / 60)).padStart(2, '0')}:
+              {String(ttsSleepRemainingSec % 60).padStart(2, '0')}
+            </span>
+          )}
         </label>
 
         <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
@@ -4180,6 +4306,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </button>
         </footer>
 
+        {/* Moderated Chapter Comments & Ratings (3.1) */}
+        <ChapterCommunitySection
+          novelId={novel.id}
+          novelTitle={novel.title}
+          chapterId={chapter.id}
+          chapterNumber={chapter.number}
+          textColor={theme.text}
+          mutedColor={theme.muted}
+          borderColor={theme.border}
+          surfaceBg={theme.surfaceBg}
+          accentColor={theme.accent}
+        />
+
       </article>
     </div>
   );
@@ -4687,7 +4826,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   <span className="hidden md:inline">{linkCopied ? 'Đã chép' : 'Chép link'}</span>
                 </button>
 
-                {isAdmin && onDeleteChapter && (
+                {isAdmin && isEditMode && onDeleteChapter && (
                   <button
                     type="button"
                     onClick={() => setIsDeleteModalOpen(true)}
@@ -4731,7 +4870,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         </div>
       ) : (
         /* Standard Integrated Reader View */
-        <div className="mx-auto max-w-[1440px] px-2.5 sm:px-7 pt-3 pb-24 sm:py-8 md:pb-8 space-y-4 sm:space-y-6">
+        <div className="mx-auto max-w-[1440px] px-2.5 sm:px-7 pt-3 pb-[calc(4.5rem+env(safe-area-inset-bottom))] sm:py-8 md:pb-8 space-y-4 sm:space-y-6">
           {/* Reader Workspace Toolbar */}
           <div className="tendly-card p-3 sm:p-4 flex flex-col md:flex-row md:flex-wrap md:items-center md:justify-between gap-2.5 sm:gap-3.5">
             <div className="flex items-center gap-2 w-full md:w-auto min-w-0">
@@ -4970,6 +5109,42 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               </button>
 
+              {onToggleAutoNightMode && (
+                <button
+                  type="button"
+                  onClick={onToggleAutoNightMode}
+                  aria-pressed={autoNightMode}
+                  aria-label="Tự động chế độ đêm (21:00–06:00)"
+                  title={
+                    autoNightMode
+                      ? 'Đang bật tự động chế độ đêm (21:00–06:00)'
+                      : 'Tự động chuyển sang tối lúc 21:00–06:00'
+                  }
+                  className={`p-2 rounded-lg border transition-colors cursor-pointer ${
+                    autoNightMode
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                      : 'border-[var(--line-2)] text-[var(--muted)] hover:bg-[var(--card-2)]'
+                  }`}
+                >
+                  <Clock className="w-4 h-4" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void handleToggleOrientationLock()}
+                aria-pressed={orientationLocked}
+                aria-label={orientationLocked ? 'Mở khóa xoay màn hình' : 'Khóa xoay màn hình dọc'}
+                title={orientationLocked ? 'Mở khóa xoay màn hình' : 'Khóa xoay màn hình dọc khi đọc'}
+                className={`p-2 rounded-lg border transition-colors cursor-pointer ${
+                  orientationLocked
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                    : 'border-[var(--line-2)] text-[var(--muted)] hover:bg-[var(--card-2)]'
+                }`}
+              >
+                {orientationLocked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
+              </button>
+
               <button
                 type="button"
                 onClick={() => setIsSearchOpen(true)}
@@ -4980,7 +5155,33 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 <span>Tìm trong truyện</span>
               </button>
 
-              {isAdmin && onBatchUpdateChapters && (
+              {(isAdmin || hasTranslatePerm) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsEditMode((v) => {
+                      const next = !v;
+                      if (!next) setShowTranslateBar(false);
+                      return next;
+                    });
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isEditMode
+                      ? 'border-[#B45309]/60 bg-[#FEF3C7] text-[#92400E] dark:bg-[#451A03]/50 dark:text-[#FCD34D]'
+                      : 'border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)]'
+                  }`}
+                  title={
+                    isEditMode
+                      ? 'Quay lại Chế độ Đọc (ẩn các công cụ chỉnh sửa / xóa)'
+                      : 'Bật Chế độ Chỉnh sửa để hiện nút Dịch AI, Tìm & Thay, Rà soát và Xóa chương'
+                  }
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>{isEditMode ? 'Đang chỉnh sửa' : 'Chỉnh sửa'}</span>
+                </button>
+              )}
+
+              {isAdmin && isEditMode && onBatchUpdateChapters && (
                 <button
                   type="button"
                   onClick={() => openFindReplaceModal('')}
@@ -5020,7 +5221,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 <span>{autoScrollActive ? 'Đang cuộn' : 'Cuộn tự động'}</span>
               </button>
 
-              {hasTranslatePerm && (
+              {hasTranslatePerm && isEditMode && (
                 <button
                   type="button"
                   onClick={onOpenAuditor}
@@ -5075,7 +5276,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 </button>
               )}
 
-              {(isAdmin || hasTranslatePerm) && (
+              {(isAdmin || hasTranslatePerm) && isEditMode && (
                 <button
                   type="button"
                   onClick={() => setIsRevisionsOpen(true)}
@@ -5087,7 +5288,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 </button>
               )}
 
-              {hasTranslatePerm && (
+              {hasTranslatePerm && isEditMode && (
                 <button
                   type="button"
                   onClick={() => setShowTranslateBar((v) => !v)}
@@ -5102,7 +5303,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 </button>
               )}
 
-              {isAdmin && onDeleteChapter && (
+              {isAdmin && isEditMode && onDeleteChapter && (
                 <button
                   type="button"
                   onClick={() => setIsDeleteModalOpen(true)}
@@ -5115,6 +5316,25 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               )}
             </div>
           </div>
+
+          {isEditMode && (isAdmin || hasTranslatePerm) && (
+            <div className="px-4 py-2 rounded-xl border border-[#B45309]/45 bg-[#FEF3C7]/65 dark:bg-[#451A03]/35 text-xs text-[#92400E] dark:text-[#FCD34D] flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <Edit3 className="w-3.5 h-3.5 shrink-0" />
+                <span>Đang bật Chế độ chỉnh sửa — hãy cẩn trọng khi xóa hoặc thay thế hàng loạt.</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsEditMode(false);
+                  setShowTranslateBar(false);
+                }}
+                className="px-2.5 py-1 rounded-md border border-[#B45309]/40 bg-white/70 dark:bg-black/25 text-[11px] font-semibold cursor-pointer hover:opacity-85"
+              >
+                Về Chế độ Đọc
+              </button>
+            </div>
+          )}
 
           {/* Inline Quick Font & Arbitrary Font Size Customizer Bar */}
           {showTypographyBar && (
@@ -5614,6 +5834,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   setQuickNoteOpen((v) => !v);
                   setQuickAddOpen(false);
                   setInlinePolishOpen(false);
+                  setReportOpen(false);
                   setQuickNoteSaved(false);
                 }}
                 style={{
@@ -5625,6 +5846,25 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               >
                 <Bookmark className="w-3 h-3" />
                 <span>{quickNoteSaved ? 'Đã lưu' : 'Ghi chú'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setReportOpen((v) => !v);
+                  setQuickNoteOpen(false);
+                  setQuickAddOpen(false);
+                  setInlinePolishOpen(false);
+                  setReportSaved(false);
+                }}
+                style={{
+                  borderColor: reportSaved || reportOpen ? '#b4432f' : theme.border,
+                  color: reportSaved || reportOpen ? '#b4432f' : theme.muted,
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border hover:opacity-80 cursor-pointer text-[11px]"
+                title="Báo lỗi dịch ở đoạn văn này"
+              >
+                <Flag className="w-3 h-3" />
+                <span>{reportSaved ? 'Đã báo' : 'Báo lỗi'}</span>
               </button>
               <button
                 type="button"
@@ -5828,6 +6068,82 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 >
                   <Check className="w-3 h-3" />
                   <span>Lưu đánh dấu</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {reportOpen && novel && chapter && (
+            <div
+              style={{ borderColor: theme.border }}
+              className="rounded-lg border p-2.5 space-y-2 bg-black/[0.02] dark:bg-white/[0.03]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span style={{ color: '#b4432f' }} className="font-semibold text-[11px]">
+                  Báo lỗi dịch cho biên tập viên
+                </span>
+                <select
+                  aria-label="Loại lỗi dịch"
+                  value={reportCategory}
+                  onChange={(e) => setReportCategory(e.target.value as TranslationReportCategory)}
+                  style={{
+                    borderColor: theme.border,
+                    backgroundColor: theme.surfaceBg,
+                    color: theme.text,
+                  }}
+                  className="px-2 py-0.5 rounded border text-[11px]"
+                >
+                  {(Object.keys(REPORT_CATEGORY_LABEL) as TranslationReportCategory[]).map((k) => (
+                    <option key={k} value={k}>
+                      {REPORT_CATEGORY_LABEL[k]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <textarea
+                rows={2}
+                value={reportNote}
+                onChange={(e) => setReportNote(e.target.value)}
+                placeholder="Mô tả lỗi hoặc gợi ý sửa ngắn gọn (không bắt buộc)..."
+                style={{
+                  borderColor: theme.border,
+                  backgroundColor: theme.surfaceBg,
+                  color: theme.text,
+                }}
+                className="w-full px-2 py-1.5 rounded border text-[11.5px] resize-none"
+              />
+              <div className="flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setReportOpen(false)}
+                  style={{ color: theme.muted }}
+                  className="px-2 py-1 rounded text-[11px] hover:opacity-80 cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    addTranslationReport({
+                      novelId: novel.id,
+                      novelTitle: novel.title,
+                      chapterId: chapter.id,
+                      chapterNumber: chapter.number,
+                      chapterTitle: chapter.title,
+                      paragraphIndex: lookupParaIdx,
+                      excerpt: lookupTerm,
+                      note: reportNote,
+                      category: reportCategory,
+                    });
+                    setReportOpen(false);
+                    setReportSaved(true);
+                    setReportNote('');
+                    setStatusMsg('Đã gửi báo lỗi dịch vào hàng chờ Rà soát.');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#b4432f] text-white text-[11px] font-semibold hover:opacity-90 cursor-pointer"
+                >
+                  <Flag className="w-3 h-3" />
+                  <span>Gửi báo lỗi</span>
                 </button>
               </div>
             </div>
@@ -6131,6 +6447,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           novelId={novel.id}
           chapterId={chapter.id}
           chapterTitle={chapter.title}
+          currentText={chapter.translatedText || ''}
           onClose={() => setIsRevisionsOpen(false)}
           onRestore={(record) => {
             if (chapter.translatedText.trim()) {

@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
+  Bell,
   ChevronRight,
+  Clock,
   Cloud,
   HardDriveDownload,
   Lock,
@@ -132,6 +134,28 @@ import { IconsaxIcon, type IconsaxName } from './components/IconsaxIcon';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { lazyWithRetry } from './utils/lazyWithRetry';
+import {
+  applyPageSeoMeta,
+  buildChapterPath,
+  buildNovelPath,
+  DEFAULT_SEO_DESCRIPTION,
+  DEFAULT_SEO_TITLE,
+  matchNovelBySlug,
+  parseAppRoute,
+} from './utils/seoUrls';
+import {
+  addReadingSeconds,
+  clearNotifications,
+  getNotifications,
+  markAllNotificationsRead,
+  markNotificationRead,
+  recordReadingHistoryEntry,
+  syncNewChapterNotifications,
+  type ReaderNotification,
+} from './utils/readerActivity';
+import { installOpsMonitoring } from './utils/opsMonitor';
+
+const STORAGE_AUTO_NIGHT_KEY = 'vanmaccac_auto_night_mode_v1';
 
 const StatsView = lazyWithRetry(() =>
   import('./components/StatsView').then((m) => ({ default: m.StatsView }))
@@ -188,6 +212,9 @@ const LazyViewFallback: React.FC = () => (
 );
 import { deduplicateWorkspaceNovels, mergeWorkspaceNovels } from './utils/workspaceBackup';
 import { loadAllOfflineNovels } from './utils/offlineNovelCache';
+import { computeLibraryMetrics } from './utils/novelMetrics';
+import { moveChaptersToTrash } from './utils/chapterTrash';
+import { evaluateChapterQA } from './utils/qaScanner';
 import { splitTextIntoChapters } from './utils/chapterImporter';
 import { detectCorruptedChapterAsNovelTitle } from './utils/titleTranslator';
 import { maskKeyString, parseBulkApiKeys } from './utils/hanziScanner';
@@ -484,20 +511,33 @@ export default function App() {
       return false;
     }
   });
+  const [autoNightMode, setAutoNightMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_AUTO_NIGHT_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
 
   const initialUrlParamsRef = useRef<{
     view?: string | null;
     novelId?: string | null;
     chapterId?: string | null;
+    slug?: string | null;
+    chapterNumber?: number | null;
+    openDetail?: boolean;
     resolved: boolean;
   }>(
     (() => {
       try {
-        const params = new URLSearchParams(window.location.search);
+        const parsed = parseAppRoute(window.location.pathname, window.location.search);
         return {
-          view: params.get('view'),
-          novelId: params.get('novel'),
-          chapterId: params.get('chapter'),
+          view: parsed.view || null,
+          novelId: parsed.legacyNovelId || null,
+          chapterId: parsed.legacyChapterId || null,
+          slug: parsed.slug || null,
+          chapterNumber: parsed.chapterNumber ?? null,
+          openDetail: parsed.kind === 'novel',
           resolved: false,
         };
       } catch {
@@ -505,6 +545,11 @@ export default function App() {
       }
     })()
   );
+  const [externalOpenNovelId, setExternalOpenNovelId] = useState<string | null>(null);
+  const [activeDetailNovel, setActiveDetailNovel] = useState<Novel | null>(null);
+  const [notifications, setNotifications] = useState<ReaderNotification[]>(() => getNotifications());
+  const [notifMenuOpen, setNotifMenuOpen] = useState(false);
+  const notifMenuRef = useRef<HTMLDivElement>(null);
 
   const [pendingBatchQueue, setPendingBatchQueue] = useState<{
     novelId: string;
@@ -615,6 +660,13 @@ export default function App() {
   const canOpenGlossaryTab = canEdit || canTranslate;
   const permissionSummaryText = formatPermissionSummary(adminSession);
   const [visitedAdminTabs, setVisitedAdminTabs] = useState<Set<AppView>>(() => new Set());
+  const [visitedStats, setVisitedStats] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (view === 'stats') {
+      setVisitedStats(true);
+    }
+  }, [view]);
 
   useEffect(() => {
     if (!isAdmin) {
@@ -1296,12 +1348,87 @@ export default function App() {
     const root = document.documentElement;
     if (isDark) root.classList.add('dark');
     else root.classList.remove('dark');
+    // Sync browser / PWA status bar theme-color dynamically
+    let metaTheme = document.querySelector('meta[name="theme-color"]') as HTMLMetaElement | null;
+    if (!metaTheme) {
+      metaTheme = document.createElement('meta');
+      metaTheme.setAttribute('name', 'theme-color');
+      document.head.appendChild(metaTheme);
+    }
+    metaTheme.setAttribute('content', isDark ? '#0E1110' : '#FAF7F2');
     try {
       localStorage.setItem(STORAGE_THEME_KEY, isDark ? 'dark' : 'light');
     } catch {
       // ignore
     }
   }, [isDark]);
+
+  // Install lightweight Web Vitals & runtime error capture for Admin ops panel (3.4)
+  useEffect(() => {
+    installOpsMonitoring();
+  }, []);
+
+  // Auto night mode by hour (21:00–05:59) when user opts in (3.3)
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_AUTO_NIGHT_KEY, autoNightMode ? 'true' : 'false');
+    } catch {
+      // ignore
+    }
+    if (!autoNightMode) return;
+    const applyByHour = () => {
+      const hour = new Date().getHours();
+      const shouldBeDark = hour >= 21 || hour < 6;
+      setIsDark((prev) => (prev === shouldBeDark ? prev : shouldBeDark));
+    };
+    applyByHour();
+    const id = window.setInterval(applyByHour, 5 * 60 * 1000);
+    return () => window.clearInterval(id);
+  }, [autoNightMode]);
+
+  // Sync in-app notifications when followed novels gain newly translated chapters
+  useEffect(() => {
+    if (novels.length === 0) return;
+    setNotifications(syncNewChapterNotifications(novels));
+  }, [novels]);
+
+  // Close notification dropdown on outside click
+  useEffect(() => {
+    if (!notifMenuOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (notifMenuRef.current && !notifMenuRef.current.contains(e.target as Node)) {
+        setNotifMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onOutside);
+    return () => document.removeEventListener('mousedown', onOutside);
+  }, [notifMenuOpen]);
+
+  // Record reading history entry when entering or switching chapters in Reader
+  useEffect(() => {
+    if (view !== 'reader' || !activeNovelId || !activeChapterId) return;
+    const n = novels.find((x) => x.id === activeNovelId);
+    const ch = n?.chapters.find((c) => c.id === activeChapterId);
+    if (!n || !ch) return;
+    recordReadingHistoryEntry({
+      novelId: n.id,
+      novelTitle: n.title,
+      chapterId: ch.id,
+      chapterNumber: ch.number,
+      chapterTitle: ch.title,
+    });
+  }, [view, activeNovelId, activeChapterId, novels]);
+
+  // Track active reading time every 30s only while visible inside Reader
+  useEffect(() => {
+    if (view !== 'reader' || !activeNovelId) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        addReadingSeconds(activeNovelId, 30);
+      }
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [view, activeNovelId]);
 
   const persistNovelsTimerRef = useRef<number | null>(null);
   const pendingOutboxMapRef = useRef<
@@ -1382,18 +1509,19 @@ export default function App() {
     };
   }, [novels, novelsHydrated]);
 
-  // Apply URL deep-link (?view=...&novel=...&chapter=...) once novels finish loading
+  // Apply URL deep-link (/truyen/:slug, /truyen/:slug/chuong-:n, or legacy ?view=...) once novels load
   useEffect(() => {
     if (!novelsHydrated) return;
     const req = initialUrlParamsRef.current;
     if (req.resolved) return;
 
-    const targetNovel = req.novelId
-      ? novels.find((n) => n.id === req.novelId || n.novelSlug === req.novelId)
+    const targetNovel = req.slug
+      ? matchNovelBySlug(novels, req.slug)
+      : req.novelId
+      ? matchNovelBySlug(novels, req.novelId)
       : undefined;
 
-    if (req.novelId && !targetNovel) {
-      // Wait for potential async public/cloud novel fetch only if not found yet; mark resolved after a short grace window
+    if ((req.novelId || req.slug) && !targetNovel) {
       const timer = window.setTimeout(() => {
         initialUrlParamsRef.current.resolved = true;
       }, 2500);
@@ -1403,71 +1531,131 @@ export default function App() {
     req.resolved = true;
     if (targetNovel) {
       setActiveNovelId(targetNovel.id);
-      const targetChapter = req.chapterId
-        ? targetNovel.chapters.find(
-            (c) => c.id === req.chapterId || String(c.number) === req.chapterId
-          )
-        : targetNovel.chapters[0];
+      if (req.openDetail && req.view !== 'reader') {
+        setView('library');
+        setExternalOpenNovelId(targetNovel.id);
+        return;
+      }
+      const targetChapter =
+        typeof req.chapterNumber === 'number' && req.chapterNumber > 0
+          ? targetNovel.chapters.find((c) => c.number === req.chapterNumber)
+          : req.chapterId
+          ? targetNovel.chapters.find(
+              (c) => c.id === req.chapterId || String(c.number) === req.chapterId
+            )
+          : targetNovel.chapters[0];
       if (targetChapter) {
         setActiveChapterId(targetChapter.id);
       } else if (req.chapterId) {
-        // Keep requested chapterId so TOC hydration resolves it automatically
         setActiveChapterId(req.chapterId);
       }
-      if (req.view === 'reader' || (!req.view && req.chapterId)) {
+      if (req.view === 'reader' || (!req.view && (req.chapterId || req.chapterNumber))) {
         setView('reader');
       }
     } else if (req.view === 'reader') {
       setView('reader');
+    } else if (req.view === 'stats') {
+      setView('stats');
     }
   }, [novels, novelsHydrated]);
 
-  // Keep browser URL synced with current view / novel / chapter so F5 and sharing preserve exact position
+  // Keep clean browser URLs & dynamic SEO/OG/canonical tags synced with current view / novel / chapter
   useEffect(() => {
     if (!novelsHydrated || !initialUrlParamsRef.current.resolved) return;
     try {
-      const params = new URLSearchParams();
+      let nextUrl = '/';
       if (view === 'reader' && activeNovelId) {
-        params.set('view', 'reader');
-        params.set('novel', activeNovelId);
-        if (activeChapterId) params.set('chapter', activeChapterId);
+        const n = novels.find((x) => x.id === activeNovelId);
+        const ch = n?.chapters.find((c) => c.id === activeChapterId);
+        if (n) {
+          nextUrl = buildChapterPath(n, ch?.number ?? 1);
+          applyPageSeoMeta({
+            title: ch
+              ? `Chương ${ch.number}: ${ch.title} — ${n.title} | Vân Mặc Các`
+              : `${n.title} | Vân Mặc Các`,
+            description: n.synopsis || `Đọc ${n.title} (${n.author || 'Khuyết danh'}) tại Vân Mặc Các.`,
+            canonicalPath: nextUrl,
+            image: n.coverImage,
+            type: 'article',
+          });
+        }
+      } else if (view === 'library' && activeDetailNovel) {
+        nextUrl = buildNovelPath(activeDetailNovel);
+        applyPageSeoMeta({
+          title: `${activeDetailNovel.title} — Vân Mặc Các`,
+          description:
+            activeDetailNovel.synopsis ||
+            `Đọc truyện ${activeDetailNovel.title} tác giả ${activeDetailNovel.author || 'Khuyết danh'} tại Vân Mặc Các.`,
+          canonicalPath: nextUrl,
+          image: activeDetailNovel.coverImage,
+          type: 'book',
+        });
       } else if (view !== 'library') {
+        const params = new URLSearchParams();
         params.set('view', view);
         if (activeNovelId) params.set('novel', activeNovelId);
+        nextUrl = `/?${params.toString()}`;
+        applyPageSeoMeta({
+          title: DEFAULT_SEO_TITLE,
+          description: DEFAULT_SEO_DESCRIPTION,
+          canonicalPath: nextUrl,
+          type: 'website',
+        });
+      } else {
+        nextUrl = '/';
+        applyPageSeoMeta({
+          title: DEFAULT_SEO_TITLE,
+          description: DEFAULT_SEO_DESCRIPTION,
+          canonicalPath: '/',
+          type: 'website',
+        });
       }
-      const nextSearch = params.toString();
-      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`;
+
       if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
         window.history.replaceState(null, '', nextUrl);
       }
     } catch {
       // ignore history errors
     }
-  }, [view, activeNovelId, activeChapterId, novelsHydrated]);
+  }, [view, activeNovelId, activeChapterId, activeDetailNovel, novels, novelsHydrated]);
 
-  // Support browser back/forward button
+  // Support browser back/forward button for clean URLs & legacy queries
   useEffect(() => {
     const onPopState = () => {
       try {
-        const params = new URLSearchParams(window.location.search);
-        const v = params.get('view');
-        const nId = params.get('novel');
-        const cId = params.get('chapter');
-        if (nId) {
-          const found = novels.find((n) => n.id === nId || n.novelSlug === nId);
+        const parsed = parseAppRoute(window.location.pathname, window.location.search);
+        if (parsed.kind === 'chapter') {
+          const found = parsed.slug
+            ? matchNovelBySlug(novels, parsed.slug)
+            : parsed.legacyNovelId
+            ? matchNovelBySlug(novels, parsed.legacyNovelId)
+            : undefined;
           if (found) {
             setActiveNovelId(found.id);
-            if (cId) {
-              const ch = found.chapters.find((c) => c.id === cId || String(c.number) === cId);
-              if (ch) setActiveChapterId(ch.id);
-            }
+            const ch =
+              typeof parsed.chapterNumber === 'number'
+                ? found.chapters.find((c) => c.number === parsed.chapterNumber)
+                : parsed.legacyChapterId
+                ? found.chapters.find(
+                    (c) =>
+                      c.id === parsed.legacyChapterId ||
+                      String(c.number) === parsed.legacyChapterId
+                  )
+                : undefined;
+            if (ch) setActiveChapterId(ch.id);
           }
-        }
-        if (v === 'reader' || (!v && nId && cId)) {
           setView('reader');
-        } else if (v === 'stats') {
+        } else if (parsed.kind === 'novel') {
+          const found = parsed.slug
+            ? matchNovelBySlug(novels, parsed.slug)
+            : parsed.legacyNovelId
+            ? matchNovelBySlug(novels, parsed.legacyNovelId)
+            : undefined;
+          setView('library');
+          if (found) setExternalOpenNovelId(found.id);
+        } else if (parsed.view === 'stats') {
           setView('stats');
-        } else if (!v || v === 'library') {
+        } else {
           setView('library');
         }
       } catch {
@@ -1536,6 +1724,7 @@ export default function App() {
         (a) => a.source === 'vault' && a.status === 'success'
       );
 
+      const now = Date.now();
       return vault.map((k, idx) => {
         const match =
           (k.source === 'db'
@@ -1550,24 +1739,33 @@ export default function App() {
           }
           return k;
         }
+        const prevErrCount = k.errorCount ?? 0;
         if (match.status === 'success') {
+          const nextUsage = k.usageCount + 1;
           return {
             ...k,
-            status: 'active' as const,
-            usageCount: k.usageCount + 1,
-            lastUsedAt: Date.now(),
+            status: k.status === 'isolated' ? ('isolated' as const) : ('active' as const),
+            usageCount: nextUsage,
+            totalCalls: nextUsage + prevErrCount,
+            lastUsedAt: now,
             lastError: undefined,
           };
         }
+        const nextErrCount = prevErrCount + 1;
         return {
           ...k,
           status:
-            match.status === 'quota_exhausted'
+            k.status === 'isolated'
+              ? ('isolated' as const)
+              : match.status === 'quota_exhausted'
               ? ('quota_exhausted' as const)
               : match.status === 'invalid'
               ? ('invalid' as const)
               : k.status,
+          errorCount: nextErrCount,
+          totalCalls: k.usageCount + nextErrCount,
           lastError: match.message,
+          lastErrorAt: now,
         };
       });
     };
@@ -2334,9 +2532,34 @@ export default function App() {
           chapters: n.chapters.map((c) => {
             if (c.id !== chapterId) return c;
             const titlePatch = cleanNextTitle ? { title: cleanNextTitle } : {};
-            return target === 'translated'
-              ? { ...c, ...titlePatch, translatedText: newText, updatedAt: now }
-              : { ...c, ...titlePatch, rawText: newText, updatedAt: now };
+            if (target === 'translated') {
+              const updatedBase = { ...c, ...titlePatch, translatedText: newText, updatedAt: now };
+              if (newText.trim()) {
+                const novelGlossary = glossary.filter(
+                  (g) => !g.novelId || g.novelId === n.id
+                );
+                const qa = evaluateChapterQA(updatedBase, novelGlossary);
+                const nextStatus =
+                  c.status === 'reviewed' || c.status === 'approved'
+                    ? c.status
+                    : 'translated';
+                return {
+                  ...updatedBase,
+                  status: nextStatus,
+                  qaFlags: qa.qaFlags,
+                  qaSeverity: qa.qaSeverity,
+                  qaScannedAt: qa.qaScannedAt,
+                };
+              }
+              return {
+                ...updatedBase,
+                status: 'raw' as const,
+                qaFlags: [],
+                qaSeverity: 'none' as const,
+                qaScannedAt: now,
+              };
+            }
+            return { ...c, ...titlePatch, rawText: newText, updatedAt: now };
           }),
         };
         return nextNovel;
@@ -3520,6 +3743,11 @@ export default function App() {
     }, 20000);
 
     if (mode === 'chapter') {
+      moveChaptersToTrash(
+        sourceNovel.id,
+        sourceNovel.title,
+        entries.map((e) => e.chapter)
+      );
       affectedIds.forEach((cId) => {
         void removeOutboxEntry(novelId, cId);
       });
@@ -3863,7 +4091,8 @@ export default function App() {
   const readGroupLinks = navLinks.filter((item) => item.group === 'read');
   const studioGroupLinks = navLinks.filter((item) => item.group === 'studio');
 
-  const totalChaptersCount = novels.reduce((acc, n) => acc + n.chapters.length, 0);
+  const libraryMetrics = useMemo(() => computeLibraryMetrics(novels), [novels]);
+  const totalChaptersCount = libraryMetrics.totalChapters;
   const primaryProviderLabel =
     aiConfig.primarySlot.provider === 'gemini' ? 'Gemini' : 'XingchiAPI';
   const cloudStatusText =
@@ -3876,10 +4105,47 @@ export default function App() {
       : 'Chưa cấu hình';
 
   const activeNovelObj = novels.find((n) => n.id === activeNovelId) || novels[0];
+  const explicitActiveNovel = activeNovelId
+    ? novels.find((n) => n.id === activeNovelId) || null
+    : null;
   const activeChapterObj =
     activeNovelObj?.chapters.find((c) => c.id === activeChapterId) || activeNovelObj?.chapters[0];
+  const explicitActiveChapter =
+    explicitActiveNovel && activeChapterId
+      ? explicitActiveNovel.chapters.find((c) => c.id === activeChapterId) || null
+      : null;
   const currentViewLabel =
     allNavLinks.find((item) => item.id === view)?.label || 'Tàng Kinh Các';
+
+  const breadcrumbItems: Array<{ label: string; onClick?: () => void }> = [];
+  if (view === 'reader' && explicitActiveNovel) {
+    breadcrumbItems.push({
+      label: explicitActiveNovel.title,
+      onClick: () => {
+        setExternalOpenNovelId(explicitActiveNovel.id);
+        navigateToView('library');
+      },
+    });
+    if (explicitActiveChapter) {
+      breadcrumbItems.push({ label: `Chương ${explicitActiveChapter.number}` });
+    }
+  } else if (view === 'library') {
+    breadcrumbItems.push({
+      label: currentViewLabel,
+      onClick: activeDetailNovel ? () => setActiveDetailNovel(null) : undefined,
+    });
+    if (activeDetailNovel) {
+      breadcrumbItems.push({ label: activeDetailNovel.title });
+    }
+  } else if (view === 'batch' || view === 'auditor') {
+    breadcrumbItems.push({ label: currentViewLabel });
+    if (explicitActiveNovel) {
+      breadcrumbItems.push({ label: explicitActiveNovel.title });
+    }
+  } else {
+    // Global views (stats, glossary, settings) never leak a novel name
+    breadcrumbItems.push({ label: currentViewLabel });
+  }
 
   const handleNavClick = (targetView: AppView) => {
     setMobileMenuOpen(false);
@@ -4167,47 +4433,56 @@ export default function App() {
                 <Menu className="w-4 h-4" />
               </button>
 
-              <div className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--muted)] min-w-0">
+              <nav
+                aria-label="Đường dẫn"
+                className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--muted)] min-w-0"
+              >
                 <button
                   type="button"
-                  onClick={() => setView('library')}
-                  className="hover:text-[var(--ink)] transition-colors whitespace-nowrap cursor-pointer hidden sm:inline"
+                  onClick={() => {
+                    setActiveDetailNovel(null);
+                    navigateToView('library');
+                  }}
+                  className="hover:text-[var(--ink)] transition-colors whitespace-nowrap cursor-pointer hidden sm:inline shrink-0"
                 >
                   Vân Mặc Các
                 </button>
-                <ChevronRight className="w-3.5 h-3.5 shrink-0 hidden sm:inline opacity-60" />
-                <span className="font-semibold text-[var(--ink)] truncate">
-                  {currentViewLabel}
-                </span>
-                {activeNovelObj && view !== 'library' && (
-                  <>
-                    <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-60 hidden md:inline" />
-                    <span className="truncate hidden md:inline text-[var(--muted)]">
-                      {activeNovelObj.title}
-                    </span>
-                  </>
-                )}
-              </div>
+                {breadcrumbItems.map((item, idx) => {
+                  const isLast = idx === breadcrumbItems.length - 1;
+                  return (
+                    <React.Fragment key={`${item.label}-${idx}`}>
+                      <ChevronRight
+                        aria-hidden="true"
+                        className={`w-3.5 h-3.5 shrink-0 opacity-60 ${
+                          idx === 0 ? 'hidden sm:inline' : 'hidden md:inline'
+                        }`}
+                      />
+                      {isLast || !item.onClick ? (
+                        <span
+                          aria-current={isLast ? 'page' : undefined}
+                          className={`truncate ${
+                            isLast ? 'font-semibold text-[var(--ink)]' : 'hidden md:inline text-[var(--muted)]'
+                          }`}
+                        >
+                          {item.label}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={item.onClick}
+                          className="truncate hover:text-[var(--ink)] transition-colors cursor-pointer hidden md:inline max-w-[260px]"
+                        >
+                          {item.label}
+                        </button>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </nav>
             </div>
 
-            {/* Right: Tendly Daychip Active Reading Pill + Theme Toggle */}
+            {/* Right: Sync Status, Reader Tools & Theme Controls */}
             <div className="flex items-center gap-2.5 shrink-0">
-              {activeNovelObj && activeChapterObj && view !== 'reader' && (
-                <button
-                  type="button"
-                  onClick={() => handleSelectChapter(activeNovelObj.id, activeChapterObj.id, 'reader')}
-                  title={`Tiếp tục đọc: ${activeNovelObj.title} — ${activeChapterObj.title}`}
-                  className="hidden sm:inline-flex items-center gap-2.5 h-10 pl-1.5 pr-4 rounded-full bg-[var(--card)] border border-[var(--line)] hover:border-[var(--line-2)] shadow-xs text-[13px] font-semibold text-[var(--ink)] max-w-[300px] transition-colors cursor-pointer"
-                >
-                  <span className="w-7 h-7 rounded-full bg-[var(--card-3)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
-                    <IconsaxIcon name="book-open" className="w-3.5 h-3.5" />
-                  </span>
-                  <span className="truncate">{activeNovelObj.title}</span>
-                  <span className="text-[11.5px] font-medium text-[var(--muted)] tabular-nums shrink-0">
-                    Ch.{activeChapterObj.number}
-                  </span>
-                </button>
-              )}
 
               {(canEdit || canTranslate) && isSupabaseConfigured && (
                 <AutoSaveIndicator
@@ -4242,11 +4517,114 @@ export default function App() {
                 </button>
               )}
 
+              {/* In-app notifications for followed novels with new translated chapters */}
+              <div className="relative" ref={notifMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setNotifMenuOpen((v) => !v)}
+                  title="Thông báo chương mới của truyện đang theo dõi"
+                  aria-label="Thông báo chương mới"
+                  className="relative inline-flex items-center justify-center w-10 h-10 rounded-full bg-[var(--card)] border border-[var(--line)] hover:border-[var(--line-2)] text-[var(--ink)] hover:bg-[var(--card-2)] transition-colors cursor-pointer shrink-0"
+                >
+                  <Bell className="w-4 h-4" />
+                  {notifications.some((n) => !n.read) && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-2 right-2 w-2 h-2 rounded-full bg-[var(--accent)] ring-2 ring-[var(--card)]"
+                    />
+                  )}
+                </button>
+
+                {notifMenuOpen && (
+                  <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-[var(--line-2)] bg-[var(--raised)] shadow-2xl overflow-hidden z-40">
+                    <div className="px-4 py-3 border-b border-[var(--line)] flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[var(--ink)]">
+                        Thông báo chương mới
+                      </span>
+                      {notifications.length > 0 && (
+                        <div className="flex items-center gap-2 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setNotifications(markAllNotificationsRead())}
+                            className="text-[var(--accent-text)] hover:underline cursor-pointer"
+                          >
+                            Đã đọc hết
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              clearNotifications();
+                              setNotifications([]);
+                            }}
+                            className="text-[var(--muted)] hover:text-[var(--bad)] cursor-pointer"
+                          >
+                            Xóa
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <div className="max-h-72 overflow-y-auto divide-y divide-[var(--line)]">
+                      {notifications.length === 0 ? (
+                        <p className="px-4 py-6 text-center text-xs text-[var(--muted)]">
+                          Chưa có thông báo mới. Hãy nhấn <strong>Theo dõi truyện</strong> để nhận cập nhật khi có chương dịch mới.
+                        </p>
+                      ) : (
+                        notifications.slice(0, 20).map((n) => (
+                          <button
+                            key={n.id}
+                            type="button"
+                            onClick={() => {
+                              setNotifications(markNotificationRead(n.id));
+                              setNotifMenuOpen(false);
+                              setView('library');
+                              setExternalOpenNovelId(n.novelId);
+                            }}
+                            className={`w-full px-4 py-3 text-left hover:bg-[var(--card-2)] cursor-pointer transition-colors space-y-0.5 ${
+                              n.read ? 'opacity-70' : 'bg-[var(--accent-soft)]/25'
+                            }`}
+                          >
+                            <p className="text-xs font-semibold text-[var(--ink)] truncate">
+                              {n.novelTitle}
+                            </p>
+                            <p className="text-[11px] text-[var(--ink-2)]">{n.message}</p>
+                            <p className="text-[10px] text-[var(--muted)] tabular-nums">
+                              {new Date(n.createdAt).toLocaleString('vi-VN')}
+                            </p>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <PWAInstallButton compact />
 
               <button
                 type="button"
-                onClick={() => setIsDark((d) => !d)}
+                onClick={() => setAutoNightMode((v) => !v)}
+                aria-pressed={autoNightMode}
+                title={
+                  autoNightMode
+                    ? 'Đang bật tự động chế độ đêm (21:00–06:00) · Nhấn để tắt'
+                    : 'Bật tự động chế độ đêm theo giờ (21:00–06:00)'
+                }
+                aria-label="Tự động chế độ đêm theo giờ"
+                className={`hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-full border transition-colors cursor-pointer shrink-0 ${
+                  autoNightMode
+                    ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent-text)]'
+                    : 'bg-[var(--card)] border-[var(--line)] hover:border-[var(--line-2)] text-[var(--muted)] hover:text-[var(--ink)]'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAutoNightMode(false);
+                  setIsDark((d) => !d);
+                }}
                 title={
                   isDark
                     ? 'Chuyển sang Giao diện Giấy Kem (Sáng)'
@@ -4276,6 +4654,9 @@ export default function App() {
             isChaptersLoading={isChaptersHydrating}
             loadingTocNovelId={loadingTocNovelId}
             onEnsureNovelToc={ensureNovelTocLoaded}
+            externalOpenNovelId={externalOpenNovelId}
+            onClearExternalOpenNovel={() => setExternalOpenNovelId(null)}
+            onNovelDetailChange={(n) => setActiveDetailNovel(n)}
             activeNovelId={activeNovelId}
             activeChapterId={activeChapterId}
             glossaryCount={glossary.length}
@@ -4376,7 +4757,12 @@ export default function App() {
             activeNovelId={activeNovelId}
             activeChapterId={activeChapterId}
             isDark={isDark}
-            onToggleDark={() => setIsDark((d) => !d)}
+            onToggleDark={() => {
+              setAutoNightMode(false);
+              setIsDark((d) => !d);
+            }}
+            autoNightMode={autoNightMode}
+            onToggleAutoNightMode={() => setAutoNightMode((v) => !v)}
             onSelectChapter={(nId, cId) => handleSelectChapter(nId, cId)}
             onUpdateChapterTranslation={(nId, cId, text, nextTitle) =>
               handleUpdateChapterText(nId, cId, 'translated', text, nextTitle)
@@ -4409,10 +4795,12 @@ export default function App() {
           </AppErrorBoundary>
         )}
 
-        {view === 'stats' && (
+        {(view === 'stats' || visitedStats) && (
+          <div className={view === 'stats' ? '[contain:style]' : 'hidden'}>
           <AppErrorBoundary scopeLabel="trang thống kê và quản lý" onGoHome={() => setView('library')}>
             <React.Suspense fallback={<LazyViewFallback />}>
               <StatsView
+                isActive={view === 'stats'}
                 novels={novels}
                 glossaryCount={glossary.length}
                 isAdmin={canEdit}
@@ -4460,9 +4848,26 @@ export default function App() {
                   isSupabaseConfigured ? () => void handleCheckRawUpdates(true) : undefined
                 }
                 checkingRawUpdates={checkingRawUpdates}
+                onOpenChapter={(nId, cId, target) => handleSelectChapter(nId, cId, target)}
+                onRestoreTrashedChapter={(nId, chapter) => {
+                  setNovels((prev) =>
+                    prev.map((n) => {
+                      if (n.id !== nId) return n;
+                      if (n.chapters.some((c) => c.id === chapter.id)) return n;
+                      const next = [...n.chapters, chapter].sort((a, b) => a.number - b.number);
+                      return {
+                        ...n,
+                        chapters: next,
+                        updatedAt: Date.now(),
+                        syncStatus: n.syncStatus === 'local_only' ? 'local_only' : 'dirty',
+                      };
+                    })
+                  );
+                }}
               />
             </React.Suspense>
           </AppErrorBoundary>
+          </div>
         )}
 
         {canTranslate && (view === 'batch' || visitedAdminTabs.has('batch')) && (
@@ -4918,9 +5323,11 @@ export default function App() {
               <span>Vân Mặc Các</span>
             </button>
             <span className="text-xs text-[var(--muted)] tabular-nums">
-              {isAdmin
-                ? `${novels.length} tác phẩm · ${totalChaptersCount} chương · ${primaryProviderLabel}`
-                : `${novels.length} tác phẩm · ${totalChaptersCount} chương`}
+              {isCloudLibraryLoading && novels.length === 0
+                ? 'Đang tải thư viện & metadata chương…'
+                : isAdmin
+                ? `${libraryMetrics.novelCount} tác phẩm · ${totalChaptersCount} chương · ${libraryMetrics.totalTranslated} đã dịch · ${primaryProviderLabel}`
+                : `${libraryMetrics.novelCount} tác phẩm · ${totalChaptersCount} chương`}
             </span>
           </div>
 

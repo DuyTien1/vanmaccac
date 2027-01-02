@@ -1,18 +1,35 @@
 /* Lucian UX/UI Prompt #097 (Donut that re-splits), #095 (Bar chart), #098 (Metrics) & #039 (Sliding tabs) · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#097 */
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpRight,
   ChevronRight,
   CloudCog,
   Database,
   HardDriveDownload,
+  RotateCcw,
   ShieldCheck,
+  Trash2,
   TrendingDown,
   TrendingUp,
   Users,
 } from 'lucide-react';
-import { AppView, Novel } from '../types/xianxia';
-import { scanLeftoverHanzi } from '../utils/hanziScanner';
+import { AppView, Chapter, Novel } from '../types/xianxia';
+import { countQuickHanziOccurrences } from '../utils/hanziScanner';
+import {
+  clearAllTrash,
+  listTrashedChapters,
+  removeTrashEntry,
+} from '../utils/chapterTrash';
+import {
+  computeNovelMetrics,
+  formatSyncTime,
+  getActiveChapters,
+  scanLibraryIntegrity,
+  type IntegrityIssueKind,
+} from '../utils/novelMetrics';
+import { countOpenTranslationReports } from '../utils/translationReports';
+import { AdminOpsPanel } from './AdminOpsPanel';
 import { AdminUsersPanel } from './AdminUsersPanel';
 import { IconsaxIcon } from './IconsaxIcon';
 import { SlidingTabs } from './SlidingTabs';
@@ -22,9 +39,10 @@ interface RawUpdateInfo {
   latestRawNumber?: number;
 }
 
-export type StatsSubTab = 'overview' | 'system' | 'admins';
+export type StatsSubTab = 'overview' | 'integrity' | 'trash' | 'system' | 'admins';
 
 export interface StatsViewProps {
+  isActive?: boolean;
   novels: Novel[];
   glossaryCount: number;
   isAdmin: boolean;
@@ -44,6 +62,8 @@ export interface StatsViewProps {
   onOpenBackup?: () => void;
   onOpenRawSource?: () => void;
   onCheckRawUpdates?: () => void;
+  onOpenChapter?: (novelId: string, chapterId: string, target: 'reader' | 'auditor') => void;
+  onRestoreTrashedChapter?: (novelId: string, chapter: Chapter) => void;
   checkingRawUpdates?: boolean;
 }
 
@@ -63,6 +83,9 @@ interface NovelRow {
   rawOnly: number;
   empty: number;
   hanzi: number;
+  loadedTranslated: number;
+  chaptersWithHanzi: number;
+  reviewedChapters: number;
   missingNumbers: number[];
   pct: number;
   newRaw: number;
@@ -70,39 +93,27 @@ interface NovelRow {
 }
 
 function getNovelCounts(novel: Novel) {
-  const hasLoaded = novel.chapters.length > 0;
-  const total = hasLoaded ? novel.chapters.length : novel.chapterCount ?? 0;
-  if (!hasLoaded) {
-    const translated = Math.min(total, novel.translatedCount ?? 0);
-    const raw = Math.min(total, novel.rawCount ?? total);
-    const untranslated = Math.max(0, total - translated);
-    const rawOnly = Math.max(0, Math.min(untranslated, raw - translated));
-    const empty = Math.max(0, untranslated - rawOnly);
-    return { total, translated, raw, untranslated, rawOnly, empty, hanzi: 0, missingNumbers: [] as number[] };
-  }
-
-  let translated = 0;
-  let raw = 0;
-  let untranslated = 0;
-  let rawOnly = 0;
-  let empty = 0;
+  const m = computeNovelMetrics(novel);
+  const active = getActiveChapters(novel.chapters);
   let hanzi = 0;
+  let loadedTranslated = 0;
+  let chaptersWithHanzi = 0;
+  let reviewedChapters = 0;
   const nums: number[] = [];
 
-  for (const ch of novel.chapters) {
+  for (const ch of active) {
     nums.push(ch.number);
-    const hasTrans = Boolean(ch.hasTranslated) || ch.translatedText.trim().length > 0;
-    const hasRaw = Boolean(ch.hasRaw) || ch.rawText.trim().length > 0;
-    if (hasRaw) raw++;
-    if (hasTrans) {
-      translated++;
-      if (ch.translatedText.trim().length > 0) {
-        hanzi += scanLeftoverHanzi(ch.translatedText, false).stats.hanziOccurrences;
+    if (ch.status === 'reviewed' || ch.status === 'approved') {
+      reviewedChapters += 1;
+    }
+    const transText = ch.translatedText;
+    if (transText && transText.length > 0 && transText.trim().length > 0) {
+      loadedTranslated += 1;
+      const count = countQuickHanziOccurrences(transText);
+      if (count > 0) {
+        hanzi += count;
+        chaptersWithHanzi += 1;
       }
-    } else {
-      untranslated++;
-      if (hasRaw) rawOnly++;
-      else empty++;
     }
   }
 
@@ -117,7 +128,21 @@ function getNovelCounts(novel: Novel) {
     }
   }
 
-  return { total, translated, raw, untranslated, rawOnly, empty, hanzi, missingNumbers };
+  return {
+    total: m.totalChapters,
+    translated: m.totalTranslated,
+    raw: m.totalRaw,
+    untranslated: m.pending,
+    rawOnly: m.rawOnlyCount,
+    empty: m.emptyCount,
+    reviewed: m.reviewed,
+    updatedAt: m.updatedAt,
+    hanzi,
+    loadedTranslated,
+    chaptersWithHanzi,
+    reviewedChapters,
+    missingNumbers,
+  };
 }
 
 function buildSparklinePaths(values: number[], width = 220, height = 52) {
@@ -367,7 +392,8 @@ function getBookMonogram(title: string): string {
   return `${parts[0][0] || ''}${parts[1][0] || ''}`.toUpperCase();
 }
 
-export const StatsView: React.FC<StatsViewProps> = ({
+const StatsViewInner: React.FC<StatsViewProps> = ({
+  isActive = true,
   novels,
   glossaryCount,
   isAdmin,
@@ -387,13 +413,36 @@ export const StatsView: React.FC<StatsViewProps> = ({
   onOpenBackup,
   onOpenRawSource,
   onCheckRawUpdates,
+  onOpenChapter,
+  onRestoreTrashedChapter,
   checkingRawUpdates = false,
 }) => {
   const [subTab, setSubTab] = useState<StatsSubTab>('overview');
+  const [trashRevision, setTrashRevision] = useState(0);
+  const [showAdvancedMobile, setShowAdvancedMobile] = useState(false);
   const [chartMode, setChartMode] = useState<'novels' | 'genres' | 'status'>('novels');
   const [hoveredBarId, setHoveredBarId] = useState<string | null>(null);
   const [auditFilter, setAuditFilter] = useState<'all' | 'pending' | 'issues' | 'unsynced'>('all');
+  const [integrityFilter, setIntegrityFilter] = useState<'all' | IntegrityIssueKind>('all');
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Defer full integrity scan until the user opens the Integrity tab so Overview renders instantly
+  const integrityIssues = useMemo(
+    () => (subTab === 'integrity' && isAdmin ? scanLibraryIntegrity(novels, 120) : []),
+    [novels, subTab, isAdmin]
+  );
+  const openReports = useMemo(
+    () => (isActive ? countOpenTranslationReports() : 0),
+    [isActive, novels.length, subTab]
+  );
+  const trashedItems = useMemo(() => {
+    void trashRevision;
+    return isAdmin && (subTab === 'trash' || isActive) ? listTrashedChapters() : [];
+  }, [isAdmin, trashRevision, subTab, isActive, novels.length]);
+  const latestMetricsTs = useMemo(
+    () => novels.reduce((max, n) => Math.max(max, n.updatedAt || 0), 0) || Date.now(),
+    [novels]
+  );
 
   const rows = useMemo<NovelRow[]>(() => {
     return novels.map((novel) => {
@@ -417,6 +466,9 @@ export const StatsView: React.FC<StatsViewProps> = ({
     let rawOnly = 0;
     let empty = 0;
     let hanzi = 0;
+    let loadedTranslated = 0;
+    let chaptersWithHanzi = 0;
+    let reviewedChapters = 0;
     let unsyncedNovels = 0;
     let missingAny = 0;
     let rawUpdatesTotal = 0;
@@ -427,6 +479,9 @@ export const StatsView: React.FC<StatsViewProps> = ({
       rawOnly += r.rawOnly;
       empty += r.empty;
       hanzi += r.hanzi;
+      loadedTranslated += r.loadedTranslated;
+      chaptersWithHanzi += r.chaptersWithHanzi;
+      reviewedChapters += r.reviewedChapters;
       rawUpdatesTotal += r.newRaw;
       if (r.unsynced) unsyncedNovels++;
       if (r.missingNumbers.length > 0) missingAny++;
@@ -434,6 +489,8 @@ export const StatsView: React.FC<StatsViewProps> = ({
     const untranslated = Math.max(0, totalChapters - translated);
     const pct = totalChapters > 0 ? Math.round((translated / totalChapters) * 100) : 0;
     const pendingPct = totalChapters > 0 ? Math.round((untranslated / totalChapters) * 100) : 0;
+    const hanziPct =
+      loadedTranslated > 0 ? Math.round((chaptersWithHanzi / loadedTranslated) * 100) : 0;
     const completedNovels = rows.filter((r) => r.total > 0 && r.untranslated === 0).length;
     return {
       totalChapters,
@@ -442,6 +499,10 @@ export const StatsView: React.FC<StatsViewProps> = ({
       rawOnly,
       empty,
       hanzi,
+      loadedTranslated,
+      chaptersWithHanzi,
+      reviewedChapters,
+      hanziPct,
       unsyncedNovels,
       missingAny,
       rawUpdatesTotal,
@@ -650,23 +711,46 @@ export const StatsView: React.FC<StatsViewProps> = ({
       { id: 'overview', label: 'Tổng quan' },
     ];
     if (isAdmin) {
+      const highCount = integrityIssues.filter((i) => i.severity === 'high').length;
+      list.push({
+        id: 'integrity',
+        label: 'Kiểm tra toàn vẹn',
+        count: highCount || integrityIssues.length || undefined,
+      });
+      list.push({
+        id: 'trash',
+        label: 'Thùng rác (30 ngày)',
+        count: trashedItems.length || undefined,
+      });
       list.push({ id: 'system', label: 'Hệ thống & Đồng bộ', count: totals.unsyncedNovels || undefined });
     }
     if (canManageUsers) {
       list.push({ id: 'admins', label: 'Tài khoản Admin' });
     }
     return list;
-  }, [isAdmin, canManageUsers, totals.unsyncedNovels]);
+  }, [isAdmin, canManageUsers, totals.unsyncedNovels, integrityIssues, trashedItems.length]);
 
   const resolvedSubTab: StatsSubTab =
     subTab === 'admins' && !canManageUsers
       ? 'overview'
-      : subTab === 'system' && !isAdmin
+      : (subTab === 'system' || subTab === 'integrity' || subTab === 'trash') && !isAdmin
       ? 'overview'
       : subTab;
 
   return (
     <div className="mx-auto max-w-[1440px] px-4 sm:px-7 py-6 sm:py-8 space-y-6">
+      {isAdmin && (
+        <div className="md:hidden rounded-xl border border-[var(--line)] bg-[var(--card-2)]/75 px-3.5 py-2.5 text-xs text-[var(--muted)] flex items-center justify-between gap-2">
+          <span>Quản trị &amp; cấu hình nâng cao nên dùng trên máy tính.</span>
+          <button
+            type="button"
+            onClick={() => setShowAdvancedMobile((v) => !v)}
+            className="text-[var(--accent-text)] font-semibold shrink-0 cursor-pointer"
+          >
+            {showAdvancedMobile ? 'Thu gọn' : 'Chi tiết'}
+          </button>
+        </div>
+      )}
       {/* Header matching crisp dashboard aesthetic */}
       <section className="flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1">
@@ -674,10 +758,14 @@ export const StatsView: React.FC<StatsViewProps> = ({
             Thống Kê &amp; Quản Lý
           </h1>
           <p className="text-[13.5px] text-[var(--muted)]">
-            Tổng quan thư viện ·{' '}
+            Nguồn chuẩn ·{' '}
             <span className="tabular-nums font-medium text-[var(--ink-2)]">{novels.length} tác phẩm</span>
             {' · '}
             <span className="tabular-nums">{totals.totalChapters.toLocaleString('vi-VN')} chương</span>
+            {' · '}
+            <span className="tabular-nums text-[var(--accent-text)]">{totals.translated.toLocaleString('vi-VN')} đã dịch</span>
+            {' · '}
+            <span className="text-[11.5px]">Cập nhật {formatSyncTime(latestMetricsTs)}</span>
           </p>
         </div>
 
@@ -786,6 +874,55 @@ export const StatsView: React.FC<StatsViewProps> = ({
               }
               actionTitle={canTranslate ? 'Mở Rà Soát Hán Tự' : 'Xem thư viện'}
             />
+          </section>
+
+          {/* Compact Translation Quality Summary Card (precomputed once in totals useMemo) */}
+          <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-0.5 min-w-0">
+              <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--muted)]">
+                Chất lượng dịch thuật
+              </h2>
+              <p className="text-xs text-[var(--ink-2)] tabular-nums">
+                Thống kê trên {totals.loadedTranslated.toLocaleString('vi-VN')} chương đã tải nội dung trên máy.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-6 text-sm tabular-nums">
+              <div>
+                <div className="text-[11px] text-[var(--muted)]">Còn sót Hán tự</div>
+                <div
+                  className={`font-semibold ${
+                    totals.hanziPct > 0 ? 'text-[var(--warn)]' : 'text-[var(--good)]'
+                  }`}
+                >
+                  {totals.hanziPct}% ({totals.chaptersWithHanzi} ch)
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[var(--muted)]">Đã rà soát / duyệt</div>
+                <div className="font-semibold text-[var(--ink)]">
+                  {totals.reviewedChapters.toLocaleString('vi-VN')} ch
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[var(--muted)]">Báo lỗi độc giả</div>
+                <div
+                  className={`font-semibold ${
+                    openReports > 0 ? 'text-[var(--bad)]' : 'text-[var(--good)]'
+                  }`}
+                >
+                  {openReports} chờ xử lý
+                </div>
+              </div>
+              {canTranslate && (openReports > 0 || totals.chaptersWithHanzi > 0) && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateView('auditor')}
+                  className="h-8 px-3 rounded-lg border border-[var(--line-2)] text-xs font-semibold text-[var(--accent-text)] hover:bg-[var(--card-2)] cursor-pointer"
+                >
+                  Mở Rà Soát
+                </button>
+              )}
+            </div>
           </section>
 
           {/* Row 2: Asymmetric Bento (7 cols Analytics Bar Chart + 5 cols Schedule/Management List) */}
@@ -1228,6 +1365,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
 
       {/* ==================== TAB 2: HỆ THỐNG & ĐỒNG BỘ ==================== */}
       {resolvedSubTab === 'system' && isAdmin && (
+        <>
         <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-5 sm:p-6 flex flex-col justify-between gap-4">
             <div className="flex items-start gap-3">
@@ -1362,6 +1500,202 @@ export const StatsView: React.FC<StatsViewProps> = ({
             </div>
           </div>
         </section>
+        <AdminOpsPanel onOpenBackup={onOpenBackup} />
+        </>
+      )}
+
+      {/* ==================== TAB 1B: KIỂM TRA TOÀN VẸN ==================== */}
+      {resolvedSubTab === 'integrity' && isAdmin && (() => {
+        const kindLabels: Record<IntegrityIssueKind, string> = {
+          duplicate_number: 'Trùng số chương',
+          missing_number: 'Thiếu / nhảy số',
+          raw_untranslated: 'Raw chưa dịch',
+          translated_missing_raw: 'Dịch mất raw',
+          hanzi_in_title: 'Tiêu đề còn Hán',
+          hanzi_in_synopsis: 'Giới thiệu còn Hán',
+          empty_chapter: 'Chương rỗng',
+        };
+        const counts = new Map<IntegrityIssueKind, number>();
+        for (const it of integrityIssues) counts.set(it.kind, (counts.get(it.kind) || 0) + 1);
+        const visible =
+          integrityFilter === 'all'
+            ? integrityIssues
+            : integrityIssues.filter((i) => i.kind === integrityFilter);
+
+        return (
+          <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] overflow-hidden">
+            <div className="p-4 sm:p-5 border-b border-[var(--line)] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-5 h-5 text-[var(--warn)] shrink-0 mt-0.5" />
+                <div>
+                  <h2 className="text-sm font-semibold text-[var(--ink)]">
+                    Kiểm tra toàn vẹn dữ liệu ({integrityIssues.length} vấn đề)
+                  </h2>
+                  <p className="text-xs text-[var(--muted)]">
+                    Quét chương trùng số, thiếu số, có raw chưa dịch, có dịch mất raw, Hán tự trong tiêu đề/giới thiệu và chương rỗng. Bấm vào từng dòng để mở đúng chương.
+                  </p>
+                </div>
+              </div>
+              <select
+                value={integrityFilter}
+                onChange={(e) => setIntegrityFilter(e.target.value as 'all' | IntegrityIssueKind)}
+                className="px-3 py-1.5 text-xs rounded-lg border border-[var(--line-2)] bg-[var(--page)] text-[var(--ink)] cursor-pointer"
+              >
+                <option value="all">Tất cả ({integrityIssues.length})</option>
+                {(Object.keys(kindLabels) as IntegrityIssueKind[]).map((k) => (
+                  <option key={k} value={k}>
+                    {kindLabels[k]} ({counts.get(k) || 0})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {visible.length === 0 ? (
+              <div className="py-12 text-center text-sm text-[var(--muted)]">
+                Không phát hiện lỗi toàn vẹn nào ở bộ lọc hiện tại.
+              </div>
+            ) : (
+              <div className="max-h-[540px] overflow-y-auto divide-y divide-[var(--line)]">
+                {visible.slice(0, 200).map((it) => (
+                  <button
+                    key={it.id}
+                    type="button"
+                    onClick={() => {
+                      if (it.chapterId && onOpenChapter) {
+                        onOpenChapter(
+                          it.novelId,
+                          it.chapterId,
+                          it.kind === 'hanzi_in_title' || it.kind === 'translated_missing_raw'
+                            ? 'auditor'
+                            : 'reader'
+                        );
+                      } else {
+                        onSelectNovelToRead(it.novelId);
+                      }
+                    }}
+                    className="w-full text-left px-4 sm:px-5 py-3 hover:bg-[var(--card-2)]/70 flex items-center justify-between gap-3 cursor-pointer transition-colors"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span
+                          className={`text-[10.5px] font-semibold uppercase tracking-wider ${
+                            it.severity === 'high'
+                              ? 'text-[var(--bad)]'
+                              : it.severity === 'medium'
+                              ? 'text-[var(--warn)]'
+                              : 'text-[var(--muted)]'
+                          }`}
+                        >
+                          {kindLabels[it.kind]}
+                        </span>
+                        <span className="font-medium text-[var(--ink)] truncate">
+                          {it.novelTitle}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[var(--muted)] truncate">{it.message}</p>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-[var(--muted)] shrink-0" />
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+        );
+      })()}
+
+      {/* ==================== TAB: THÙNG RÁC 30 NGÀY ==================== */}
+      {resolvedSubTab === 'trash' && isAdmin && (
+        <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-xl font-semibold text-[var(--ink)] flex items-center gap-2">
+                <Trash2 className="w-5 h-5 text-[var(--bad)]" />
+                <span>Thùng rác chương (giữ 30 ngày)</span>
+              </h2>
+              <p className="text-xs text-[var(--muted)] mt-0.5">
+                Các chương bị xóa được lưu tạm tại đây để khôi phục nhanh trước khi tự động dọn sau 30 ngày.
+              </p>
+            </div>
+            {trashedItems.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearAllTrash();
+                  setTrashRevision((r) => r + 1);
+                }}
+                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-[#9A3412]/35 text-[var(--bad)] hover:bg-[#9A3412]/10 cursor-pointer"
+              >
+                Dọn sạch thùng rác
+              </button>
+            )}
+          </div>
+
+          {trashedItems.length === 0 ? (
+            <div className="py-12 text-center text-sm text-[var(--muted)]">
+              Thùng rác đang trống. Không có chương nào bị xóa trong 30 ngày gần đây.
+            </div>
+          ) : (
+            <div className="divide-y divide-[var(--line)] rounded-xl border border-[var(--line)] overflow-hidden">
+              {trashedItems.map((entry) => {
+                const daysLeft = Math.max(
+                  0,
+                  Math.ceil((entry.expiresAt - Date.now()) / (24 * 60 * 60 * 1000))
+                );
+                return (
+                  <div
+                    key={entry.id}
+                    className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 bg-[var(--card)] hover:bg-[var(--card-2)]/60"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="text-sm font-medium text-[var(--ink)] truncate">
+                        Chương {entry.chapter.number}: {entry.chapter.title}
+                      </div>
+                      <div className="text-xs text-[var(--muted)] flex flex-wrap items-center gap-2 tabular-nums">
+                        <span>{entry.novelTitle}</span>
+                        <span>·</span>
+                        <span>Xóa lúc {formatSyncTime(entry.deletedAt)}</span>
+                        <span>·</span>
+                        <span className="text-[#B45309] dark:text-[#FCD34D]">Còn {daysLeft} ngày</span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {onRestoreTrashedChapter && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const restored = removeTrashEntry(entry.id);
+                            if (restored) {
+                              onRestoreTrashedChapter(restored.novelId, {
+                                ...restored.chapter,
+                                deletedAt: undefined,
+                                updatedAt: Date.now(),
+                              });
+                            }
+                            setTrashRevision((r) => r + 1);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Khôi phục</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          removeTrashEntry(entry.id);
+                          setTrashRevision((r) => r + 1);
+                        }}
+                        className="px-2.5 py-1.5 text-xs rounded-lg border border-[var(--line-2)] text-[var(--bad)] hover:bg-[#9A3412]/10 cursor-pointer"
+                      >
+                        Xóa hẳn
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
       )}
 
       {/* ==================== TAB 3: TÀI KHOẢN ADMIN (OWNER ONLY) ==================== */}
@@ -1373,3 +1707,6 @@ export const StatsView: React.FC<StatsViewProps> = ({
     </div>
   );
 };
+
+export const StatsView = React.memo(StatsViewInner);
+export default StatsView;

@@ -23,6 +23,8 @@ import {
 import {
   clearKeyCooldown,
   getActiveCooldownUntil,
+  isKeyIsolatedLocal,
+  recordKeyCallStat,
   recordKeyCooldown,
   recordModelCallStat,
 } from '../utils/keyStats';
@@ -418,32 +420,18 @@ export interface LocalKeyCacheState {
 
 export function getLocalKeyCache(): LocalKeyCacheState | null {
   try {
-    const raw = localStorage.getItem(LOCAL_KEY_CACHE_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<LocalKeyCacheState>;
-    const geminiKeys = Array.isArray(parsed.geminiKeys)
-      ? parsed.geminiKeys.filter((k) => k && typeof k.key === 'string' && k.key.trim().length > 0)
-      : [];
-    const xingchiKeys = Array.isArray(parsed.xingchiKeys)
-      ? parsed.xingchiKeys.filter((k) => k && typeof k.key === 'string' && k.key.trim().length > 0)
-      : [];
-    if (geminiKeys.length === 0 && xingchiKeys.length === 0) return null;
-    return {
-      geminiKeys,
-      xingchiKeys,
-      syncedAt: typeof parsed.syncedAt === 'number' ? parsed.syncedAt : Date.now(),
-    };
+    // Security hardening (Phase 1.3): auto-purge any legacy plaintext API key cache from browser storage.
+    if (localStorage.getItem(LOCAL_KEY_CACHE_STORAGE_KEY)) {
+      localStorage.removeItem(LOCAL_KEY_CACHE_STORAGE_KEY);
+    }
   } catch {
-    return null;
+    // ignore storage access errors
   }
+  return null;
 }
 
-export function saveLocalKeyCache(cache: LocalKeyCacheState): void {
-  try {
-    localStorage.setItem(LOCAL_KEY_CACHE_STORAGE_KEY, JSON.stringify(cache));
-  } catch {
-    // ignore quota errors
-  }
+export function saveLocalKeyCache(_cache: LocalKeyCacheState): void {
+  clearLocalKeyCache();
 }
 
 export function clearLocalKeyCache(): void {
@@ -459,6 +447,7 @@ function updateLocalCacheFromAttempts(
   attempts?: KeyAttemptLog[]
 ): void {
   if (!attempts || attempts.length === 0) return;
+  const newlyAutoIsolated = new Map<string, string>();
   for (const a of attempts) {
     if (a.status === 'success') {
       clearKeyCooldown(provider, a.maskedKey);
@@ -466,6 +455,16 @@ function updateLocalCacheFromAttempts(
       recordKeyCooldown(provider, a.maskedKey, a.retryDelayMs || 35_000);
     } else if (a.status === 'quota_exhausted') {
       recordKeyCooldown(provider, a.maskedKey, 6 * 3600_000);
+    }
+    const stat = recordKeyCallStat({
+      provider,
+      maskedKey: a.maskedKey,
+      status: a.status,
+      rateLimited: a.rateLimited,
+      message: a.message,
+    });
+    if (stat?.isolated && stat.isolatedReason && a.maskedKey) {
+      newlyAutoIsolated.set(a.maskedKey, stat.isolatedReason);
     }
   }
   const cache = getLocalKeyCache();
@@ -477,12 +476,16 @@ function updateLocalCacheFromAttempts(
     const target = list.find((k) => k.masked === a.maskedKey);
     if (!target) continue;
     if (a.status === 'success') {
-      target.status = 'active';
+      if (target.status !== 'isolated') target.status = 'active';
       target.usageCount = (target.usageCount || 0) + 1;
       target.lastError = undefined;
       changed = true;
+    } else if (newlyAutoIsolated.has(a.maskedKey)) {
+      target.status = 'isolated';
+      target.lastError = a.message;
+      changed = true;
     } else if (a.status === 'quota_exhausted') {
-      target.status = 'quota_exhausted';
+      if (target.status !== 'isolated') target.status = 'quota_exhausted';
       target.lastError = a.message;
       changed = true;
     } else if (a.status === 'invalid') {
@@ -575,7 +578,8 @@ export async function importKeysToDbVault(
 export async function updateDbKeyStatus(
   provider: 'gemini' | 'xingchi',
   id: string,
-  status: GeminiKeyItem['status']
+  status: GeminiKeyItem['status'],
+  reason?: string
 ): Promise<GeminiKeyItem[]> {
   const res = await fetch('/api/ai/keys', {
     method: 'POST',
@@ -585,6 +589,7 @@ export async function updateDbKeyStatus(
       provider,
       id,
       status,
+      reason,
     }),
   });
   const data = await safeReadJson<{ keys?: GeminiKeyItem[]; error?: string; code?: string }>(
@@ -594,6 +599,87 @@ export async function updateDbKeyStatus(
   if (!res.ok) {
     handleIfAdminAuthFailure(res.status, data);
     throw new Error(data.error || `Không thể cập nhật trạng thái Key (HTTP ${res.status}).`);
+  }
+  return data.keys || [];
+}
+
+export async function updateDbKey(
+  provider: 'gemini' | 'xingchi',
+  payload: {
+    id: string;
+    label?: string;
+    newKey?: string;
+    status?: GeminiKeyItem['status'];
+    reason?: string;
+    resetStats?: boolean;
+  }
+): Promise<GeminiKeyItem[]> {
+  const res = await fetch('/api/ai/keys', {
+    method: 'POST',
+    headers: buildAdminJsonHeaders(),
+    body: JSON.stringify({
+      action: 'update_key',
+      provider,
+      ...payload,
+    }),
+  });
+  const data = await safeReadJson<{ keys?: GeminiKeyItem[]; error?: string; code?: string }>(
+    res,
+    'Không thể cập nhật API Key'
+  );
+  if (!res.ok) {
+    handleIfAdminAuthFailure(res.status, data);
+    throw new Error(data.error || `Không thể cập nhật API Key (HTTP ${res.status}).`);
+  }
+  return data.keys || [];
+}
+
+export async function isolateErroredDbKeys(
+  provider: 'gemini' | 'xingchi',
+  ids?: string[],
+  reason?: string
+): Promise<GeminiKeyItem[]> {
+  const res = await fetch('/api/ai/keys', {
+    method: 'POST',
+    headers: buildAdminJsonHeaders(),
+    body: JSON.stringify({
+      action: 'isolate_errored',
+      provider,
+      ids,
+      reason,
+    }),
+  });
+  const data = await safeReadJson<{ keys?: GeminiKeyItem[]; error?: string; code?: string }>(
+    res,
+    'Không thể cô lập key báo lỗi'
+  );
+  if (!res.ok) {
+    handleIfAdminAuthFailure(res.status, data);
+    throw new Error(data.error || `Không thể cô lập key báo lỗi (HTTP ${res.status}).`);
+  }
+  return data.keys || [];
+}
+
+export async function resetDbKeyStats(
+  provider: 'gemini' | 'xingchi',
+  id?: string
+): Promise<GeminiKeyItem[]> {
+  const res = await fetch('/api/ai/keys', {
+    method: 'POST',
+    headers: buildAdminJsonHeaders(),
+    body: JSON.stringify({
+      action: 'reset_stats',
+      provider,
+      id,
+    }),
+  });
+  const data = await safeReadJson<{ keys?: GeminiKeyItem[]; error?: string; code?: string }>(
+    res,
+    'Không thể đặt lại thống kê lỗi Key'
+  );
+  if (!res.ok) {
+    handleIfAdminAuthFailure(res.status, data);
+    throw new Error(data.error || `Không thể đặt lại thống kê lỗi Key (HTTP ${res.status}).`);
   }
   return data.keys || [];
 }
@@ -620,8 +706,9 @@ export async function resetAllDbKeys(provider: 'gemini' | 'xingchi'): Promise<Ge
 
 export async function deleteDbKeys(
   provider: 'gemini' | 'xingchi',
-  mode: 'single' | 'exhausted' | 'all',
-  id?: string
+  mode: 'single' | 'exhausted' | 'isolated' | 'all',
+  id?: string,
+  ids?: string[]
 ): Promise<GeminiKeyItem[]> {
   const res = await fetch('/api/ai/keys', {
     method: 'DELETE',
@@ -630,6 +717,7 @@ export async function deleteDbKeys(
       mode,
       provider,
       id,
+      ids,
     }),
   });
   const data = await safeReadJson<{ keys?: GeminiKeyItem[]; error?: string; code?: string }>(
@@ -644,31 +732,10 @@ export async function deleteDbKeys(
 }
 
 export async function exportDbKeysToLocalCache(): Promise<LocalKeyCacheState> {
-  const res = await fetch('/api/ai/keys', {
-    method: 'POST',
-    headers: buildAdminJsonHeaders(),
-    body: JSON.stringify({
-      action: 'export_local_cache',
-    }),
-  });
-  const data = await safeReadJson<{
-    geminiKeys?: LocalCachedApiKey[];
-    xingchiKeys?: LocalCachedApiKey[];
-    syncedAt?: number;
-    error?: string;
-    code?: string;
-  }>(res, 'Không thể kéo toàn bộ API Key về localStorage');
-  if (!res.ok) {
-    handleIfAdminAuthFailure(res.status, data);
-    throw new Error(data.error || `Không thể kéo API Key từ Database (HTTP ${res.status}).`);
-  }
-  const cache: LocalKeyCacheState = {
-    geminiKeys: Array.isArray(data.geminiKeys) ? data.geminiKeys : [],
-    xingchiKeys: Array.isArray(data.xingchiKeys) ? data.xingchiKeys : [],
-    syncedAt: typeof data.syncedAt === 'number' ? data.syncedAt : Date.now(),
-  };
-  saveLocalKeyCache(cache);
-  return cache;
+  clearLocalKeyCache();
+  throw new Error(
+    'Tính năng kéo API Key về localStorage đã bị tắt để đảm bảo bảo mật. Mọi API Key chỉ được lưu mã hóa trên máy chủ.'
+  );
 }
 
 export interface ApiKeyTestResult {
@@ -1712,12 +1779,20 @@ function prepareVaultDispatch(
       ({ item }) =>
         item.source !== 'db' &&
         item.status !== 'invalid' &&
+        item.status !== 'isolated' &&
+        !isKeyIsolatedLocal(provider, item.masked) &&
         typeof item.key === 'string' &&
         item.key.trim().length > 0
     );
 
-  // If keys are stored strictly in DB vault, rotate across non-invalid DB entries by startIndex.
-  const dbCount = items.filter((item) => item.source === 'db' && item.status !== 'invalid').length;
+  // If keys are stored strictly in DB vault, rotate across non-invalid/non-isolated DB entries by startIndex.
+  const dbCount = items.filter(
+    (item) =>
+      item.source === 'db' &&
+      item.status !== 'invalid' &&
+      item.status !== 'isolated' &&
+      !isKeyIsolatedLocal(provider, item.masked)
+  ).length;
   const startIndex =
     filtered.length > 0
       ? pickRoundRobinStartIndex(
@@ -1764,7 +1839,11 @@ async function callGeminiWithModel(
 ): Promise<AICompletionResult> {
   const localCache = getLocalKeyCache();
   const cachedGemini = (localCache?.geminiKeys || []).filter(
-    (k) => k.status !== 'invalid' && k.key.trim().length > 0
+    (k) =>
+      k.status !== 'invalid' &&
+      k.status !== 'isolated' &&
+      !isKeyIsolatedLocal('gemini', k.masked) &&
+      k.key.trim().length > 0
   );
   const useLocalFastPath = cachedGemini.length > 0;
   const dispatch = useLocalFastPath
@@ -1848,7 +1927,11 @@ async function callXingchiWithModel(
 ): Promise<AICompletionResult> {
   const localCache = getLocalKeyCache();
   const cachedXingchi = (localCache?.xingchiKeys || []).filter(
-    (k) => k.status !== 'invalid' && k.key.trim().length > 0
+    (k) =>
+      k.status !== 'invalid' &&
+      k.status !== 'isolated' &&
+      !isKeyIsolatedLocal('xingchi', k.masked) &&
+      k.key.trim().length > 0
   );
   const useLocalFastPath = cachedXingchi.length > 0;
   const dispatch = useLocalFastPath
@@ -2666,7 +2749,11 @@ export async function runAICompletion(
 export async function discoverXingchiModels(config: XingchiConfig): Promise<string[]> {
   const localCache = getLocalKeyCache();
   const cachedXingchi = (localCache?.xingchiKeys || []).filter(
-    (k) => k.status !== 'invalid' && k.key.trim().length > 0
+    (k) =>
+      k.status !== 'invalid' &&
+      k.status !== 'isolated' &&
+      !isKeyIsolatedLocal('xingchi', k.masked) &&
+      k.key.trim().length > 0
   );
   const useLocalFastPath = cachedXingchi.length > 0;
   const dispatch = useLocalFastPath

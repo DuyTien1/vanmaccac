@@ -57,11 +57,15 @@
   ],
   "rewrites": [
     {
+      "source": "/sitemap.xml",
+      "destination": "/api/index?__route=sitemap"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api/index?__route=$1"
     },
     {
-      "source": "/((?!api/|assets/|sw.js|registerSW.js|manifest.webmanifest|workbox-).*)",
+      "source": "/((?!api/|assets/|sw\\.js|registerSW\\.js|manifest\\.webmanifest|manifest\\.json|service-worker\\.js|robots\\.txt|sitemap\\.xml|favicon\\.|workbox-|.*\\.(?:js|css|json|png|jpe?g|webp|svg|ico|woff2?|map|txt|xml)$).*)",
       "destination": "/index.html"
     }
   ]

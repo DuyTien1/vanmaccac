@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowUpDown,
   Ban,
   CheckCircle2,
   Database,
@@ -10,9 +11,11 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  Pencil,
   Play,
   RefreshCw,
   RotateCcw,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
   Upload,
@@ -38,19 +41,25 @@ import {
   getLocalKeyCache,
   importKeysToDbVault,
   INDEX_TRANSLATE_PRESET_MODELS,
+  isolateErroredDbKeys,
   type KeyAttemptLog,
   type LocalKeyCacheState,
   resetAllDbKeys,
+  resetDbKeyStats,
   runAICompletion,
   runSlotCompletion,
   saveLocalKeyCache,
   testAllApiKeys,
+  updateDbKey,
   updateDbKeyStatus,
 } from '../services/aiClient';
 import {
   clearAllKeyCooldowns,
   getAiPerformanceSnapshot,
+  removeKeyStatsLocal,
   resetAllAiStats,
+  resetKeyStatsLocal,
+  setKeyIsolatedLocal,
   type AiPerformanceStore,
 } from '../utils/keyStats';
 
@@ -109,28 +118,31 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
   const [perfSnapshot, setPerfSnapshot] = useState<AiPerformanceStore>(() =>
     getAiPerformanceSnapshot()
   );
+  const [geminiSortMode, setGeminiSortMode] = useState<
+    'errors_desc' | 'isolated_first' | 'calls_desc' | 'original'
+  >('errors_desc');
+  const [geminiFilterMode, setGeminiFilterMode] = useState<
+    'all' | 'errored' | 'isolated' | 'healthy'
+  >('all');
+  const [editingKeyId, setEditingKeyId] = useState<string | null>(null);
+  const [editLabel, setEditLabel] = useState('');
+  const [editNewKey, setEditNewKey] = useState('');
+  const [editResetStats, setEditResetStats] = useState(false);
+  const [confirmDeleteIsolated, setConfirmDeleteIsolated] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    setPerfSnapshot(getAiPerformanceSnapshot());
+  }, [aiConfig.geminiKeys]);
+
   const handlePullKeysToLocalStorage = async () => {
-    setPullingLocalCache(true);
-    setErrorMsg(null);
-    setStatusMsg(null);
-    try {
-      const next = await exportDbKeysToLocalCache();
-      setLocalCache(next.geminiKeys.length > 0 || next.xingchiKeys.length > 0 ? next : null);
-      if (next.geminiKeys.length === 0 && next.xingchiKeys.length === 0) {
-        setStatusMsg('Kho Database hiện chưa có API Key khả dụng nào để kéo về localStorage.');
-      } else {
-        setStatusMsg(
-          `Đã kéo ${next.geminiKeys.length} key Gemini và ${next.xingchiKeys.length} key XingchiAPI về localStorage. Từ giờ khi gọi AI sẽ bỏ qua truy vấn Database để phản hồi nhanh hơn.`
-        );
-      }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Không thể kéo API Key về localStorage.');
-    } finally {
-      setPullingLocalCache(false);
-    }
+    setPullingLocalCache(false);
+    clearLocalKeyCache();
+    setLocalCache(null);
+    setStatusMsg(
+      'Vì lý do bảo mật, API Key không còn được kéo về localStorage. Mọi lời gọi AI đều đi qua máy chủ với kho khóa đã mã hóa.'
+    );
   };
 
   const handleClearLocalKeyCache = () => {
@@ -652,13 +664,90 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
     );
   };
 
+  const syncLocalCacheStatus = (
+    provider: 'gemini' | 'xingchi',
+    matcher: (masked: string, id: string) => boolean,
+    patch: { status?: GeminiKeyItem['status']; masked?: string; key?: string; remove?: boolean }
+  ) => {
+    const cache = getLocalKeyCache();
+    if (!cache) return;
+    const listKey = provider === 'gemini' ? 'geminiKeys' : 'xingchiKeys';
+    const nextList = cache[listKey].flatMap((entry) => {
+      if (!matcher(entry.masked, entry.id)) return [entry];
+      if (patch.remove) return [];
+      return [
+        {
+          ...entry,
+          ...(patch.status ? { status: patch.status } : {}),
+          ...(patch.masked ? { masked: patch.masked } : {}),
+          ...(patch.key ? { key: patch.key } : {}),
+        },
+      ];
+    });
+    const updated = { ...cache, [listKey]: nextList, syncedAt: Date.now() };
+    saveLocalKeyCache(updated);
+    setLocalCache(updated.geminiKeys.length > 0 || updated.xingchiKeys.length > 0 ? updated : null);
+  };
+
+  const getMergedKeyMetrics = (provider: 'gemini' | 'xingchi', item: GeminiKeyItem, origIndex: number) => {
+    const localStat = perfSnapshot.keys?.[`${provider}:${item.masked}`];
+    const successCount = Math.max(item.usageCount || 0, localStat?.successCount || 0);
+    const errorCount = Math.max(item.errorCount || 0, localStat?.errorCount || 0);
+    const totalCalls = successCount + errorCount;
+    const errorRate = totalCalls > 0 ? Math.round((errorCount / totalCalls) * 100) : 0;
+    const isIsolated = item.status === 'isolated' || Boolean(localStat?.isolated);
+    const effectiveStatus: GeminiKeyItem['status'] = isIsolated ? 'isolated' : item.status;
+    const lastError = item.lastError || localStat?.lastError || '';
+    const lastErrorAt = Math.max(item.lastErrorAt || 0, localStat?.lastErrorAt || 0);
+    const isolatedReason = item.isolatedReason || localStat?.isolatedReason || '';
+    const isolatedAt = Math.max(item.isolatedAt || 0, localStat?.isolatedAt || 0);
+    const cooldownRec = perfSnapshot.cooldowns?.[`${provider}:${item.masked}`];
+    const cooldownSec =
+      cooldownRec && cooldownRec.cooldownUntil > Date.now()
+        ? Math.ceil((cooldownRec.cooldownUntil - Date.now()) / 1000)
+        : 0;
+    const hasProblem =
+      errorCount > 0 ||
+      effectiveStatus === 'invalid' ||
+      effectiveStatus === 'quota_exhausted';
+    return {
+      item,
+      origIndex,
+      successCount,
+      errorCount,
+      totalCalls,
+      errorRate,
+      isIsolated,
+      effectiveStatus,
+      lastError,
+      lastErrorAt,
+      isolatedReason,
+      isolatedAt,
+      rateLimitCount: localStat?.rateLimitCount || 0,
+      cooldownSec,
+      hasProblem,
+    };
+  };
+
+  const formatRelativeTime = (ts?: number): string => {
+    if (!ts || !Number.isFinite(ts)) return '';
+    const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diffSec < 60) return `${diffSec}s trước`;
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}p trước`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}g trước`;
+    return `${Math.floor(diffSec / 86400)} ngày trước`;
+  };
+
   const handlePrioritizeKey = async (provider: 'gemini' | 'xingchi', item: GeminiKeyItem) => {
     setErrorMsg(null);
+    setKeyIsolatedLocal(provider, item.masked, false);
     if (item.source === 'db') {
       setVaultBusy(true);
       try {
         const updated = await updateDbKeyStatus(provider, item.id, 'active');
         replaceProviderKeys(provider, updated, true);
+        syncLocalCacheStatus(provider, (m, id) => id === item.id || m === item.masked, { status: 'active' });
+        setPerfSnapshot(getAiPerformanceSnapshot());
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Không thể đổi key ưu tiên.');
       } finally {
@@ -675,6 +764,8 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
             ...k,
             status: k.id === item.id ? 'active' : k.status === 'active' ? 'ready' : k.status,
             lastError: k.id === item.id ? undefined : k.lastError,
+            isolatedAt: k.id === item.id ? undefined : k.isolatedAt,
+            isolatedReason: k.id === item.id ? undefined : k.isolatedReason,
           })),
         };
       }
@@ -687,14 +778,372 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
             ...k,
             status: k.id === item.id ? 'active' : k.status === 'active' ? 'ready' : k.status,
             lastError: k.id === item.id ? undefined : k.lastError,
+            isolatedAt: k.id === item.id ? undefined : k.isolatedAt,
+            isolatedReason: k.id === item.id ? undefined : k.isolatedReason,
           })),
         },
       };
     });
+    setPerfSnapshot(getAiPerformanceSnapshot());
+  };
+
+  const handleToggleIsolateKey = async (
+    provider: 'gemini' | 'xingchi',
+    item: GeminiKeyItem,
+    currentlyIsolated: boolean,
+    reason?: string
+  ) => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    const nextIsolate = !currentlyIsolated;
+    const finalReason = nextIsolate
+      ? reason || item.lastError?.slice(0, 120) || 'Cô lập thủ công'
+      : undefined;
+
+    setKeyIsolatedLocal(provider, item.masked, nextIsolate, finalReason);
+    syncLocalCacheStatus(provider, (m, id) => id === item.id || m === item.masked, {
+      status: nextIsolate ? 'isolated' : 'ready',
+    });
+
+    if (item.source === 'db') {
+      setVaultBusy(true);
+      try {
+        const updated = await updateDbKeyStatus(
+          provider,
+          item.id,
+          nextIsolate ? 'isolated' : 'ready',
+          finalReason
+        );
+        replaceProviderKeys(provider, updated, true);
+        setPerfSnapshot(getAiPerformanceSnapshot());
+        setStatusMsg(
+          nextIsolate
+            ? `Đã cô lập key ${item.masked}. Hệ thống sẽ bỏ qua key này khi xoay vòng dịch.`
+            : `Đã bỏ cô lập key ${item.masked} và đưa về trạng thái Sẵn sàng.`
+        );
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Không thể thay đổi trạng thái cô lập key.');
+      } finally {
+        setVaultBusy(false);
+      }
+      return;
+    }
+
+    onChangeConfig((prev) => {
+      const updateList = (list: GeminiKeyItem[]) =>
+        list.map((k) =>
+          k.id === item.id
+            ? {
+                ...k,
+                status: nextIsolate ? ('isolated' as const) : ('ready' as const),
+                isolatedAt: nextIsolate ? Date.now() : undefined,
+                isolatedReason: nextIsolate ? finalReason : undefined,
+                ...(nextIsolate ? {} : { lastError: undefined }),
+              }
+            : k
+        );
+      if (provider === 'gemini') {
+        return { ...prev, geminiKeys: updateList(prev.geminiKeys) };
+      }
+      const nextXingchi = updateList(prev.xingchi.apiKeys || []);
+      return {
+        ...prev,
+        xingchi: {
+          ...prev.xingchi,
+          apiKeys: nextXingchi,
+          bearerToken:
+            nextXingchi.find((k) => k.status === 'active' || k.status === 'ready')?.key || '',
+        },
+      };
+    });
+    setPerfSnapshot(getAiPerformanceSnapshot());
+    setStatusMsg(
+      nextIsolate
+        ? `Đã cô lập key ${item.masked}. Hệ thống sẽ bỏ qua key này khi dịch.`
+        : `Đã bỏ cô lập key ${item.masked}.`
+    );
+  };
+
+  const handleStartEditKey = (item: GeminiKeyItem) => {
+    setEditingKeyId(item.id);
+    setEditLabel(item.label || '');
+    setEditNewKey('');
+    setEditResetStats(false);
+    setErrorMsg(null);
+  };
+
+  const handleSaveEditKey = async (provider: 'gemini' | 'xingchi', item: GeminiKeyItem) => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    const trimmedNewKey = editNewKey.trim();
+    if (trimmedNewKey && trimmedNewKey.length < 12) {
+      setErrorMsg('API Key mới phải có ít nhất 12 ký tự.');
+      return;
+    }
+    const cleanLabel = editLabel.trim().slice(0, 80);
+
+    if (item.source === 'db') {
+      setVaultBusy(true);
+      try {
+        const updated = await updateDbKey(provider, {
+          id: item.id,
+          label: cleanLabel,
+          ...(trimmedNewKey ? { newKey: trimmedNewKey } : {}),
+          resetStats: editResetStats,
+        });
+        replaceProviderKeys(provider, updated, true);
+        if (editResetStats) {
+          resetKeyStatsLocal(provider, item.masked);
+        }
+        if (trimmedNewKey) {
+          const nextMask = maskKeyString(trimmedNewKey);
+          syncLocalCacheStatus(provider, (m, id) => id === item.id || m === item.masked, {
+            masked: nextMask,
+            key: trimmedNewKey,
+          });
+        }
+        setEditingKeyId(null);
+        setEditNewKey('');
+        setPerfSnapshot(getAiPerformanceSnapshot());
+        setStatusMsg(`Đã cập nhật thông tin cho key ${trimmedNewKey ? maskKeyString(trimmedNewKey) : item.masked}.`);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Không thể lưu chỉnh sửa key.');
+      } finally {
+        setVaultBusy(false);
+      }
+      return;
+    }
+
+    const nextMasked = trimmedNewKey ? maskKeyString(trimmedNewKey) : item.masked;
+    if (editResetStats) {
+      resetKeyStatsLocal(provider, item.masked);
+    }
+    onChangeConfig((prev) => {
+      const updateList = (list: GeminiKeyItem[]) =>
+        list.map((k) =>
+          k.id === item.id
+            ? {
+                ...k,
+                label: cleanLabel,
+                ...(trimmedNewKey ? { key: trimmedNewKey, masked: nextMasked } : {}),
+                ...(editResetStats
+                  ? { errorCount: 0, totalCalls: k.usageCount, lastError: undefined, lastErrorAt: undefined }
+                  : {}),
+              }
+            : k
+        );
+      if (provider === 'gemini') {
+        return { ...prev, geminiKeys: updateList(prev.geminiKeys) };
+      }
+      const nextXingchi = updateList(prev.xingchi.apiKeys || []);
+      return {
+        ...prev,
+        xingchi: {
+          ...prev.xingchi,
+          apiKeys: nextXingchi,
+          bearerToken:
+            nextXingchi.find((k) => k.status === 'active')?.key || nextXingchi[0]?.key || '',
+        },
+      };
+    });
+    setEditingKeyId(null);
+    setEditNewKey('');
+    setPerfSnapshot(getAiPerformanceSnapshot());
+    setStatusMsg(`Đã cập nhật key ${nextMasked}.`);
+  };
+
+  const handleResetSingleKeyStats = async (provider: 'gemini' | 'xingchi', item: GeminiKeyItem) => {
+    setErrorMsg(null);
+    resetKeyStatsLocal(provider, item.masked);
+    if (item.source === 'db') {
+      setVaultBusy(true);
+      try {
+        const updated = await resetDbKeyStats(provider, item.id);
+        replaceProviderKeys(provider, updated, true);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Không thể đặt lại thống kê lỗi.');
+      } finally {
+        setVaultBusy(false);
+      }
+    } else {
+      onChangeConfig((prev) => ({
+        ...prev,
+        ...(provider === 'gemini'
+          ? {
+              geminiKeys: prev.geminiKeys.map((k) =>
+                k.id === item.id
+                  ? { ...k, errorCount: 0, totalCalls: k.usageCount, lastError: undefined, lastErrorAt: undefined }
+                  : k
+              ),
+            }
+          : {
+              xingchi: {
+                ...prev.xingchi,
+                apiKeys: (prev.xingchi.apiKeys || []).map((k) =>
+                  k.id === item.id
+                    ? { ...k, errorCount: 0, totalCalls: k.usageCount, lastError: undefined, lastErrorAt: undefined }
+                    : k
+                ),
+              },
+            }),
+      }));
+    }
+    setPerfSnapshot(getAiPerformanceSnapshot());
+    setStatusMsg(`Đã xóa thống kê lỗi của key ${item.masked}.`);
+  };
+
+  const handleIsolateErroredKeys = async (provider: 'gemini' | 'xingchi') => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    const sourceList = provider === 'gemini' ? aiConfig.geminiKeys : aiConfig.xingchi.apiKeys || [];
+    const targets = sourceList
+      .map((k, idx) => getMergedKeyMetrics(provider, k, idx))
+      .filter((m) => m.hasProblem && !m.isIsolated);
+
+    if (targets.length === 0) {
+      setStatusMsg('Không còn key báo lỗi nào chưa được cô lập.');
+      return;
+    }
+
+    for (const t of targets) {
+      setKeyIsolatedLocal(provider, t.item.masked, true, t.lastError || 'Cô lập hàng loạt key lỗi');
+      syncLocalCacheStatus(provider, (m, id) => id === t.item.id || m === t.item.masked, {
+        status: 'isolated',
+      });
+    }
+
+    const dbIds = targets.filter((t) => t.item.source === 'db').map((t) => t.item.id);
+    if (isDbVaultReady && dbIds.length > 0) {
+      setVaultBusy(true);
+      try {
+        const updated = await isolateErroredDbKeys(provider, dbIds, 'Cô lập hàng loạt key báo lỗi');
+        replaceProviderKeys(provider, updated, true);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Không thể cô lập hàng loạt key trên Database.');
+      } finally {
+        setVaultBusy(false);
+      }
+    }
+
+    const targetIdSet = new Set(targets.map((t) => t.item.id));
+    onChangeConfig((prev) => {
+      const updateList = (list: GeminiKeyItem[]) =>
+        list.map((k) =>
+          targetIdSet.has(k.id)
+            ? {
+                ...k,
+                status: 'isolated' as const,
+                isolatedAt: Date.now(),
+                isolatedReason: k.lastError || 'Cô lập hàng loạt key báo lỗi',
+              }
+            : k
+        );
+      return provider === 'gemini'
+        ? { ...prev, geminiKeys: updateList(prev.geminiKeys) }
+        : { ...prev, xingchi: { ...prev.xingchi, apiKeys: updateList(prev.xingchi.apiKeys || []) } };
+    });
+
+    setPerfSnapshot(getAiPerformanceSnapshot());
+    setStatusMsg(`Đã cô lập ${targets.length} key đang báo lỗi / hết quota.`);
+  };
+
+  const handleResetAllKeyStats = async (provider: 'gemini' | 'xingchi') => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    resetKeyStatsLocal(provider);
+    if (isDbVaultReady) {
+      setVaultBusy(true);
+      try {
+        const updated = await resetDbKeyStats(provider);
+        replaceProviderKeys(provider, updated, true);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Không thể xóa thống kê lỗi trên Database.');
+      } finally {
+        setVaultBusy(false);
+      }
+    }
+    onChangeConfig((prev) => {
+      const clearList = (list: GeminiKeyItem[]) =>
+        list.map((k) => ({
+          ...k,
+          errorCount: 0,
+          totalCalls: k.usageCount,
+          lastError: undefined,
+          lastErrorAt: undefined,
+        }));
+      return provider === 'gemini'
+        ? { ...prev, geminiKeys: clearList(prev.geminiKeys) }
+        : { ...prev, xingchi: { ...prev.xingchi, apiKeys: clearList(prev.xingchi.apiKeys || []) } };
+    });
+    setPerfSnapshot(getAiPerformanceSnapshot());
+    setStatusMsg('Đã đặt lại toàn bộ thống kê số lần lỗi & cooldown.');
+  };
+
+  const handleDeleteIsolatedKeys = async (provider: 'gemini' | 'xingchi') => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    const sourceList = provider === 'gemini' ? aiConfig.geminiKeys : aiConfig.xingchi.apiKeys || [];
+    const isolatedTargets = sourceList
+      .map((k, idx) => getMergedKeyMetrics(provider, k, idx))
+      .filter((m) => m.isIsolated);
+
+    if (isolatedTargets.length === 0) {
+      setConfirmDeleteIsolated(false);
+      setStatusMsg('Hiện không có key nào đang cô lập để xóa.');
+      return;
+    }
+
+    const dbIds = isolatedTargets.filter((t) => t.item.source === 'db').map((t) => t.item.id);
+    if (isDbVaultReady && dbIds.length > 0) {
+      setVaultBusy(true);
+      try {
+        const updated = await deleteDbKeys(provider, 'isolated', undefined, dbIds);
+        replaceProviderKeys(provider, updated, true);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Không thể xóa key cô lập khỏi Database.');
+        setConfirmDeleteIsolated(false);
+        setVaultBusy(false);
+        return;
+      } finally {
+        setVaultBusy(false);
+      }
+    }
+
+    for (const t of isolatedTargets) {
+      removeKeyStatsLocal(provider, t.item.masked);
+      syncLocalCacheStatus(provider, (m, id) => id === t.item.id || m === t.item.masked, {
+        remove: true,
+      });
+    }
+
+    const isolatedIds = new Set(isolatedTargets.map((t) => t.item.id));
+    onChangeConfig((prev) => {
+      if (provider === 'gemini') {
+        return {
+          ...prev,
+          geminiKeys: prev.geminiKeys.filter((k) => !isolatedIds.has(k.id)),
+        };
+      }
+      const kept = (prev.xingchi.apiKeys || []).filter((k) => !isolatedIds.has(k.id));
+      return {
+        ...prev,
+        xingchi: {
+          ...prev.xingchi,
+          apiKeys: kept,
+          bearerToken: kept.find((k) => k.status === 'active')?.key || kept[0]?.key || '',
+        },
+      };
+    });
+
+    setConfirmDeleteIsolated(false);
+    setPerfSnapshot(getAiPerformanceSnapshot());
+    setStatusMsg(`Đã xóa ${isolatedTargets.length} key đang cô lập.`);
   };
 
   const handleDeleteSingleKey = async (provider: 'gemini' | 'xingchi', item: GeminiKeyItem) => {
     setErrorMsg(null);
+    removeKeyStatsLocal(provider, item.masked);
+    syncLocalCacheStatus(provider, (m, id) => id === item.id || m === item.masked, { remove: true });
     if (item.source === 'db') {
       setVaultBusy(true);
       try {
@@ -705,6 +1154,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
       } finally {
         setVaultBusy(false);
       }
+      setPerfSnapshot(getAiPerformanceSnapshot());
       return;
     }
 
@@ -728,16 +1178,22 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
         },
       };
     });
+    setPerfSnapshot(getAiPerformanceSnapshot());
   };
 
   const handleResetAllKeys = async (provider: 'gemini' | 'xingchi') => {
     setErrorMsg(null);
+    const sourceList = provider === 'gemini' ? aiConfig.geminiKeys : aiConfig.xingchi.apiKeys || [];
+    for (const k of sourceList) {
+      setKeyIsolatedLocal(provider, k.masked, false);
+    }
     if (isDbVaultReady) {
       setVaultBusy(true);
       try {
         const updated = await resetAllDbKeys(provider);
         replaceProviderKeys(provider, updated, true);
-        setStatusMsg(`Đã khôi phục toàn bộ key ${provider === 'gemini' ? 'Gemini' : 'XingchiAPI'} trong Database.`);
+        setPerfSnapshot(getAiPerformanceSnapshot());
+        setStatusMsg(`Đã khôi phục & bỏ cô lập toàn bộ key ${provider === 'gemini' ? 'Gemini' : 'XingchiAPI'} trong Database.`);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Không thể khôi phục kho key.');
       } finally {
@@ -754,6 +1210,8 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
             ...k,
             status: idx === 0 ? 'active' : 'ready',
             lastError: undefined,
+            isolatedAt: undefined,
+            isolatedReason: undefined,
           })),
         };
       }
@@ -761,6 +1219,8 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
         ...k,
         status: idx === 0 ? ('active' as const) : ('ready' as const),
         lastError: undefined,
+        isolatedAt: undefined,
+        isolatedReason: undefined,
       }));
       return {
         ...prev,
@@ -771,16 +1231,34 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
         },
       };
     });
+    setPerfSnapshot(getAiPerformanceSnapshot());
   };
 
   const handleDeleteExhaustedKeys = async (provider: 'gemini' | 'xingchi') => {
     setErrorMsg(null);
+    const sourceList = provider === 'gemini' ? aiConfig.geminiKeys : aiConfig.xingchi.apiKeys || [];
+    const doomed = sourceList
+      .map((k, idx) => getMergedKeyMetrics(provider, k, idx))
+      .filter(
+        (m) =>
+          m.effectiveStatus === 'quota_exhausted' ||
+          m.effectiveStatus === 'invalid' ||
+          m.effectiveStatus === 'isolated'
+      );
+    for (const d of doomed) {
+      removeKeyStatsLocal(provider, d.item.masked);
+      syncLocalCacheStatus(provider, (m, id) => id === d.item.id || m === d.item.masked, {
+        remove: true,
+      });
+    }
+
     if (isDbVaultReady) {
       setVaultBusy(true);
       try {
         const updated = await deleteDbKeys(provider, 'exhausted');
         replaceProviderKeys(provider, updated, true);
-        setStatusMsg('Đã dọn dẹp các key hết quota / không hợp lệ khỏi Database.');
+        setPerfSnapshot(getAiPerformanceSnapshot());
+        setStatusMsg('Đã dọn dẹp các key hết quota / cô lập / không hợp lệ khỏi Database.');
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Không thể dọn key lỗi.');
       } finally {
@@ -789,18 +1267,15 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
       return;
     }
 
+    const doomedIds = new Set(doomed.map((d) => d.item.id));
     onChangeConfig((prev) => {
       if (provider === 'gemini') {
         return {
           ...prev,
-          geminiKeys: prev.geminiKeys.filter(
-            (k) => k.status !== 'quota_exhausted' && k.status !== 'invalid'
-          ),
+          geminiKeys: prev.geminiKeys.filter((k) => !doomedIds.has(k.id)),
         };
       }
-      const kept = (prev.xingchi.apiKeys || []).filter(
-        (k) => k.status !== 'quota_exhausted' && k.status !== 'invalid'
-      );
+      const kept = (prev.xingchi.apiKeys || []).filter((k) => !doomedIds.has(k.id));
       return {
         ...prev,
         xingchi: {
@@ -811,6 +1286,7 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
         },
       };
     });
+    setPerfSnapshot(getAiPerformanceSnapshot());
   };
 
   const handleFetchXingchiModels = async () => {
@@ -1053,6 +1529,8 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
         return { text: 'Hết quota', cls: 'text-[#9A3412] dark:text-[#E07A5F]' };
       case 'invalid':
         return { text: 'Không hợp lệ', cls: 'text-[var(--bad)]' };
+      case 'isolated':
+        return { text: 'Đang cô lập', cls: 'text-[#7C2D12] dark:text-[#FDBA74]' };
     }
   };
 
@@ -1370,20 +1848,13 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
               </button>
             )}
             {isDbVaultReady && (
-              <button
-                type="button"
-                onClick={() => void handlePullKeysToLocalStorage()}
-                disabled={pullingLocalCache}
-                className="inline-flex items-center gap-1.5 h-8 px-3.5 text-xs font-semibold rounded-full bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] disabled:opacity-60 cursor-pointer shrink-0 transition-colors"
-                title="Kéo toàn bộ API key từ Database về localStorage trên trình duyệt này để gọi AI nhanh, bỏ qua truy vấn DB"
+              <span
+                className="inline-flex items-center gap-1.5 h-8 px-3 text-[11px] font-medium rounded-full border border-[var(--accent)]/30 bg-[var(--accent-soft)]/50 text-[var(--accent-text)] shrink-0"
+                title="API Key chỉ lưu mã hóa trên máy chủ và không bao giờ tải dạng rõ về trình duyệt"
               >
-                {pullingLocalCache ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Download className="w-3.5 h-3.5" />
-                )}
-                <span>Kéo key về localStorage</span>
-              </button>
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Chỉ lưu mã hóa trên máy chủ</span>
+              </span>
             )}
             {onRefreshDbVault && (
               <button
@@ -1722,6 +2193,18 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
             />
             <span>Kích hoạt tự động chuyển sang Model phụ khi Model chính lỗi</span>
           </label>
+
+          {aiConfig.autoFallback &&
+            aiConfig.secondarySlot &&
+            aiConfig.secondarySlot.provider === aiConfig.primarySlot.provider &&
+            aiConfig.secondarySlot.model.trim() === aiConfig.primarySlot.model.trim() && (
+              <div className="px-3 py-2 rounded-lg border border-[#B45309]/40 bg-[#FEF3C7]/60 dark:bg-[#451A03]/30 text-[11px] text-[#92400E] dark:text-[#FCD34D] flex items-start gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>
+                  Cảnh báo: Model phụ đang trùng cả <strong>provider</strong> và <strong>model</strong> với Model chính. Khi gặp lỗi quota/503, cơ chế dự phòng sẽ kém hiệu quả — nên chọn provider hoặc model khác.
+                </span>
+              </div>
+            )}
         </div>
       </div>
 
@@ -1892,104 +2375,484 @@ const AISettingsViewInner: React.FC<AISettingsViewProps> = ({
             </div>
           </div>
 
-          {/* Key Queue Table */}
-          <div className="rounded-xl border border-[var(--line)] overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-[var(--card-2)] dark:bg-[#161A18] border-b border-[var(--line)]">
-              <span className="text-xs font-semibold text-[var(--ink)] tabular-nums">
-                Hàng đợi Key ({aiConfig.geminiKeys.length})
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={vaultBusy}
-                  onClick={() => void handleResetAllKeys('gemini')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-[var(--line-2)] text-[var(--muted)] hover:text-[#1C1917] cursor-pointer"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>Khôi phục tất cả</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={vaultBusy}
-                  onClick={() => void handleDeleteExhaustedKeys('gemini')}
-                  className="px-2.5 py-1 text-[11px] font-medium rounded border border-[var(--line-2)] text-[#9A3412] dark:text-[#E07A5F] cursor-pointer"
-                >
-                  Xóa key hết quota / lỗi
-                </button>
-              </div>
-            </div>
+          {/* Key Queue Table with Isolation, Per-Key Stats, Inline Edit & Error-First Sorting */}
+          {(() => {
+            const enrichedGemini = aiConfig.geminiKeys.map((item, idx) =>
+              getMergedKeyMetrics('gemini', item, idx)
+            );
+            const totalKeys = enrichedGemini.length;
+            const healthyCount = enrichedGemini.filter(
+              (m) => m.effectiveStatus === 'active' || m.effectiveStatus === 'ready'
+            ).length;
+            const isolatedCount = enrichedGemini.filter((m) => m.isIsolated).length;
+            const problemCount = enrichedGemini.filter((m) => m.hasProblem).length;
+            const unisolatedProblemCount = enrichedGemini.filter(
+              (m) => m.hasProblem && !m.isIsolated
+            ).length;
+            const totalCallsAll = enrichedGemini.reduce((acc, m) => acc + m.totalCalls, 0);
+            const totalErrorsAll = enrichedGemini.reduce((acc, m) => acc + m.errorCount, 0);
 
-            {aiConfig.geminiKeys.length === 0 ? (
-              <div className="py-10 text-center text-xs text-[var(--muted)]">
-                Chưa có API Key nào trong kho. Hãy dán danh sách key ở khung trên để bắt đầu.
+            const statusRank = (s: GeminiKeyItem['status']): number => {
+              switch (s) {
+                case 'invalid':
+                  return 0;
+                case 'isolated':
+                  return 1;
+                case 'quota_exhausted':
+                  return 2;
+                case 'ready':
+                  return 3;
+                case 'active':
+                  return 4;
+              }
+            };
+
+            const filteredGemini = enrichedGemini.filter((m) => {
+              if (geminiFilterMode === 'isolated') return m.isIsolated;
+              if (geminiFilterMode === 'errored') return m.hasProblem;
+              if (geminiFilterMode === 'healthy') {
+                return m.effectiveStatus === 'active' || m.effectiveStatus === 'ready';
+              }
+              return true;
+            });
+
+            const sortedGemini = [...filteredGemini].sort((a, b) => {
+              if (geminiSortMode === 'original') {
+                return a.origIndex - b.origIndex;
+              }
+              if (geminiSortMode === 'isolated_first') {
+                if (a.isIsolated !== b.isIsolated) return a.isIsolated ? -1 : 1;
+                if (b.errorCount !== a.errorCount) return b.errorCount - a.errorCount;
+                return statusRank(a.effectiveStatus) - statusRank(b.effectiveStatus);
+              }
+              if (geminiSortMode === 'calls_desc') {
+                if (b.totalCalls !== a.totalCalls) return b.totalCalls - a.totalCalls;
+                return b.errorCount - a.errorCount;
+              }
+              // Default: 'errors_desc' — keys with the most errors at the top
+              if (b.errorCount !== a.errorCount) return b.errorCount - a.errorCount;
+              const rankDiff = statusRank(a.effectiveStatus) - statusRank(b.effectiveStatus);
+              if (rankDiff !== 0) return rankDiff;
+              if (b.lastErrorAt !== a.lastErrorAt) return b.lastErrorAt - a.lastErrorAt;
+              if (b.totalCalls !== a.totalCalls) return b.totalCalls - a.totalCalls;
+              return a.origIndex - b.origIndex;
+            });
+
+            return (
+              <div className="rounded-xl border border-[var(--line)] overflow-hidden">
+                {/* Summary Strip */}
+                <div className="grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-[var(--line)] bg-[var(--page)]/80 border-b border-[var(--line)] text-xs">
+                  <div className="px-4 py-2.5 flex items-center justify-between sm:block">
+                    <div className="text-[10.5px] uppercase tracking-wider text-[var(--muted)]">Tổng Key</div>
+                    <div className="font-mono-code font-semibold text-sm text-[var(--ink)] tabular-nums">{totalKeys}</div>
+                  </div>
+                  <div className="px-4 py-2.5 flex items-center justify-between sm:block">
+                    <div className="text-[10.5px] uppercase tracking-wider text-[var(--muted)]">Khả dụng</div>
+                    <div className="font-mono-code font-semibold text-sm text-[var(--accent-text)] tabular-nums">{healthyCount}</div>
+                  </div>
+                  <div className="px-4 py-2.5 flex items-center justify-between sm:block">
+                    <div className="text-[10.5px] uppercase tracking-wider text-[var(--muted)]">Đang cô lập</div>
+                    <div className="font-mono-code font-semibold text-sm text-[#7C2D12] dark:text-[#FDBA74] tabular-nums">{isolatedCount}</div>
+                  </div>
+                  <div className="px-4 py-2.5 flex items-center justify-between sm:block">
+                    <div className="text-[10.5px] uppercase tracking-wider text-[var(--muted)]">Có lỗi / Quota</div>
+                    <div className="font-mono-code font-semibold text-sm text-[var(--bad)] tabular-nums">{problemCount}</div>
+                  </div>
+                  <div className="col-span-2 sm:col-span-1 px-4 py-2.5 flex items-center justify-between sm:block">
+                    <div className="text-[10.5px] uppercase tracking-wider text-[var(--muted)]">Tổng gọi / Lỗi</div>
+                    <div className="font-mono-code font-semibold text-sm tabular-nums text-[var(--ink)]">
+                      {totalCallsAll}
+                      <span className="text-[var(--muted)] font-normal"> / </span>
+                      <span className={totalErrorsAll > 0 ? 'text-[var(--bad)]' : 'text-[var(--muted)]'}>
+                        {totalErrorsAll}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Controls & Bulk Actions Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-[var(--card-2)] dark:bg-[#161A18] border-b border-[var(--line)]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold text-[var(--ink)] tabular-nums mr-1">
+                      Hàng đợi ({sortedGemini.length}/{totalKeys})
+                    </span>
+                    <div className="inline-flex rounded-lg border border-[var(--line)] bg-[var(--page)] p-0.5 text-[11px]">
+                      {(
+                        [
+                          { id: 'all', label: `Tất cả` },
+                          { id: 'errored', label: `Có lỗi (${problemCount})` },
+                          { id: 'isolated', label: `Cô lập (${isolatedCount})` },
+                          { id: 'healthy', label: `Sống (${healthyCount})` },
+                        ] as const
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setGeminiFilterMode(tab.id)}
+                          className={`px-2 py-1 rounded-md font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                            geminiFilterMode === tab.id
+                              ? 'bg-[var(--card)] text-[var(--ink)] shadow-sm'
+                              : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--muted)]">
+                      <ArrowUpDown className="w-3 h-3" />
+                      <select
+                        value={geminiSortMode}
+                        onChange={(e) =>
+                          setGeminiSortMode(
+                            e.target.value as 'errors_desc' | 'isolated_first' | 'calls_desc' | 'original'
+                          )
+                        }
+                        className="px-2 py-1 rounded-md border border-[var(--line)] bg-[var(--page)] text-[var(--ink)] text-[11px] cursor-pointer"
+                        aria-label="Sắp xếp danh sách Gemini API Key"
+                      >
+                        <option value="errors_desc">Lỗi nhiều nhất lên đầu</option>
+                        <option value="isolated_first">Đang cô lập lên đầu</option>
+                        <option value="calls_desc">Gọi nhiều nhất lên đầu</option>
+                        <option value="original">Thứ tự nhập gốc</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {unisolatedProblemCount > 0 && (
+                      <button
+                        type="button"
+                        disabled={vaultBusy}
+                        onClick={() => void handleIsolateErroredKeys('gemini')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-[#9A3412]/40 bg-[#9A3412]/10 text-[#9A3412] dark:text-[#FDBA74] hover:bg-[#9A3412]/15 cursor-pointer"
+                      >
+                        <ShieldAlert className="w-3 h-3" />
+                        <span>Cô lập key lỗi ({unisolatedProblemCount})</span>
+                      </button>
+                    )}
+                    {isolatedCount > 0 && !confirmDeleteIsolated && (
+                      <button
+                        type="button"
+                        disabled={vaultBusy}
+                        onClick={() => setConfirmDeleteIsolated(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-[var(--bad)]/40 text-[var(--bad)] hover:bg-[var(--bad)]/10 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Xóa cô lập ({isolatedCount})</span>
+                      </button>
+                    )}
+                    {confirmDeleteIsolated && (
+                      <span className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={vaultBusy}
+                          onClick={() => void handleDeleteIsolatedKeys('gemini')}
+                          className="px-2.5 py-1 text-[11px] font-semibold rounded bg-[var(--bad)] text-white cursor-pointer"
+                        >
+                          Xác nhận xóa {isolatedCount} key?
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteIsolated(false)}
+                          className="px-2 py-1 text-[11px] rounded border border-[var(--line-2)] text-[var(--muted)] cursor-pointer"
+                        >
+                          Hủy
+                        </button>
+                      </span>
+                    )}
+                    {totalErrorsAll > 0 && (
+                      <button
+                        type="button"
+                        disabled={vaultBusy}
+                        onClick={() => void handleResetAllKeyStats('gemini')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-[var(--line-2)] text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+                      >
+                        <Activity className="w-3 h-3" />
+                        <span>Xóa thống kê lỗi</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={vaultBusy}
+                      onClick={() => void handleResetAllKeys('gemini')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-[var(--line-2)] text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Khôi phục tất cả</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={vaultBusy}
+                      onClick={() => void handleDeleteExhaustedKeys('gemini')}
+                      className="px-2.5 py-1 text-[11px] font-medium rounded border border-[var(--line-2)] text-[#9A3412] dark:text-[#E07A5F] cursor-pointer"
+                    >
+                      Xóa key lỗi / quota
+                    </button>
+                  </div>
+                </div>
+
+                {totalKeys === 0 ? (
+                  <div className="py-10 text-center text-xs text-[var(--muted)]">
+                    Chưa có API Key nào trong kho. Hãy dán danh sách key ở khung trên để bắt đầu.
+                  </div>
+                ) : sortedGemini.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-[var(--muted)]">
+                    Không có Gemini API Key nào khớp bộ lọc hiện tại.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-[var(--line)] text-[var(--muted)]">
+                          <th className="py-2.5 px-3 w-10">#</th>
+                          <th className="py-2.5 px-3">API Key / Nhãn</th>
+                          <th className="py-2.5 px-3">Trạng thái</th>
+                          <th className="py-2.5 px-3 text-right">Gọi / Lỗi</th>
+                          <th className="py-2.5 px-3">Lỗi gần nhất / Lý do</th>
+                          <th className="py-2.5 px-3 text-right">Thao tác</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E5DFD3] dark:divide-[#242826]">
+                        {sortedGemini.map((m, idx) => {
+                          const { item } = m;
+                          const st = getKeyStatusLabel(m.effectiveStatus);
+                          const isEditing = editingKeyId === item.id;
+                          return (
+                            <React.Fragment key={item.id}>
+                              <tr
+                                className={
+                                  m.isIsolated
+                                    ? 'bg-[#9A3412]/[0.05] dark:bg-[#E07A5F]/[0.07]'
+                                    : m.errorCount > 0
+                                    ? 'bg-[#9A3412]/[0.025] dark:bg-[#E07A5F]/[0.035]'
+                                    : ''
+                                }
+                              >
+                                <td className="py-2.5 px-3 font-mono-code text-[var(--muted)] tabular-nums">
+                                  {idx + 1}
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-mono-code text-[var(--ink)]">{item.masked}</span>
+                                    {item.source === 'db' ? (
+                                      <span
+                                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9.5px] font-semibold bg-[#213a26]/10 text-[#213a26] dark:bg-[#8ec99a]/15 dark:text-[#8ec99a]"
+                                        title="Mã hóa AES-256 trong Database"
+                                      >
+                                        <Lock className="w-2.5 h-2.5" />
+                                        DB
+                                      </span>
+                                    ) : (
+                                      <span
+                                        className="inline-flex items-center px-1.5 py-0.5 rounded text-[9.5px] font-medium bg-[#9A3412]/10 text-[var(--bad)]"
+                                        title="Chỉ lưu cục bộ trình duyệt"
+                                      >
+                                        Local
+                                      </span>
+                                    )}
+                                  </div>
+                                  {item.label && (
+                                    <div className="text-[11px] text-[var(--muted)] mt-0.5 truncate max-w-[200px]">
+                                      {item.label}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 whitespace-nowrap">
+                                  <div className={`font-medium flex items-center gap-1 ${st.cls}`}>
+                                    {m.isIsolated && <ShieldAlert className="w-3.5 h-3.5 shrink-0" />}
+                                    <span>{st.text}</span>
+                                  </div>
+                                  {m.cooldownSec > 0 && (
+                                    <div className="text-[10.5px] font-mono-code text-[#9A3412] dark:text-[#FDBA74] tabular-nums mt-0.5">
+                                      Cooldown {m.cooldownSec}s
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono-code tabular-nums whitespace-nowrap">
+                                  <div className="text-[var(--ink)]">
+                                    <span>{m.totalCalls}</span>
+                                    <span className="text-[var(--muted)]"> gọi</span>
+                                  </div>
+                                  <div
+                                    className={`text-[11px] ${
+                                      m.errorCount > 0 ? 'text-[var(--bad)] font-semibold' : 'text-[var(--muted)]'
+                                    }`}
+                                  >
+                                    {m.errorCount} lỗi
+                                    {m.errorCount > 0 && (
+                                      <span className="font-normal"> ({m.errorRate}%)</span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-3 max-w-[260px]">
+                                  {m.isIsolated && m.isolatedReason ? (
+                                    <div
+                                      className="text-[11px] text-[#7C2D12] dark:text-[#FDBA74] truncate"
+                                      title={m.isolatedReason}
+                                    >
+                                      {m.isolatedReason}
+                                    </div>
+                                  ) : null}
+                                  {m.lastError ? (
+                                    <div
+                                      className="text-[11px] text-[var(--muted)] truncate"
+                                      title={m.lastError}
+                                    >
+                                      {m.lastError}
+                                    </div>
+                                  ) : !m.isIsolated ? (
+                                    <span className="text-[var(--muted)]">—</span>
+                                  ) : null}
+                                  {m.lastErrorAt > 0 && (
+                                    <div className="text-[10px] text-[var(--muted)]/80 mt-0.5">
+                                      Lỗi cuối: {formatRelativeTime(m.lastErrorAt)}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      disabled={vaultBusy}
+                                      onClick={() =>
+                                        void handleToggleIsolateKey(
+                                          'gemini',
+                                          item,
+                                          m.isIsolated,
+                                          m.lastError
+                                        )
+                                      }
+                                      className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border cursor-pointer transition-colors ${
+                                        m.isIsolated
+                                          ? 'border-[#213a26]/40 text-[#213a26] dark:border-[#8ec99a]/40 dark:text-[#8ec99a] hover:bg-[#213a26]/10'
+                                          : 'border-[#9A3412]/35 text-[#9A3412] dark:text-[#FDBA74] hover:bg-[#9A3412]/10'
+                                      }`}
+                                      title={
+                                        m.isIsolated
+                                          ? 'Bỏ cô lập để dùng lại key khi dịch'
+                                          : 'Cô lập để hệ thống tạm bỏ qua key này'
+                                      }
+                                    >
+                                      {m.isIsolated ? (
+                                        <ShieldCheck className="w-3 h-3" />
+                                      ) : (
+                                        <Ban className="w-3 h-3" />
+                                      )}
+                                      <span>{m.isIsolated ? 'Khôi phục' : 'Cô lập'}</span>
+                                    </button>
+                                    {!m.isIsolated && (
+                                      <button
+                                        type="button"
+                                        disabled={vaultBusy}
+                                        onClick={() => void handlePrioritizeKey('gemini', item)}
+                                        className="text-[11px] text-[var(--accent-text)] hover:underline cursor-pointer"
+                                      >
+                                        Ưu tiên
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={vaultBusy}
+                                      onClick={() =>
+                                        isEditing ? setEditingKeyId(null) : handleStartEditKey(item)
+                                      }
+                                      className="text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+                                      title="Sửa nhãn hoặc thay API Key"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={vaultBusy}
+                                      onClick={() => void handleDeleteSingleKey('gemini', item)}
+                                      className="text-[var(--muted)] hover:text-[var(--bad)] cursor-pointer"
+                                      title="Xóa key"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                              {isEditing && (
+                                <tr className="bg-[var(--page)]/90">
+                                  <td colSpan={6} className="px-4 py-3 border-t border-dashed border-[var(--line)]">
+                                    <div className="flex flex-wrap items-end gap-3">
+                                      <div className="min-w-[180px] flex-1">
+                                        <label className="block text-[10.5px] font-medium text-[var(--muted)] mb-1">
+                                          Nhãn / Ghi chú
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={editLabel}
+                                          onChange={(e) => setEditLabel(e.target.value)}
+                                          placeholder="VD: Key Gmail phụ #2"
+                                          maxLength={80}
+                                          className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)]"
+                                        />
+                                      </div>
+                                      <div className="min-w-[220px] flex-1">
+                                        <label className="block text-[10.5px] font-medium text-[var(--muted)] mb-1">
+                                          Thay API Key mới (bỏ trống nếu giữ nguyên)
+                                        </label>
+                                        <input
+                                          type="password"
+                                          value={editNewKey}
+                                          onChange={(e) => setEditNewKey(e.target.value)}
+                                          placeholder="AIza... (mã hóa trước khi lưu)"
+                                          className="w-full px-2.5 py-1.5 text-xs font-mono-code rounded-lg border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)]"
+                                        />
+                                      </div>
+                                      <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ink)] pb-1.5 cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          checked={editResetStats}
+                                          onChange={(e) => setEditResetStats(e.target.checked)}
+                                          className="rounded border-[var(--line-2)]"
+                                        />
+                                        <span>Đặt lại số lỗi về 0</span>
+                                      </label>
+                                      <div className="flex items-center gap-2 pb-0.5">
+                                        {m.errorCount > 0 && (
+                                          <button
+                                            type="button"
+                                            disabled={vaultBusy}
+                                            onClick={() => void handleResetSingleKeyStats('gemini', item)}
+                                            className="px-2.5 py-1.5 text-[11px] rounded-lg border border-[var(--line-2)] text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+                                          >
+                                            Xóa lỗi ngay
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditingKeyId(null)}
+                                          className="px-2.5 py-1.5 text-xs rounded-lg border border-[var(--line-2)] text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+                                        >
+                                          Hủy
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={vaultBusy}
+                                          onClick={() => void handleSaveEditKey('gemini', item)}
+                                          className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hi)] disabled:opacity-50 cursor-pointer"
+                                        >
+                                          Lưu thay đổi
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
-            ) : (
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-[var(--line)] text-[var(--muted)]">
-                    <th className="py-2.5 px-4">#</th>
-                    <th className="py-2.5 px-4">API Key</th>
-                    <th className="py-2.5 px-4">Lưu trữ</th>
-                    <th className="py-2.5 px-4">Trạng Thái</th>
-                    <th className="py-2.5 px-4 text-right">Đã gọi</th>
-                    <th className="py-2.5 px-4">Ghi chú</th>
-                    <th className="py-2.5 px-4 text-right">Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E5DFD3] dark:divide-[#242826]">
-                  {aiConfig.geminiKeys.map((item, idx) => {
-                    const st = getKeyStatusLabel(item.status);
-                    return (
-                      <tr key={item.id}>
-                        <td className="py-2.5 px-4 font-mono-code text-[#6B655E]">{idx + 1}</td>
-                        <td className="py-2.5 px-4 font-mono-code text-[var(--ink)]">
-                          {item.masked}
-                        </td>
-                        <td className="py-2.5 px-4">
-                          {item.source === 'db' ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#213a26]/10 text-[#213a26] dark:bg-[#8ec99a]/15 dark:text-[#8ec99a]">
-                              <Lock className="w-2.5 h-2.5" />
-                              Database
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#9A3412]/10 text-[var(--bad)]">
-                              Trình duyệt
-                            </span>
-                          )}
-                        </td>
-                        <td className={`py-2.5 px-4 font-medium ${st.cls}`}>{st.text}</td>
-                        <td className="py-2.5 px-4 text-right font-mono-code">
-                          {item.usageCount}
-                        </td>
-                        <td className="py-2.5 px-4 text-[var(--muted)] max-w-[200px] truncate">
-                          {item.lastError || '—'}
-                        </td>
-                        <td className="py-2.5 px-4 text-right space-x-2 whitespace-nowrap">
-                          <button
-                            type="button"
-                            disabled={vaultBusy}
-                            onClick={() => void handlePrioritizeKey('gemini', item)}
-                            className="text-[var(--accent-text)] hover:underline cursor-pointer"
-                          >
-                            Ưu tiên
-                          </button>
-                          <button
-                            type="button"
-                            disabled={vaultBusy}
-                            onClick={() => void handleDeleteSingleKey('gemini', item)}
-                            className="text-[#78716C] hover:text-[#9A3412] cursor-pointer"
-                            title="Xóa key"
-                          >
-                            <Trash2 className="w-3.5 h-3.5 inline" />
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
-          </div>
+            );
+          })()}
         </div>
       )}
 

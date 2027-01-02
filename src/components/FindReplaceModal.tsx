@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { Chapter, Novel } from '../types/xianxia';
 import { saveBulkEditSnapshot } from '../utils/snapshotStore';
+import { saveChapterRevisionSnapshot } from '../utils/chapterRevisions';
 
 export interface FindReplaceTheme {
   pageBg: string;
@@ -145,6 +146,7 @@ export const FindReplaceModal: React.FC<FindReplaceModalProps> = ({
   const [caseSensitive, setCaseSensitive] = useState(true);
   const [wholeWord, setWholeWord] = useState(false);
   const [confirmNovel, setConfirmNovel] = useState(false);
+  const [diffAcknowledged, setDiffAcknowledged] = useState(false);
   const [excludedIds, setExcludedIds] = useState<Set<string>>(new Set());
 
   const [fullChapters, setFullChapters] = useState<Chapter[] | null>(null);
@@ -220,6 +222,7 @@ export const FindReplaceModal: React.FC<FindReplaceModalProps> = ({
     setReplacement('');
     setTarget(initialTarget);
     setConfirmNovel(false);
+    setDiffAcknowledged(false);
     setExcludedIds(new Set());
     setIsApplying(false);
     void runHydration(false);
@@ -435,6 +438,22 @@ export const FindReplaceModal: React.FC<FindReplaceModalProps> = ({
         label: `Thay "${query}" → "${replacement}"`,
         previousTexts,
       });
+
+      if (target === 'translated') {
+        const snapshotTasks = workingChapters
+          .filter((ch) => Object.prototype.hasOwnProperty.call(previousTexts, ch.id))
+          .slice(0, 60)
+          .map((ch) =>
+            saveChapterRevisionSnapshot({
+              novelId: novel.id,
+              chapterId: ch.id,
+              title: ch.title,
+              translatedText: previousTexts[ch.id],
+              reason: 'bulk_replace',
+            })
+          );
+        void Promise.allSettled(snapshotTasks);
+      }
 
       onBatchUpdateChapters(novel.id, target, updates, workingChapters);
 
@@ -850,42 +869,80 @@ export const FindReplaceModal: React.FC<FindReplaceModalProps> = ({
             </button>
 
             {confirmNovel ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setConfirmNovel(false)}
-                  style={{ color: theme.muted }}
-                  className="px-2.5 py-1.5 rounded-lg text-xs hover:opacity-80 cursor-pointer"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="button"
-                  disabled={!canReplaceWholeNovel}
-                  onClick={() => void handleReplaceSelectedAcrossNovel()}
-                  style={{ backgroundColor: '#9A3412', color: '#FBF9F5' }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold hover:opacity-90 disabled:opacity-40 cursor-pointer tabular-nums"
-                >
-                  {isApplying && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  Xác nhận thay {selectedItems.length} chương ({selectedMatchesCount})
-                </button>
-              </>
+              <div className="w-full space-y-2 pt-2 border-t border-[var(--line)]/60">
+                <div className="p-2.5 rounded-lg border border-[#B45309]/40 bg-[#FEF3C7]/45 dark:bg-[#451A03]/25 text-[11px] space-y-1">
+                  <div className="font-semibold text-[#92400E] dark:text-[#FCD34D]">
+                    Xem trước Diff (trước → sau) trên {selectedItems.length} chương ({selectedMatchesCount} vị trí):
+                  </div>
+                  {selectedItems.slice(0, 3).map((it) =>
+                    it.snippet ? (
+                      <div key={it.chapter.id} className="truncate font-mono-code text-[10.5px]">
+                        <span className="text-[var(--muted)]">[{it.chapter.number}]</span>{' '}
+                        <span>{it.snippet.before}</span>
+                        <del className="px-0.5 rounded bg-red-500/20 text-red-700 dark:text-red-300">
+                          {it.snippet.match}
+                        </del>
+                        <span className="mx-0.5">→</span>
+                        <ins className="no-underline px-0.5 rounded bg-emerald-500/20 text-emerald-800 dark:text-emerald-300">
+                          {replacement || '(xóa)'}
+                        </ins>
+                        <span>{it.snippet.after}</span>
+                      </div>
+                    ) : null
+                  )}
+                  <label className="inline-flex items-center gap-1.5 pt-1 text-[11px] text-[var(--ink)] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={diffAcknowledged}
+                      onChange={(e) => setDiffAcknowledged(e.target.checked)}
+                      className="rounded accent-[#9A3412]"
+                    />
+                    <span>Tôi đã xem trước thay đổi Diff (hệ thống tự lưu bản gốc để hoàn tác từng chương)</span>
+                  </label>
+                </div>
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmNovel(false);
+                      setDiffAcknowledged(false);
+                    }}
+                    style={{ color: theme.muted }}
+                    className="px-2.5 py-1.5 rounded-lg text-xs hover:opacity-80 cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canReplaceWholeNovel || !diffAcknowledged}
+                    onClick={() => void handleReplaceSelectedAcrossNovel()}
+                    style={{ backgroundColor: '#9A3412', color: '#FBF9F5' }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold hover:opacity-90 disabled:opacity-40 cursor-pointer tabular-nums"
+                  >
+                    {isApplying && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    Thực thi thay {selectedItems.length} chương ({selectedMatchesCount})
+                  </button>
+                </div>
+              </div>
             ) : (
               <button
                 type="button"
                 disabled={!canReplaceWholeNovel}
-                onClick={() => setConfirmNovel(true)}
+                onClick={() => {
+                  setDiffAcknowledged(false);
+                  setConfirmNovel(true);
+                }}
                 style={{ backgroundColor: theme.accent, color: theme.accentText }}
                 className="px-3 py-1.5 rounded-lg text-xs font-semibold hover:opacity-90 disabled:opacity-40 cursor-pointer tabular-nums"
                 title={
                   hydrationState !== 'ready'
                     ? 'Đang chờ tải đủ 100% chương trước khi thay toàn truyện'
-                    : 'Thay thế tất cả chương đã chọn'
+                    : 'Xem trước thay đổi Diff trước khi thực thi'
                 }
               >
                 {hydrationState === 'loading'
                   ? 'Đang tải chương…'
-                  : `Thay cả truyện (${selectedMatchesCount})`}
+                  : `Xem trước Diff (${selectedMatchesCount})`}
               </button>
             )}
           </div>

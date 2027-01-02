@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -9,6 +9,11 @@ import {
   X,
 } from 'lucide-react';
 import type { AIConfig, GlossaryEntry, Novel } from '../types/xianxia';
+import {
+  computeBackupDiff,
+  computeLibraryMetrics,
+  formatSyncTime,
+} from '../utils/novelMetrics';
 import {
   applyWorkspaceBackupToStorage,
   createWorkspaceBackupPayload,
@@ -47,13 +52,45 @@ export const WorkspaceBackupModal: React.FC<WorkspaceBackupModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [cloudStats, setCloudStats] = useState<{
+    novelCount: number;
+    totalChapters: number;
+    totalTranslated: number;
+    updatedAt: number;
+  } | null>(null);
+  const [diffAcknowledged, setDiffAcknowledged] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    fetch('/api/stats/summary')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!active || !d?.ok) return;
+        setCloudStats({
+          novelCount: Number(d.novelCount || 0),
+          totalChapters: Number(d.totalChapters || 0),
+          totalTranslated: Number(d.totalTranslated || 0),
+          updatedAt: Number(d.updatedAt || Date.now()),
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isOpen]);
+
+  const localMetrics = useMemo(() => computeLibraryMetrics(novels), [novels]);
+  const backupDiff = useMemo(
+    () => (preview ? computeBackupDiff(novels, preview.payload.data.novels || []) : null),
+    [novels, preview]
+  );
+
   if (!isOpen) return null;
 
-  const totalChapters = novels.reduce((acc, n) => acc + n.chapters.length, 0);
-  const totalTranslated = novels.reduce(
-    (acc, n) => acc + n.chapters.filter((c) => c.translatedText.trim().length > 0).length,
-    0
-  );
+  const totalChapters = localMetrics.totalChapters;
+  const totalTranslated = localMetrics.totalTranslated;
+  const lastSyncTs = novels.reduce((max, n) => Math.max(max, n.lastSyncedAt || 0), 0);
 
   const handleExportBackup = () => {
     setErrorMsg(null);
@@ -89,8 +126,10 @@ export const WorkspaceBackupModal: React.FC<WorkspaceBackupModalProps> = ({
       const text = await file.text();
       const parsed = parseWorkspaceBackupJson(text);
       setPreview(parsed);
+      setDiffAcknowledged(false);
     } catch (err) {
       setPreview(null);
+      setDiffAcknowledged(false);
       setErrorMsg(err instanceof Error ? err.message : 'Không thể đọc tệp sao lưu JSON.');
     }
   };
@@ -155,23 +194,34 @@ export const WorkspaceBackupModal: React.FC<WorkspaceBackupModalProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
               <div className="px-3 py-2 rounded border border-[var(--line)] bg-[var(--card)]">
-                <div className="text-[11px] text-[#666058] dark:text-[#9D978E]">Tác phẩm</div>
-                <div className="font-display text-xl font-semibold text-[var(--ink)] tabular-nums">
-                  {novels.length} bộ
+                <div className="text-[11px] text-[#666058] dark:text-[#9D978E]">Máy này (Local)</div>
+                <div className="font-display text-lg font-semibold text-[var(--accent-text)] tabular-nums">
+                  {totalTranslated.toLocaleString('vi-VN')}/{totalChapters.toLocaleString('vi-VN')} đã dịch
+                </div>
+                <div className="text-[10.5px] text-[var(--muted)] tabular-nums">
+                  {novels.length} bộ · Chờ dịch: {localMetrics.pending.toLocaleString('vi-VN')}
                 </div>
               </div>
               <div className="px-3 py-2 rounded border border-[var(--line)] bg-[var(--card)]">
-                <div className="text-[11px] text-[#666058] dark:text-[#9D978E]">Chương truyện</div>
-                <div className="font-display text-xl font-semibold text-[var(--accent-text)] tabular-nums">
-                  {totalTranslated}/{totalChapters} đã dịch
+                <div className="text-[11px] text-[#666058] dark:text-[#9D978E]">Cloud (Supabase)</div>
+                <div className="font-display text-lg font-semibold text-[var(--ink)] tabular-nums">
+                  {cloudStats
+                    ? `${cloudStats.totalTranslated.toLocaleString('vi-VN')}/${cloudStats.totalChapters.toLocaleString('vi-VN')} đã dịch`
+                    : 'Chưa kết nối'}
+                </div>
+                <div className="text-[10.5px] text-[var(--muted)] tabular-nums">
+                  {cloudStats ? `${cloudStats.novelCount} bộ` : 'Chỉ dùng dữ liệu máy này'} · Sync: {formatSyncTime(lastSyncTs)}
                 </div>
               </div>
               <div className="px-3 py-2 rounded border border-[var(--line)] bg-[var(--card)]">
                 <div className="text-[11px] text-[#666058] dark:text-[#9D978E]">Từ điển</div>
-                <div className="font-display text-xl font-semibold text-[var(--ink)] tabular-nums">
-                  {glossary.length} mục
+                <div className="font-display text-lg font-semibold text-[var(--ink)] tabular-nums">
+                  {glossary.length.toLocaleString('vi-VN')} mục
+                </div>
+                <div className="text-[10.5px] text-[var(--muted)]">
+                  Cập nhật: {formatSyncTime(localMetrics.updatedAt)}
                 </div>
               </div>
             </div>
@@ -306,18 +356,57 @@ export const WorkspaceBackupModal: React.FC<WorkspaceBackupModalProps> = ({
                   </label>
                 </div>
 
+                {backupDiff && (
+                  <div className="p-3 rounded-md border border-[var(--line)] bg-[var(--page)]/80 space-y-1.5 text-xs">
+                    <div className="font-semibold text-[var(--ink)]">
+                      Xem trước thay đổi (Diff trước khi khôi phục):
+                    </div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums text-[11.5px]">
+                      <span className="text-[var(--accent-text)]">
+                        +{backupDiff.addedNovels} truyện mới / +{backupDiff.addedChapters} chương mới
+                      </span>
+                      <span className={backupDiff.overwrittenChapters > 0 ? 'text-[var(--bad)] font-medium' : 'text-[var(--muted)]'}>
+                        {backupDiff.overwrittenChapters} chương sẽ bị ghi đè
+                      </span>
+                      <span className="text-[var(--muted)]">
+                        {backupDiff.keptChapters} chương giống hệt
+                      </span>
+                    </div>
+                    {backupDiff.previewTitles.length > 0 && (
+                      <ul className="text-[11px] text-[var(--muted)] space-y-0.5 pt-1">
+                        {backupDiff.previewTitles.map((line, i) => (
+                          <li key={i} className="truncate">{line}</li>
+                        ))}
+                      </ul>
+                    )}
+                    <label className="flex items-center gap-2 pt-1.5 text-[11.5px] text-[var(--ink)] cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={diffAcknowledged}
+                        onChange={(e) => setDiffAcknowledged(e.target.checked)}
+                        className="rounded accent-[var(--accent)]"
+                      />
+                      <span>Tôi đã kiểm tra diff và xác nhận khôi phục dữ liệu.</span>
+                    </label>
+                  </div>
+                )}
+
                 <div className="flex items-center justify-end gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => setPreview(null)}
+                    onClick={() => {
+                      setPreview(null);
+                      setDiffAcknowledged(false);
+                    }}
                     className="px-3 py-1.5 text-xs rounded-md border border-[var(--line-2)] text-[#666058] dark:text-[#9D978E] cursor-pointer"
                   >
                     Hủy tệp này
                   </button>
                   <button
                     type="button"
+                    disabled={!diffAcknowledged}
                     onClick={handleConfirmRestore}
-                    className={`px-4 py-1.5 text-xs font-medium rounded-md text-[var(--accent-ink)] cursor-pointer ${
+                    className={`px-4 py-1.5 text-xs font-medium rounded-md text-[var(--accent-ink)] disabled:opacity-40 cursor-pointer ${
                       restoreMode === 'overwrite'
                         ? 'bg-[#9A3412] hover:bg-[#7C2D12] dark:bg-[#E07A5F] '
                         : 'bg-[#2C5E4F] hover:bg-[#234C40] dark:bg-[#5B9A84] '

@@ -380,7 +380,9 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
   );
   const exhaustedGeminiKeyCount = useMemo(
     () =>
-      (aiConfig.geminiKeys || []).filter((k) => k.status === 'quota_exhausted').length,
+      (aiConfig.geminiKeys || []).filter(
+        (k) => k.status === 'quota_exhausted' || k.status === 'isolated' || k.status === 'invalid'
+      ).length,
     [aiConfig.geminiKeys]
   );
   const geminiMaskedKeys = useMemo(
@@ -2886,6 +2888,9 @@ const BatchTranslateViewInner: React.FC<BatchTranslateViewProps> = ({
 
   return (
     <div className="mx-auto max-w-[1440px] px-4 sm:px-7 py-6 sm:py-8 space-y-6">
+      <div className="md:hidden rounded-xl border border-[var(--line)] bg-[var(--card-2)]/75 px-3.5 py-2.5 text-xs text-[var(--muted)]">
+        Cấu hình dịch hàng loạt nâng cao khuyên dùng trên máy tính để dễ theo dõi song song nhiều chương.
+      </div>
       {hydratingNovelId === novel.id && (
         <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-[12px] border border-[var(--accent)]/30 bg-[var(--accent)]/8 text-xs font-medium text-[var(--ink)] tabular-nums">
           <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-text)] shrink-0" />

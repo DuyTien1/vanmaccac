@@ -6,7 +6,9 @@ export type QAIssueType =
   | 'prompt_leak'
   | 'glossary_drift'
   | 'duplicate_para'
-  | 'empty_translation';
+  | 'empty_translation'
+  | 'leftover_hanzi'
+  | 'stray_brackets';
 
 export interface QAIssue {
   id: string;
@@ -60,6 +62,8 @@ export function scanChaptersQA(
     glossary_drift: 0,
     duplicate_para: 0,
     empty_translation: 0,
+    leftover_hanzi: 0,
+    stray_brackets: 0,
   };
 
   // Pre-filter glossary to meaningful entries with Hanzi >= 2 chars (avoid noisy 1-char hits)
@@ -190,6 +194,35 @@ export function scanChaptersQA(
         });
       }
     }
+
+    // 5. Leftover Hanzi characters in Vietnamese translation
+    const hanziMatches = trans.match(/[\u4E00-\u9FFF\u3400-\u4DBF]/g);
+    if (hanziMatches && hanziMatches.length > 0) {
+      const sample = Array.from(new Set(hanziMatches)).slice(0, 8).join('');
+      pushIssue({
+        id: `qa-hanzi-${ch.id}`,
+        type: 'leftover_hanzi',
+        severity: hanziMatches.length >= 5 ? 'high' : 'medium',
+        chapterId: ch.id,
+        chapterNumber: ch.number,
+        chapterTitle: ch.title,
+        summary: `Còn sót ${hanziMatches.length} Hán tự trong bản dịch (${sample}).`,
+      });
+    }
+
+    // 6. Stray CJK brackets left untranslated (「」『』【】)
+    const bracketMatches = trans.match(/[「」『』【】]/g);
+    if (bracketMatches && bracketMatches.length > 0) {
+      pushIssue({
+        id: `qa-brack-${ch.id}`,
+        type: 'stray_brackets',
+        severity: 'medium',
+        chapterId: ch.id,
+        chapterNumber: ch.number,
+        chapterTitle: ch.title,
+        summary: `Phát hiện ${bracketMatches.length} dấu ngoặc tiếng Trung sót (「」/『』/【】).`,
+      });
+    }
   }
 
   return {
@@ -206,4 +239,28 @@ export const QA_TYPE_LABELS: Record<QAIssueType, string> = {
   glossary_drift: 'Lệch từ điển',
   duplicate_para: 'Đoạn lặp',
   empty_translation: 'Chưa dịch',
+  leftover_hanzi: 'Sót Hán tự',
+  stray_brackets: 'Ngoặc 「」/【】 sót',
 };
+
+export function evaluateChapterQA(
+  chapter: Chapter,
+  effectiveGlossary: GlossaryEntry[]
+): {
+  qaFlags: string[];
+  qaSeverity: 'none' | 'medium' | 'high';
+  qaScannedAt: number;
+  issues: QAIssue[];
+} {
+  const report = scanChaptersQA([chapter], effectiveGlossary, { maxIssues: 20 });
+  const qaFlags = Array.from(new Set(report.issues.map((i) => i.type)));
+  const hasHigh = report.issues.some((i) => i.severity === 'high');
+  const qaSeverity: 'none' | 'medium' | 'high' =
+    report.issues.length === 0 ? 'none' : hasHigh ? 'high' : 'medium';
+  return {
+    qaFlags,
+    qaSeverity,
+    qaScannedAt: Date.now(),
+    issues: report.issues,
+  };
+}

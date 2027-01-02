@@ -10,6 +10,7 @@ import {
 } from './_aiHandlers.ts';
 import {
   handleAdminLoginRequest,
+  handleAdminSecurityRequest,
   handleAdminSetupRequest,
   handleAdminStatusRequest,
   handleAdminUsersRequest,
@@ -19,6 +20,8 @@ import { handleJobQueueRequest } from './_jobQueue.ts';
 import { handleNovelSyncRequest } from './_novelSync.ts';
 import { handlePublicCatalogRequest } from './_publicCatalog.ts';
 import { handleReaderProgressRequest } from './_readerProgress.ts';
+import { handleNovelStatsRequest, handleStatsSummaryRequest } from './_stats.ts';
+import { handleSitemapRequest } from './_sitemap.ts';
 
 export interface UnifiedApiRequest extends ApiRequestLike {
   originalUrl?: string;
@@ -36,6 +39,7 @@ const API_ROUTES: Record<string, RouteHandler> = {
   'admin/setup': handleAdminSetupRequest,
   'admin/login': handleAdminLoginRequest,
   'admin/users': handleAdminUsersRequest,
+  'admin/security': handleAdminSecurityRequest,
   'ai/gemini': handleGeminiRequest,
   'ai/xingchi': handleXingchiRequest,
   'ai/xingchi/models': handleXingchiModelsRequest,
@@ -46,6 +50,9 @@ const API_ROUTES: Record<string, RouteHandler> = {
   'novels/sync': handleNovelSyncRequest,
   'public/catalog': handlePublicCatalogRequest,
   'reader/progress': handleReaderProgressRequest,
+  'stats/summary': handleStatsSummaryRequest,
+  'novels/stats': handleNovelStatsRequest,
+  'sitemap': handleSitemapRequest,
 };
 
 interface RateLimitRule {
@@ -57,9 +64,11 @@ const RATE_LIMIT_RULES: Record<string, RateLimitRule> = {
   'admin/login': { max: 12, windowMs: 60_000 },
   'admin/setup': { max: 8, windowMs: 60_000 },
   'admin/users': { max: 40, windowMs: 60_000 },
+  'admin/security': { max: 40, windowMs: 60_000 },
   'ai/keys': { max: 30, windowMs: 60_000 },
   'reader/progress': { max: 90, windowMs: 60_000 },
   'public/catalog': { max: 180, windowMs: 60_000 },
+  'sitemap': { max: 60, windowMs: 60_000 },
 };
 
 interface RateBucket {

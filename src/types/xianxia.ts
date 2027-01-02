@@ -43,15 +43,27 @@ export interface NovelTranslationProfile {
   autoRepairLeftover: boolean;
 }
 
+export type ChapterWorkflowStatus = 'raw' | 'translated' | 'reviewed' | 'approved';
+export type ChapterQaSeverity = 'none' | 'medium' | 'high';
+
 export interface Chapter {
   id: string;
   number: number;
+  subPart?: string;
   title: string;
   rawText: string;
   translatedText: string;
   rawChapterId?: number;
   sourceUrl?: string;
   updatedAt: number;
+  /** Workflow status: raw -> translated -> reviewed -> approved */
+  status?: ChapterWorkflowStatus;
+  /** Automated post-translation QA metadata */
+  qaFlags?: string[];
+  qaSeverity?: ChapterQaSeverity;
+  qaScannedAt?: number;
+  /** Soft-delete timestamp for 30-day Trash */
+  deletedAt?: number | null;
   /** Lazy-loading metadata: server-computed flags when body text hasn't been fetched yet */
   hasRaw?: boolean;
   hasTranslated?: boolean;
@@ -168,10 +180,15 @@ export interface GeminiKeyItem {
   /** Chỉ tồn tại tạm ở localStorage trước khi di chuyển lên Database; luôn rỗng với key đã lưu trong DB */
   key?: string;
   masked: string;
-  status: 'ready' | 'active' | 'quota_exhausted' | 'invalid';
+  status: 'ready' | 'active' | 'quota_exhausted' | 'invalid' | 'isolated';
   usageCount: number;
+  errorCount?: number;
+  totalCalls?: number;
   lastError?: string;
+  lastErrorAt?: number;
   lastUsedAt?: number;
+  isolatedAt?: number;
+  isolatedReason?: string;
   createdAt?: number;
   label?: string;
   source?: 'db' | 'local';

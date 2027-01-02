@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { History, RotateCcw, X } from 'lucide-react';
 import {
   formatRevisionReason,
@@ -11,8 +11,62 @@ interface ChapterRevisionsModalProps {
   novelId: string;
   chapterId: string;
   chapterTitle: string;
+  currentText?: string;
   onClose: () => void;
   onRestore: (record: ChapterRevisionRecord) => void;
+}
+
+interface DiffLine {
+  kind: 'same' | 'removed' | 'added';
+  text: string;
+}
+
+function computeSimpleLineDiff(beforeText: string, afterText: string): {
+  lines: DiffLine[];
+  added: number;
+  removed: number;
+} {
+  const beforeLines = beforeText.split(/\r?\n/);
+  const afterLines = afterText.split(/\r?\n/);
+  const maxLen = Math.min(240, Math.max(beforeLines.length, afterLines.length));
+  const lines: DiffLine[] = [];
+  let added = 0;
+  let removed = 0;
+  let i = 0;
+  let j = 0;
+
+  while ((i < beforeLines.length || j < afterLines.length) && lines.length < maxLen) {
+    const b = beforeLines[i];
+    const a = afterLines[j];
+    if (b === a) {
+      if (typeof b === 'string') {
+        lines.push({ kind: 'same', text: b });
+      }
+      i++;
+      j++;
+    } else if (typeof b === 'string' && typeof a === 'string' && beforeLines[i + 1] === a) {
+      lines.push({ kind: 'removed', text: b });
+      removed++;
+      i++;
+    } else if (typeof a === 'string' && typeof b === 'string' && afterLines[j + 1] === b) {
+      lines.push({ kind: 'added', text: a });
+      added++;
+      j++;
+    } else {
+      if (typeof b === 'string') {
+        lines.push({ kind: 'removed', text: b });
+        removed++;
+        i++;
+      }
+      if (typeof a === 'string' && lines.length < maxLen) {
+        lines.push({ kind: 'added', text: a });
+        added++;
+        j++;
+      }
+    }
+  }
+
+  return { lines, added, removed };
 }
 
 export const ChapterRevisionsModal: React.FC<ChapterRevisionsModalProps> = ({
@@ -20,17 +74,20 @@ export const ChapterRevisionsModal: React.FC<ChapterRevisionsModalProps> = ({
   novelId,
   chapterId,
   chapterTitle,
+  currentText,
   onClose,
   onRestore,
 }) => {
   const [records, setRecords] = useState<ChapterRevisionRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'preview' | 'diff'>('preview');
 
   useEffect(() => {
     if (!isOpen || !novelId || !chapterId) return;
     let active = true;
     setLoading(true);
+    setViewMode(typeof currentText === 'string' ? 'diff' : 'preview');
     void listChapterRevisions(novelId, chapterId).then((items) => {
       if (!active) return;
       setRecords(items);
@@ -40,11 +97,17 @@ export const ChapterRevisionsModal: React.FC<ChapterRevisionsModalProps> = ({
     return () => {
       active = false;
     };
-  }, [isOpen, novelId, chapterId]);
-
-  if (!isOpen) return null;
+  }, [isOpen, novelId, chapterId, currentText]);
 
   const selected = records.find((r) => r.id === selectedId) || records[0] || null;
+
+  const diffResult = useMemo(() => {
+    if (!selected || typeof currentText !== 'string') return null;
+    // Compare current version -> restoring to selected snapshot
+    return computeSimpleLineDiff(currentText, selected.translatedText);
+  }, [selected, currentText]);
+
+  if (!isOpen) return null;
 
   return (
     <div
@@ -55,7 +118,7 @@ export const ChapterRevisionsModal: React.FC<ChapterRevisionsModalProps> = ({
       aria-label="Lịch sử bản lưu chương"
     >
       <div
-        className="w-full max-w-3xl max-h-[85vh] rounded-2xl border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-4xl max-h-[86vh] rounded-2xl border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-4 border-b border-[var(--line)] flex items-center justify-between gap-3">
@@ -90,7 +153,7 @@ export const ChapterRevisionsModal: React.FC<ChapterRevisionsModalProps> = ({
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-              <div className="md:col-span-5 space-y-2">
+              <div className="md:col-span-4 space-y-2">
                 {records.map((rec) => {
                   const isActive = selected?.id === rec.id;
                   const charCount = rec.translatedText.trim().length;
@@ -117,13 +180,79 @@ export const ChapterRevisionsModal: React.FC<ChapterRevisionsModalProps> = ({
                 })}
               </div>
 
-              <div className="md:col-span-7 flex flex-col gap-3 min-w-0">
+              <div className="md:col-span-8 flex flex-col gap-3 min-w-0">
                 {selected && (
                   <>
-                    <div className="rounded-xl border border-[var(--line)] bg-[var(--page)] p-3.5 max-h-[42vh] overflow-y-auto text-xs leading-relaxed whitespace-pre-wrap text-[var(--ink-2)]">
-                      {selected.translatedText.slice(0, 3500)}
-                      {selected.translatedText.length > 3500 ? '\n\n… (xem trước 3.500 ký tự đầu)' : ''}
-                    </div>
+                    {diffResult && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="inline-flex items-center p-0.5 rounded-lg border border-[var(--line)] bg-[var(--card-2)]">
+                          <button
+                            type="button"
+                            onClick={() => setViewMode('diff')}
+                            className={`h-7 px-3 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                              viewMode === 'diff'
+                                ? 'bg-[var(--card)] text-[var(--ink)] shadow-xs'
+                                : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                            }`}
+                          >
+                            So sánh Diff
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setViewMode('preview')}
+                            className={`h-7 px-3 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                              viewMode === 'preview'
+                                ? 'bg-[var(--card)] text-[var(--ink)] shadow-xs'
+                                : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                            }`}
+                          >
+                            Nội dung bản lưu
+                          </button>
+                        </div>
+                        <div className="text-[11px] tabular-nums flex items-center gap-2.5 text-[var(--muted)]">
+                          <span className="text-[var(--bad)] font-medium">
+                            -{diffResult.removed} dòng hiện tại
+                          </span>
+                          <span className="text-[var(--good)] font-medium">
+                            +{diffResult.added} dòng khôi phục
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {viewMode === 'diff' && diffResult ? (
+                      <div className="rounded-xl border border-[var(--line)] bg-[var(--page)] p-2 max-h-[46vh] overflow-y-auto text-xs font-mono-code leading-relaxed space-y-0.5">
+                        {diffResult.added === 0 && diffResult.removed === 0 ? (
+                          <p className="p-3 text-center text-[var(--muted)]">
+                            Bản lưu này trùng khớp hoàn toàn với nội dung hiện tại.
+                          </p>
+                        ) : (
+                          diffResult.lines.map((line, idx) => (
+                            <div
+                              key={idx}
+                              className={`px-2.5 py-0.5 rounded whitespace-pre-wrap break-words ${
+                                line.kind === 'removed'
+                                  ? 'bg-[var(--bad)]/12 text-[var(--bad)]'
+                                  : line.kind === 'added'
+                                  ? 'bg-[var(--good)]/12 text-[var(--good)]'
+                                  : 'text-[var(--ink-2)] opacity-80'
+                              }`}
+                            >
+                              <span className="inline-block w-4 select-none opacity-75">
+                                {line.kind === 'removed' ? '-' : line.kind === 'added' ? '+' : ' '}
+                              </span>
+                              {line.text || ' '}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border border-[var(--line)] bg-[var(--page)] p-3.5 max-h-[46vh] overflow-y-auto text-xs leading-relaxed whitespace-pre-wrap text-[var(--ink-2)]">
+                        {selected.translatedText.slice(0, 4500)}
+                        {selected.translatedText.length > 4500 ? '\n\n… (xem trước 4.500 ký tự đầu)' : ''}
+                      </div>
+                    )}
+
                     <div className="flex items-center justify-end gap-2">
                       <button
                         type="button"

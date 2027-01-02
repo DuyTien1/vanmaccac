@@ -19,6 +19,7 @@ import {
   ALL_ADMIN_PERMISSIONS,
   sanitizeAdminPermissions,
 } from '../types/permissions';
+import { AdminSecuritySubPanel } from './AdminSecuritySubPanel';
 
 interface AdminUserRow {
   id: string;
@@ -202,8 +203,8 @@ export const AdminUsersPanel: React.FC = () => {
       );
       return;
     }
-    if (newPassword.length < 6) {
-      setErrorMsg('Mật khẩu cần tối thiểu 6 ký tự.');
+    if (newPassword.length < 12) {
+      setErrorMsg('Mật khẩu cần tối thiểu 12 ký tự.');
       return;
     }
     if (newPassword !== newConfirmPassword) {
@@ -237,8 +238,8 @@ export const AdminUsersPanel: React.FC = () => {
   const handleResetPassword = async (id: string, username: string) => {
     setNotice(null);
     setErrorMsg(null);
-    if (resetPassword.length < 6) {
-      setErrorMsg('Mật khẩu mới cần tối thiểu 6 ký tự.');
+    if (resetPassword.length < 12) {
+      setErrorMsg('Mật khẩu mới cần tối thiểu 12 ký tự.');
       return;
     }
     setBusy(true);
@@ -729,7 +730,7 @@ export const AdminUsersPanel: React.FC = () => {
                                   type="password"
                                   value={resetPassword}
                                   onChange={(e) => setResetPassword(e.target.value)}
-                                  placeholder="Tối thiểu 6 ký tự"
+                                  placeholder="Tối thiểu 12 ký tự"
                                   autoComplete="new-password"
                                   className="px-3 py-1.5 text-xs rounded border border-[var(--line-2)] bg-[var(--page)]"
                                 />
@@ -764,6 +765,8 @@ export const AdminUsersPanel: React.FC = () => {
           )}
         </div>
       )}
+
+      <AdminSecuritySubPanel />
     </div>
   );
 };

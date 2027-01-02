@@ -10,7 +10,7 @@ import { classifyGeminiError, classifyXingchiErrorDetailed } from './_aiErrors.t
 
 export type VaultProvider = 'gemini' | 'xingchi';
 export type SettingsProvider = VaultProvider | 'index_translate' | 'free_openai';
-export type VaultKeyStatus = 'active' | 'ready' | 'quota_exhausted' | 'invalid';
+export type VaultKeyStatus = 'active' | 'ready' | 'quota_exhausted' | 'invalid' | 'isolated';
 
 export interface VaultRequestLike {
   method?: string;
@@ -32,8 +32,13 @@ export interface VaultKeyPublic {
   masked: string;
   status: VaultKeyStatus;
   usageCount: number;
+  errorCount: number;
+  totalCalls: number;
   lastError?: string;
+  lastErrorAt?: number;
   lastUsedAt?: number;
+  isolatedAt?: number;
+  isolatedReason?: string;
   createdAt: number;
   source: 'db';
 }
@@ -102,8 +107,12 @@ interface DbKeyRow {
   encrypted_key?: string;
   status: VaultKeyStatus;
   usage_count: number | null;
+  error_count?: number | null;
   last_error: string | null;
+  last_error_at?: number | string | null;
   last_used_at: number | string | null;
+  isolated_at?: number | string | null;
+  isolated_reason?: string | null;
   created_at: number | string | null;
 }
 
@@ -212,13 +221,31 @@ async function ensureVaultSchemaPg(pool: Pool): Promise<void> {
         masked text not null,
         encrypted_key text not null,
         key_fingerprint text not null,
-        status text not null default 'ready' check (status in ('active', 'ready', 'quota_exhausted', 'invalid')),
+        status text not null default 'ready' check (status in ('active', 'ready', 'quota_exhausted', 'invalid', 'isolated')),
         usage_count integer not null default 0,
+        error_count integer not null default 0,
         last_error text,
+        last_error_at bigint,
         last_used_at bigint,
+        isolated_at bigint,
+        isolated_reason text,
         created_at bigint not null default (extract(epoch from now()) * 1000)::bigint,
         updated_at bigint not null default (extract(epoch from now()) * 1000)::bigint
       );
+
+      alter table public.ai_provider_keys
+        add column if not exists error_count integer not null default 0;
+      alter table public.ai_provider_keys
+        add column if not exists last_error_at bigint;
+      alter table public.ai_provider_keys
+        add column if not exists isolated_at bigint;
+      alter table public.ai_provider_keys
+        add column if not exists isolated_reason text;
+      alter table public.ai_provider_keys
+        drop constraint if exists ai_provider_keys_status_check;
+      alter table public.ai_provider_keys
+        add constraint ai_provider_keys_status_check
+        check (status in ('active', 'ready', 'quota_exhausted', 'invalid', 'isolated'));
 
       create unique index if not exists idx_ai_provider_keys_fingerprint
         on public.ai_provider_keys (provider, key_fingerprint);
@@ -421,16 +448,42 @@ function parseJsonBody<T extends Record<string, unknown>>(req: VaultRequestLike)
   return {} as T;
 }
 
+function isUuidLike(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+function isConstraintOrColumnError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const msg = (err.message || '').toLowerCase();
+  return (
+    err.code === '42703' ||
+    err.code === '23514' ||
+    err.code === 'PGRST204' ||
+    msg.includes('error_count') ||
+    msg.includes('last_error_at') ||
+    msg.includes('isolated_at') ||
+    msg.includes('isolated_reason') ||
+    msg.includes('check constraint')
+  );
+}
+
 function toPublicKey(row: DbKeyRow): VaultKeyPublic {
+  const usageCount = Number(row.usage_count ?? 0);
+  const errorCount = Number(row.error_count ?? 0);
   return {
     id: row.id,
     provider: row.provider,
     label: row.label || '',
     masked: row.masked,
     status: row.status,
-    usageCount: Number(row.usage_count ?? 0),
+    usageCount,
+    errorCount,
+    totalCalls: usageCount + errorCount,
     lastError: row.last_error || undefined,
+    lastErrorAt: row.last_error_at ? Number(row.last_error_at) : undefined,
     lastUsedAt: row.last_used_at ? Number(row.last_used_at) : undefined,
+    isolatedAt: row.isolated_at ? Number(row.isolated_at) : undefined,
+    isolatedReason: row.isolated_reason || undefined,
     createdAt: Number(row.created_at ?? Date.now()),
     source: 'db',
   };
@@ -647,16 +700,26 @@ async function fetchPublicKeysListSupabase(
   keys: VaultKeyPublic[];
   missingTable: boolean;
 }> {
-  let query = supabase
-    .from('ai_provider_keys')
-    .select('id, provider, label, masked, status, usage_count, last_error, last_used_at, created_at')
-    .order('created_at', { ascending: true });
+  const buildQuery = (columns: string) => {
+    let q = supabase
+      .from('ai_provider_keys')
+      .select(columns)
+      .order('created_at', { ascending: true });
+    if (provider) q = q.eq('provider', provider);
+    return q;
+  };
 
-  if (provider) {
-    query = query.eq('provider', provider);
+  let { data, error } = await buildQuery(
+    'id, provider, label, masked, status, usage_count, error_count, last_error, last_error_at, last_used_at, isolated_at, isolated_reason, created_at'
+  );
+  if (error && isConstraintOrColumnError(error)) {
+    const legacy = await buildQuery(
+      'id, provider, label, masked, status, usage_count, last_error, last_used_at, created_at'
+    );
+    data = legacy.data;
+    error = legacy.error;
   }
 
-  const { data, error } = await query;
   if (error) {
     if (isMissingSchemaError(error)) {
       return { keys: [], missingTable: true };
@@ -664,7 +727,7 @@ async function fetchPublicKeysListSupabase(
     throw new Error(`Không thể đọc kho API Key: ${error.message}`);
   }
 
-  const keys = ((data || []) as DbKeyRow[]).map(toPublicKey);
+  const keys = ((data || []) as unknown as DbKeyRow[]).map(toPublicKey);
   return { keys, missingTable: false };
 }
 
@@ -754,14 +817,14 @@ async function fetchPublicKeysListPg(
   await ensureVaultSchemaPg(pool);
   const res = provider
     ? await pool.query<DbKeyRow>(
-        `select id, provider, label, masked, status, usage_count, last_error, last_used_at, created_at
+        `select id, provider, label, masked, status, usage_count, error_count, last_error, last_error_at, last_used_at, isolated_at, isolated_reason, created_at
          from public.ai_provider_keys
          where provider = $1
          order by created_at asc`,
         [provider]
       )
     : await pool.query<DbKeyRow>(
-        `select id, provider, label, masked, status, usage_count, last_error, last_used_at, created_at
+        `select id, provider, label, masked, status, usage_count, error_count, last_error, last_error_at, last_used_at, isolated_at, isolated_reason, created_at
          from public.ai_provider_keys
          order by created_at asc`
       );
@@ -862,6 +925,7 @@ export async function loadVaultExecutionKeys(
       .select('id, provider, masked, encrypted_key, status, usage_count, created_at')
       .eq('provider', provider)
       .neq('status', 'invalid')
+      .neq('status', 'isolated')
       .order('created_at', { ascending: true });
 
     if (!error && data) {
@@ -876,7 +940,7 @@ export async function loadVaultExecutionKeys(
       const res = await pgPool.query<DbKeyRow>(
         `select id, provider, masked, encrypted_key, status, usage_count, created_at
          from public.ai_provider_keys
-         where provider = $1 and status <> 'invalid'
+         where provider = $1 and status not in ('invalid', 'isolated')
          order by created_at asc`,
         [provider]
       );
@@ -907,45 +971,76 @@ export async function recordVaultExecutionAttempts(
   if (supabase) {
     try {
       if (successAttempt?.keyId) {
-        await supabase
-          .from('ai_provider_keys')
-          .update({ status: 'ready', updated_at: now })
-          .eq('provider', provider)
-          .eq('status', 'active')
-          .neq('id', successAttempt.keyId);
-
         const { data: currentRow } = await supabase
           .from('ai_provider_keys')
-          .select('usage_count')
+          .select('usage_count, status')
           .eq('id', successAttempt.keyId)
           .maybeSingle();
 
-        const nextCount = Number((currentRow as { usage_count?: number } | null)?.usage_count ?? 0) + 1;
+        const currentStatus = (currentRow as { status?: VaultKeyStatus } | null)?.status;
+        if (currentStatus !== 'isolated') {
+          await supabase
+            .from('ai_provider_keys')
+            .update({ status: 'ready', updated_at: now })
+            .eq('provider', provider)
+            .eq('status', 'active')
+            .neq('id', successAttempt.keyId);
 
-        await supabase
-          .from('ai_provider_keys')
-          .update({
-            status: 'active',
-            usage_count: nextCount,
-            last_used_at: now,
-            last_error: null,
-            updated_at: now,
-          })
-          .eq('id', successAttempt.keyId);
+          const nextCount =
+            Number((currentRow as { usage_count?: number } | null)?.usage_count ?? 0) + 1;
+
+          await supabase
+            .from('ai_provider_keys')
+            .update({
+              status: 'active',
+              usage_count: nextCount,
+              last_used_at: now,
+              last_error: null,
+              updated_at: now,
+            })
+            .eq('id', successAttempt.keyId);
+        }
       }
 
       for (const att of vaultAttempts) {
         if (!att.keyId || att.status === 'success') continue;
+        const errMsg = att.message ? att.message.slice(0, 240) : null;
+        const { data: errRow, error: readErr } = await supabase
+          .from('ai_provider_keys')
+          .select('error_count, status')
+          .eq('id', att.keyId)
+          .maybeSingle();
+
+        const hasTelemetryCols = !readErr;
+        const existingStatus = (errRow as { status?: VaultKeyStatus } | null)?.status;
+        const nextErrCount = hasTelemetryCols
+          ? Number((errRow as { error_count?: number } | null)?.error_count ?? 0) + 1
+          : undefined;
+
         const patch: Record<string, unknown> = {
-          last_error: att.message ? att.message.slice(0, 240) : null,
+          last_error: errMsg,
           updated_at: now,
         };
-        if (att.status === 'quota_exhausted') {
-          patch.status = 'quota_exhausted';
-        } else if (att.status === 'invalid') {
-          patch.status = 'invalid';
+        if (hasTelemetryCols) {
+          patch.error_count = nextErrCount;
+          patch.last_error_at = now;
         }
-        await supabase.from('ai_provider_keys').update(patch).eq('id', att.keyId);
+        if (existingStatus !== 'isolated') {
+          if (att.status === 'quota_exhausted') {
+            patch.status = 'quota_exhausted';
+          } else if (att.status === 'invalid') {
+            patch.status = 'invalid';
+          }
+        }
+        const { error: updErr } = await supabase
+          .from('ai_provider_keys')
+          .update(patch)
+          .eq('id', att.keyId);
+        if (updErr && isConstraintOrColumnError(updErr)) {
+          delete patch.error_count;
+          delete patch.last_error_at;
+          await supabase.from('ai_provider_keys').update(patch).eq('id', att.keyId);
+        }
       }
 
       await ensureActiveKeyExistsSupabase(supabase, provider);
@@ -958,7 +1053,8 @@ export async function recordVaultExecutionAttempts(
   const pgPool = getPgPool();
   if (pgPool) {
     try {
-      if (successAttempt?.keyId) {
+      await ensureVaultSchemaPg(pgPool);
+      if (successAttempt?.keyId && isUuidLike(successAttempt.keyId)) {
         await pgPool.query(
           `update public.ai_provider_keys
            set status = 'ready', updated_at = $1
@@ -967,7 +1063,7 @@ export async function recordVaultExecutionAttempts(
         );
         await pgPool.query(
           `update public.ai_provider_keys
-           set status = 'active',
+           set status = case when status = 'isolated' then 'isolated' else 'active' end,
                usage_count = coalesce(usage_count, 0) + 1,
                last_used_at = $1,
                last_error = null,
@@ -978,19 +1074,26 @@ export async function recordVaultExecutionAttempts(
       }
 
       for (const att of vaultAttempts) {
-        if (!att.keyId || att.status === 'success') continue;
+        if (!att.keyId || att.status === 'success' || !isUuidLike(att.keyId)) continue;
         const errText = att.message ? att.message.slice(0, 240) : null;
         if (att.status === 'quota_exhausted' || att.status === 'invalid') {
           await pgPool.query(
             `update public.ai_provider_keys
-             set status = $1, last_error = $2, updated_at = $3
+             set status = case when status = 'isolated' then 'isolated' else $1 end,
+                 error_count = coalesce(error_count, 0) + 1,
+                 last_error = $2,
+                 last_error_at = $3,
+                 updated_at = $3
              where id = $4::uuid`,
             [att.status, errText, now, att.keyId]
           );
         } else {
           await pgPool.query(
             `update public.ai_provider_keys
-             set last_error = $1, updated_at = $2
+             set error_count = coalesce(error_count, 0) + 1,
+                 last_error = $1,
+                 last_error_at = $2,
+                 updated_at = $2
              where id = $3::uuid`,
             [errText, now, att.keyId]
           );
@@ -1171,10 +1274,23 @@ export async function handleAiKeysRequest(
 
     if (method === 'POST' || method === 'PATCH') {
       const body = parseJsonBody<{
-        action?: 'import' | 'set_status' | 'reset_all' | 'save_settings' | 'export_local_cache' | 'test_keys';
+        action?:
+          | 'import'
+          | 'set_status'
+          | 'update_key'
+          | 'isolate_errored'
+          | 'reset_stats'
+          | 'reset_all'
+          | 'save_settings'
+          | 'export_local_cache'
+          | 'test_keys';
         provider?: VaultProvider;
         keys?: string[];
         label?: string;
+        newKey?: string;
+        reason?: string;
+        resetStats?: boolean;
+        ids?: string[];
         activateFirst?: boolean;
         id?: string;
         status?: VaultKeyStatus;
@@ -1542,12 +1658,17 @@ export async function handleAiKeysRequest(
       if (action === 'set_status') {
         const keyId = typeof body.id === 'string' ? body.id.trim() : '';
         const nextStatus = body.status;
+        const reason =
+          typeof (body as { reason?: unknown }).reason === 'string'
+            ? (body as { reason: string }).reason.trim().slice(0, 180)
+            : '';
         if (
           !keyId ||
           (nextStatus !== 'active' &&
             nextStatus !== 'ready' &&
             nextStatus !== 'quota_exhausted' &&
-            nextStatus !== 'invalid')
+            nextStatus !== 'invalid' &&
+            nextStatus !== 'isolated')
         ) {
           res.status(400).json({ error: 'Thiếu ID key hoặc trạng thái cập nhật không hợp lệ.' });
           return;
@@ -1565,25 +1686,56 @@ export async function handleAiKeysRequest(
                 .neq('id', keyId);
             }
 
-            const { error: updateErr } = await client
+            const patch: Record<string, unknown> = {
+              status: nextStatus,
+              updated_at: now,
+            };
+            if (nextStatus === 'active' || nextStatus === 'ready') {
+              patch.last_error = null;
+              patch.isolated_at = null;
+              patch.isolated_reason = null;
+            } else if (nextStatus === 'isolated') {
+              patch.isolated_at = now;
+              patch.isolated_reason = reason || 'Cô lập thủ công';
+            }
+
+            let { error: updateErr } = await client
               .from('ai_provider_keys')
-              .update({
-                status: nextStatus,
-                last_error: nextStatus === 'active' || nextStatus === 'ready' ? null : undefined,
-                updated_at: now,
-              })
+              .update(patch)
               .eq('id', keyId)
               .eq('provider', provider);
+
+            if (updateErr && isConstraintOrColumnError(updateErr)) {
+              const fallbackPatch: Record<string, unknown> = {
+                status: nextStatus === 'isolated' ? 'invalid' : nextStatus,
+                updated_at: now,
+              };
+              if (nextStatus === 'active' || nextStatus === 'ready') {
+                fallbackPatch.last_error = null;
+              } else if (nextStatus === 'isolated') {
+                fallbackPatch.last_error = reason ? `[Cô lập] ${reason}` : '[Cô lập thủ công]';
+              }
+              const retry = await client
+                .from('ai_provider_keys')
+                .update(fallbackPatch)
+                .eq('id', keyId)
+                .eq('provider', provider);
+              updateErr = retry.error;
+            }
 
             if (updateErr) {
               throw new Error(`Không thể cập nhật trạng thái key: ${updateErr.message}`);
             }
 
+            await ensureActiveKeyExistsSupabase(client, provider);
             const { keys } = await fetchPublicKeysListSupabase(client, provider);
             return keys;
           },
           async (pool) => {
             await ensureVaultSchemaPg(pool);
+            if (!isUuidLike(keyId)) {
+              throw new Error('ID key không đúng định dạng UUID.');
+            }
             if (nextStatus === 'active') {
               await pool.query(
                 `update public.ai_provider_keys
@@ -1595,9 +1747,16 @@ export async function handleAiKeysRequest(
             if (nextStatus === 'active' || nextStatus === 'ready') {
               await pool.query(
                 `update public.ai_provider_keys
-                 set status = $1, last_error = null, updated_at = $2
+                 set status = $1, last_error = null, isolated_at = null, isolated_reason = null, updated_at = $2
                  where id = $3::uuid and provider = $4`,
                 [nextStatus, now, keyId, provider]
+              );
+            } else if (nextStatus === 'isolated') {
+              await pool.query(
+                `update public.ai_provider_keys
+                 set status = 'isolated', isolated_at = $1, isolated_reason = $2, updated_at = $1
+                 where id = $3::uuid and provider = $4`,
+                [now, reason || 'Cô lập thủ công', keyId, provider]
               );
             } else {
               await pool.query(
@@ -1605,6 +1764,345 @@ export async function handleAiKeysRequest(
                  set status = $1, updated_at = $2
                  where id = $3::uuid and provider = $4`,
                 [nextStatus, now, keyId, provider]
+              );
+            }
+            await ensureActiveKeyExistsPg(pool, provider);
+            return fetchPublicKeysListPg(pool, provider);
+          }
+        );
+
+        res.status(200).json({ ok: true, provider, keys: outcome.result });
+        return;
+      }
+
+      if (action === 'update_key') {
+        const keyId = typeof body.id === 'string' ? body.id.trim() : '';
+        if (!keyId) {
+          res.status(400).json({ error: 'Thiếu ID của API Key cần sửa.' });
+          return;
+        }
+        const rawLabel = (body as { label?: unknown }).label;
+        const hasLabel = typeof rawLabel === 'string';
+        const nextLabel = hasLabel ? (rawLabel as string).trim().slice(0, 80) : undefined;
+        const rawNewKey = (body as { newKey?: unknown }).newKey;
+        const nextPlainKey = typeof rawNewKey === 'string' ? rawNewKey.trim() : '';
+        const resetStats = Boolean((body as { resetStats?: unknown }).resetStats);
+        const rawStatus = (body as { status?: unknown }).status;
+        const validStatus =
+          rawStatus === 'active' ||
+          rawStatus === 'ready' ||
+          rawStatus === 'quota_exhausted' ||
+          rawStatus === 'invalid' ||
+          rawStatus === 'isolated'
+            ? (rawStatus as VaultKeyStatus)
+            : undefined;
+        const reason =
+          typeof (body as { reason?: unknown }).reason === 'string'
+            ? (body as { reason: string }).reason.trim().slice(0, 180)
+            : '';
+
+        if (nextPlainKey) {
+          if (!health.hasKeyVaultEncryption) {
+            res.status(500).json({
+              error: 'Máy chủ chưa cấu hình khóa mã hóa để thay thế API Key.',
+            });
+            return;
+          }
+          if (nextPlainKey.length < 12 || nextPlainKey.length > 512) {
+            res.status(400).json({ error: 'API Key mới không hợp lệ (12–512 ký tự).' });
+            return;
+          }
+        }
+
+        const now = Date.now();
+        const encryptedUpdate = nextPlainKey
+          ? {
+              masked: maskApiKey(nextPlainKey),
+              encrypted_key: encryptApiKey(nextPlainKey),
+              key_fingerprint: computeKeyFingerprint(nextPlainKey),
+            }
+          : null;
+
+        const outcome = await usePgFallback(
+          async (client) => {
+            if (encryptedUpdate) {
+              const { data: dupRow } = await client
+                .from('ai_provider_keys')
+                .select('id')
+                .eq('provider', provider)
+                .eq('key_fingerprint', encryptedUpdate.key_fingerprint)
+                .neq('id', keyId)
+                .maybeSingle();
+              if (dupRow) {
+                throw new Error('API Key mới bị trùng với một key khác đang tồn tại trong kho.');
+              }
+            }
+
+            if (validStatus === 'active') {
+              await client
+                .from('ai_provider_keys')
+                .update({ status: 'ready', updated_at: now })
+                .eq('provider', provider)
+                .eq('status', 'active')
+                .neq('id', keyId);
+            }
+
+            const patch: Record<string, unknown> = { updated_at: now };
+            if (hasLabel) patch.label = nextLabel;
+            if (encryptedUpdate) {
+              patch.masked = encryptedUpdate.masked;
+              patch.encrypted_key = encryptedUpdate.encrypted_key;
+              patch.key_fingerprint = encryptedUpdate.key_fingerprint;
+            }
+            if (validStatus) {
+              patch.status = validStatus;
+              if (validStatus === 'isolated') {
+                patch.isolated_at = now;
+                patch.isolated_reason = reason || 'Cô lập thủ công';
+              } else if (validStatus === 'active' || validStatus === 'ready') {
+                patch.isolated_at = null;
+                patch.isolated_reason = null;
+                patch.last_error = null;
+              }
+            }
+            if (resetStats) {
+              patch.error_count = 0;
+              patch.last_error = null;
+              patch.last_error_at = null;
+            }
+
+            let { error: updErr } = await client
+              .from('ai_provider_keys')
+              .update(patch)
+              .eq('id', keyId)
+              .eq('provider', provider);
+
+            if (updErr && isConstraintOrColumnError(updErr)) {
+              delete patch.error_count;
+              delete patch.last_error_at;
+              delete patch.isolated_at;
+              delete patch.isolated_reason;
+              if (validStatus === 'isolated') {
+                patch.status = 'invalid';
+                patch.last_error = reason ? `[Cô lập] ${reason}` : '[Cô lập thủ công]';
+              }
+              const retry = await client
+                .from('ai_provider_keys')
+                .update(patch)
+                .eq('id', keyId)
+                .eq('provider', provider);
+              updErr = retry.error;
+            }
+
+            if (updErr) {
+              throw new Error(`Không thể cập nhật API Key: ${updErr.message}`);
+            }
+
+            await ensureActiveKeyExistsSupabase(client, provider);
+            const { keys } = await fetchPublicKeysListSupabase(client, provider);
+            return keys;
+          },
+          async (pool) => {
+            await ensureVaultSchemaPg(pool);
+            if (!isUuidLike(keyId)) {
+              throw new Error('ID key không đúng định dạng UUID.');
+            }
+            if (encryptedUpdate) {
+              const dupRes = await pool.query<{ id: string }>(
+                `select id from public.ai_provider_keys
+                 where provider = $1 and key_fingerprint = $2 and id <> $3::uuid
+                 limit 1`,
+                [provider, encryptedUpdate.key_fingerprint, keyId]
+              );
+              if (dupRes.rows.length > 0) {
+                throw new Error('API Key mới bị trùng với một key khác đang tồn tại trong kho.');
+              }
+            }
+
+            if (validStatus === 'active') {
+              await pool.query(
+                `update public.ai_provider_keys
+                 set status = 'ready', updated_at = $1
+                 where provider = $2 and status = 'active' and id <> $3::uuid`,
+                [now, provider, keyId]
+              );
+            }
+
+            const sets: string[] = ['updated_at = $1'];
+            const vals: unknown[] = [now];
+            let p = 2;
+
+            if (hasLabel) {
+              sets.push(`label = $${p++}`);
+              vals.push(nextLabel);
+            }
+            if (encryptedUpdate) {
+              sets.push(`masked = $${p++}`, `encrypted_key = $${p++}`, `key_fingerprint = $${p++}`);
+              vals.push(
+                encryptedUpdate.masked,
+                encryptedUpdate.encrypted_key,
+                encryptedUpdate.key_fingerprint
+              );
+            }
+            if (validStatus) {
+              sets.push(`status = $${p++}`);
+              vals.push(validStatus);
+              if (validStatus === 'isolated') {
+                sets.push(`isolated_at = $${p++}`, `isolated_reason = $${p++}`);
+                vals.push(now, reason || 'Cô lập thủ công');
+              } else if (validStatus === 'active' || validStatus === 'ready') {
+                sets.push(`isolated_at = null`, `isolated_reason = null`, `last_error = null`);
+              }
+            }
+            if (resetStats) {
+              sets.push(`error_count = 0`, `last_error = null`, `last_error_at = null`);
+            }
+
+            vals.push(keyId, provider);
+            await pool.query(
+              `update public.ai_provider_keys
+               set ${sets.join(', ')}
+               where id = $${p++}::uuid and provider = $${p}`,
+              vals
+            );
+            await ensureActiveKeyExistsPg(pool, provider);
+            return fetchPublicKeysListPg(pool, provider);
+          }
+        );
+
+        res.status(200).json({ ok: true, provider, keys: outcome.result });
+        return;
+      }
+
+      if (action === 'isolate_errored') {
+        const rawIds = Array.isArray((body as { ids?: unknown }).ids)
+          ? ((body as { ids: unknown[] }).ids.filter(
+              (v): v is string => typeof v === 'string' && v.trim().length > 0
+            ) as string[])
+          : [];
+        const reason =
+          typeof (body as { reason?: unknown }).reason === 'string'
+            ? (body as { reason: string }).reason.trim().slice(0, 180)
+            : 'Cô lập hàng loạt key báo lỗi';
+        const now = Date.now();
+
+        const outcome = await usePgFallback(
+          async (client) => {
+            if (rawIds.length > 0) {
+              const patch: Record<string, unknown> = {
+                status: 'isolated',
+                isolated_at: now,
+                isolated_reason: reason,
+                updated_at: now,
+              };
+              const { error } = await client
+                .from('ai_provider_keys')
+                .update(patch)
+                .eq('provider', provider)
+                .in('id', rawIds);
+              if (error && isConstraintOrColumnError(error)) {
+                await client
+                  .from('ai_provider_keys')
+                  .update({
+                    status: 'invalid',
+                    last_error: `[Cô lập] ${reason}`,
+                    updated_at: now,
+                  })
+                  .eq('provider', provider)
+                  .in('id', rawIds);
+              }
+            } else {
+              const { error } = await client
+                .from('ai_provider_keys')
+                .update({
+                  status: 'isolated',
+                  isolated_at: now,
+                  isolated_reason: reason,
+                  updated_at: now,
+                })
+                .eq('provider', provider)
+                .in('status', ['quota_exhausted', 'invalid']);
+              if (error && isConstraintOrColumnError(error)) {
+                // Schema chưa có trạng thái 'isolated', bỏ qua cập nhật trạng thái
+              }
+            }
+            await ensureActiveKeyExistsSupabase(client, provider);
+            const { keys } = await fetchPublicKeysListSupabase(client, provider);
+            return keys;
+          },
+          async (pool) => {
+            await ensureVaultSchemaPg(pool);
+            const validUuids = rawIds.filter(isUuidLike);
+            if (validUuids.length > 0) {
+              await pool.query(
+                `update public.ai_provider_keys
+                 set status = 'isolated', isolated_at = $1, isolated_reason = $2, updated_at = $1
+                 where provider = $3 and id = any($4::uuid[])`,
+                [now, reason, provider, validUuids]
+              );
+            } else {
+              await pool.query(
+                `update public.ai_provider_keys
+                 set status = 'isolated', isolated_at = $1, isolated_reason = $2, updated_at = $1
+                 where provider = $3 and (status in ('quota_exhausted', 'invalid') or coalesce(error_count, 0) > 0)`,
+                [now, reason, provider]
+              );
+            }
+            await ensureActiveKeyExistsPg(pool, provider);
+            return fetchPublicKeysListPg(pool, provider);
+          }
+        );
+
+        res.status(200).json({ ok: true, provider, keys: outcome.result });
+        return;
+      }
+
+      if (action === 'reset_stats') {
+        const keyId = typeof body.id === 'string' ? body.id.trim() : '';
+        const now = Date.now();
+        const outcome = await usePgFallback(
+          async (client) => {
+            let query = client
+              .from('ai_provider_keys')
+              .update({
+                error_count: 0,
+                last_error: null,
+                last_error_at: null,
+                updated_at: now,
+              })
+              .eq('provider', provider);
+            if (keyId) query = query.eq('id', keyId);
+            let { error } = await query;
+            if (error && isConstraintOrColumnError(error)) {
+              let legacy = client
+                .from('ai_provider_keys')
+                .update({ last_error: null, updated_at: now })
+                .eq('provider', provider);
+              if (keyId) legacy = legacy.eq('id', keyId);
+              const retry = await legacy;
+              error = retry.error;
+            }
+            if (error) {
+              throw new Error(`Không thể xóa thống kê lỗi: ${error.message}`);
+            }
+            const { keys } = await fetchPublicKeysListSupabase(client, provider);
+            return keys;
+          },
+          async (pool) => {
+            await ensureVaultSchemaPg(pool);
+            if (keyId && isUuidLike(keyId)) {
+              await pool.query(
+                `update public.ai_provider_keys
+                 set error_count = 0, last_error = null, last_error_at = null, updated_at = $1
+                 where provider = $2 and id = $3::uuid`,
+                [now, provider, keyId]
+              );
+            } else {
+              await pool.query(
+                `update public.ai_provider_keys
+                 set error_count = 0, last_error = null, last_error_at = null, updated_at = $1
+                 where provider = $2`,
+                [now, provider]
               );
             }
             return fetchPublicKeysListPg(pool, provider);
@@ -1619,10 +2117,24 @@ export async function handleAiKeysRequest(
         const now = Date.now();
         const outcome = await usePgFallback(
           async (client) => {
-            const { error: resetErr } = await client
+            let { error: resetErr } = await client
               .from('ai_provider_keys')
-              .update({ status: 'ready', last_error: null, updated_at: now })
+              .update({
+                status: 'ready',
+                last_error: null,
+                isolated_at: null,
+                isolated_reason: null,
+                updated_at: now,
+              })
               .eq('provider', provider);
+
+            if (resetErr && isConstraintOrColumnError(resetErr)) {
+              const retry = await client
+                .from('ai_provider_keys')
+                .update({ status: 'ready', last_error: null, updated_at: now })
+                .eq('provider', provider);
+              resetErr = retry.error;
+            }
 
             if (resetErr) {
               throw new Error(`Không thể khôi phục kho key: ${resetErr.message}`);
@@ -1636,7 +2148,7 @@ export async function handleAiKeysRequest(
             await ensureVaultSchemaPg(pool);
             await pool.query(
               `update public.ai_provider_keys
-               set status = 'ready', last_error = null, updated_at = $1
+               set status = 'ready', last_error = null, isolated_at = null, isolated_reason = null, updated_at = $1
                where provider = $2`,
               [now, provider]
             );
@@ -1650,27 +2162,10 @@ export async function handleAiKeysRequest(
       }
 
       if (action === 'export_local_cache') {
-        const [geminiKeys, xingchiKeys] = await Promise.all([
-          loadVaultExecutionKeys('gemini'),
-          loadVaultExecutionKeys('xingchi'),
-        ]);
-        res.status(200).json({
-          ok: true,
-          syncedAt: Date.now(),
-          geminiKeys: geminiKeys.map((k) => ({
-            id: k.id,
-            key: k.key,
-            masked: k.masked,
-            status: k.status,
-            usageCount: k.usageCount,
-          })),
-          xingchiKeys: xingchiKeys.map((k) => ({
-            id: k.id,
-            key: k.key,
-            masked: k.masked,
-            status: k.status,
-            usageCount: k.usageCount,
-          })),
+        res.status(410).json({
+          error:
+            'Tính năng kéo API Key plaintext về trình duyệt đã bị vô hiệu hóa để đảm bảo an toàn. Toàn bộ API Key chỉ được lưu mã hóa và gọi qua máy chủ.',
+          code: 'LOCAL_KEY_CACHE_DISABLED',
         });
         return;
       }
@@ -1966,16 +2461,20 @@ export async function handleAiKeysRequest(
 
     if (method === 'DELETE') {
       const body = parseJsonBody<{
-        mode?: 'single' | 'exhausted' | 'all';
+        mode?: 'single' | 'exhausted' | 'isolated' | 'all';
         id?: string;
+        ids?: string[];
         provider?: VaultProvider;
       }>(req);
 
       const mode =
         body.mode ||
-        (getQueryParam(req, 'mode') as 'single' | 'exhausted' | 'all' | '') ||
+        (getQueryParam(req, 'mode') as 'single' | 'exhausted' | 'isolated' | 'all' | '') ||
         'single';
       const id = body.id || getQueryParam(req, 'id');
+      const ids = Array.isArray(body.ids)
+        ? body.ids.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        : [];
       const rawProvider = body.provider || getQueryParam(req, 'provider');
       if (rawProvider === 'index_translate' || rawProvider === 'free_openai') {
         res.status(400).json({ error: 'Provider này chỉ lưu API Key cục bộ trên trình duyệt.' });
@@ -2002,8 +2501,26 @@ export async function handleAiKeysRequest(
               .from('ai_provider_keys')
               .delete()
               .eq('provider', provider)
-              .in('status', ['quota_exhausted', 'invalid']);
-            if (error) throw new Error(`Không thể dọn key lỗi/hết quota: ${error.message}`);
+              .in('status', ['quota_exhausted', 'invalid', 'isolated']);
+            if (error) throw new Error(`Không thể dọn key lỗi/cô lập/hết quota: ${error.message}`);
+          } else if (mode === 'isolated') {
+            if (ids.length > 0) {
+              const { error } = await client
+                .from('ai_provider_keys')
+                .delete()
+                .eq('provider', provider)
+                .in('id', ids);
+              if (error) throw new Error(`Không thể xóa key đang cô lập: ${error.message}`);
+            } else {
+              const { error } = await client
+                .from('ai_provider_keys')
+                .delete()
+                .eq('provider', provider)
+                .eq('status', 'isolated');
+              if (error && !isConstraintOrColumnError(error)) {
+                throw new Error(`Không thể xóa key đang cô lập: ${error.message}`);
+              }
+            }
           } else if (mode === 'all') {
             const { error } = await client
               .from('ai_provider_keys')
@@ -2017,7 +2534,7 @@ export async function handleAiKeysRequest(
         },
         async (pool) => {
           await ensureVaultSchemaPg(pool);
-          if (mode === 'single') {
+          if (mode === 'single' && id && isUuidLike(id)) {
             await pool.query(
               `delete from public.ai_provider_keys where id = $1::uuid and provider = $2`,
               [id, provider]
@@ -2025,9 +2542,24 @@ export async function handleAiKeysRequest(
           } else if (mode === 'exhausted') {
             await pool.query(
               `delete from public.ai_provider_keys
-               where provider = $1 and status in ('quota_exhausted', 'invalid')`,
+               where provider = $1 and status in ('quota_exhausted', 'invalid', 'isolated')`,
               [provider]
             );
+          } else if (mode === 'isolated') {
+            const validIds = ids.filter(isUuidLike);
+            if (validIds.length > 0) {
+              await pool.query(
+                `delete from public.ai_provider_keys
+                 where provider = $1 and id = any($2::uuid[])`,
+                [provider, validIds]
+              );
+            } else {
+              await pool.query(
+                `delete from public.ai_provider_keys
+                 where provider = $1 and status = 'isolated'`,
+                [provider]
+              );
+            }
           } else if (mode === 'all') {
             await pool.query(`delete from public.ai_provider_keys where provider = $1`, [provider]);
           }

@@ -19,12 +19,12 @@ interface BookshelfCardProps {
 }
 
 const COVER_PALETTES = [
-  { bg: 'linear-gradient(155deg, #243e29 0%, #16261a 100%)', ink: '#f2ead9', accent: '#c9d7a9' },
-  { bg: 'linear-gradient(155deg, #3b2d22 0%, #231912 100%)', ink: '#f6eee0', accent: '#d9b98c' },
-  { bg: 'linear-gradient(155deg, #263547 0%, #16202c 100%)', ink: '#eef2f6', accent: '#a7c4dc' },
-  { bg: 'linear-gradient(155deg, #4b2b27 0%, #2b1715 100%)', ink: '#f8ece6', accent: '#e0b0a4' },
-  { bg: 'linear-gradient(155deg, #363932 0%, #1f221d 100%)', ink: '#f0efe7', accent: '#c3c7b0' },
-  { bg: 'linear-gradient(155deg, #3e3142 0%, #231a26 100%)', ink: '#f4edf5', accent: '#d0b7d6' },
+  { bg: 'linear-gradient(155deg, #243e29 0%, #16261a 100%)', ink: '#f2ead9', accent: '#c9d7a9', seal: '仙' },
+  { bg: 'linear-gradient(155deg, #3b2d22 0%, #231912 100%)', ink: '#f6eee0', accent: '#d9b98c', seal: '武' },
+  { bg: 'linear-gradient(155deg, #263547 0%, #16202c 100%)', ink: '#eef2f6', accent: '#a7c4dc', seal: '玄' },
+  { bg: 'linear-gradient(155deg, #4b2b27 0%, #2b1715 100%)', ink: '#f8ece6', accent: '#e0b0a4', seal: '魔' },
+  { bg: 'linear-gradient(155deg, #363932 0%, #1f221d 100%)', ink: '#f0efe7', accent: '#c3c7b0', seal: '道' },
+  { bg: 'linear-gradient(155deg, #3e3142 0%, #231a26 100%)', ink: '#f4edf5', accent: '#d0b7d6', seal: '墨' },
 ];
 
 function hashString(input: string): number {
@@ -33,6 +33,17 @@ function hashString(input: string): number {
     h = (h * 31 + input.charCodeAt(i)) | 0;
   }
   return Math.abs(h);
+}
+
+function getCoverPalette(novel: Pick<Novel, 'id' | 'title' | 'realmTag'>) {
+  const tag = (novel.realmTag || '').toLowerCase();
+  if (/tiên|tu chân|tu tiên|trường sinh|linh khí/.test(tag)) return COVER_PALETTES[0];
+  if (/kiếm|võ|hiệp|giang hồ/.test(tag)) return COVER_PALETTES[1];
+  if (/huyền huyễn|dị giới|đô thị|khoa huyễn|hệ thống/.test(tag)) return COVER_PALETTES[2];
+  if (/ma|hắc ám|linh dị|kinh dị|quỷ/.test(tag)) return COVER_PALETTES[3];
+  if (/lịch sử|quân sự|cổ đại|dã sử|quan trường/.test(tag)) return COVER_PALETTES[4];
+  if (/ngôn tình|cổ trang|nữ tần|cung đấu/.test(tag)) return COVER_PALETTES[5];
+  return COVER_PALETTES[hashString(novel.realmTag || novel.id || novel.title) % COVER_PALETTES.length];
 }
 
 function formatReadingProgress(opts: {
@@ -119,8 +130,8 @@ export const BookshelfCard: React.FC<BookshelfCardProps> = ({
   }, [novel.coverImage]);
 
   const palette = useMemo(
-    () => COVER_PALETTES[hashString(novel.id || novel.title) % COVER_PALETTES.length],
-    [novel.id, novel.title]
+    () => getCoverPalette(novel),
+    [novel.id, novel.title, novel.realmTag]
   );
 
   const showImage = Boolean(novel.coverImage) && !imgFailed;
@@ -176,13 +187,28 @@ export const BookshelfCard: React.FC<BookshelfCardProps> = ({
               className="relative w-full h-full p-4 pl-5 pb-16 flex flex-col justify-between"
               style={{ color: palette.ink }}
             >
+              {/* Subtle editorial inner hairline frame */}
               <div
-                className="text-[10px] font-medium tracking-[0.14em] uppercase opacity-90 truncate"
-                style={{ color: palette.accent }}
-              >
-                {novel.realmTag || 'Tiên Hiệp'}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-2 left-3 rounded-[2px] border opacity-20"
+                style={{ borderColor: palette.accent }}
+              />
+              <div className="flex items-start justify-between gap-2 relative z-[1]">
+                <div
+                  className="text-[10px] font-medium tracking-[0.14em] uppercase opacity-90 truncate"
+                  style={{ color: palette.accent }}
+                >
+                  {novel.realmTag || 'Tiên Hiệp'}
+                </div>
+                <span
+                  aria-hidden="true"
+                  className="shrink-0 w-5 h-5 rounded-[3px] border text-[10px] font-display font-semibold flex items-center justify-center opacity-75"
+                  style={{ borderColor: palette.accent, color: palette.accent }}
+                >
+                  {palette.seal}
+                </span>
               </div>
-              <div className="space-y-2 my-auto">
+              <div className="space-y-2 my-auto relative z-[1]">
                 <div
                   className="w-8 h-px opacity-60"
                   style={{ backgroundColor: palette.accent }}
@@ -196,7 +222,7 @@ export const BookshelfCard: React.FC<BookshelfCardProps> = ({
                   </div>
                 )}
               </div>
-              <div className="text-[11px] opacity-85 truncate">
+              <div className="text-[11px] opacity-85 truncate relative z-[1]">
                 {novel.author || 'Khuyết danh'}
               </div>
             </div>

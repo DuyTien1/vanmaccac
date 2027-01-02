@@ -37,6 +37,8 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [totpCode, setTotpCode] = useState('');
+  const [requires2fa, setRequires2fa] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -49,6 +51,8 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     setUsername('');
     setPassword('');
     setConfirmPassword('');
+    setTotpCode('');
+    setRequires2fa(false);
     setShowPassword(false);
 
     fetch('/api/admin/status')
@@ -93,8 +97,8 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
         setErrorMsg('Tên tài khoản Admin cần tối thiểu 3 ký tự.');
         return;
       }
-      if (password.length < 6) {
-        setErrorMsg('Mật khẩu Admin cần tối thiểu 6 ký tự.');
+      if (password.length < 12) {
+        setErrorMsg('Mật khẩu Admin cần tối thiểu 12 ký tự.');
         return;
       }
       if (password !== confirmPassword) {
@@ -109,7 +113,11 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: cleanUser, password }),
+        body: JSON.stringify({
+          username: cleanUser,
+          password,
+          ...(requires2fa && totpCode.trim() ? { totpCode: totpCode.trim() } : {}),
+        }),
       });
       const data = (await res.json()) as {
         token?: string;
@@ -118,9 +126,15 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
         permissions?: unknown;
         error?: string;
         needsSetup?: boolean;
+        requires2fa?: boolean;
       };
 
       if (!res.ok) {
+        if (data.requires2fa) {
+          setRequires2fa(true);
+          setErrorMsg(data.error || 'Vui lòng nhập mã xác thực 2FA (6 số).');
+          return;
+        }
         if (res.status === 409 && needsSetup) {
           setNeedsSetup(false);
           setErrorMsg('Tài khoản Admin đã được thiết lập trước đó. Vui lòng đăng nhập.');
@@ -250,7 +264,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                     autoComplete={needsSetup ? 'new-password' : 'current-password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder={needsSetup ? 'Tối thiểu 6 ký tự' : 'Nhập mật khẩu Admin'}
+                    placeholder={needsSetup ? 'Tối thiểu 12 ký tự' : 'Nhập mật khẩu Admin'}
                     className="w-full pl-3 pr-10 py-2 text-sm rounded-md border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)] dark:focus:border-[#5B9A84]"
                   />
                   <button
@@ -280,6 +294,28 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="Nhập lại mật khẩu"
                     className="w-full px-3 py-2 text-sm rounded-md border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)] dark:focus:border-[#5B9A84]"
+                  />
+                </div>
+              )}
+
+              {!needsSetup && requires2fa && (
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="admin-totp-code"
+                    className="block text-xs font-medium text-[var(--accent-text)]"
+                  >
+                    Mã xác thực 2FA (6 số từ Authenticator)
+                  </label>
+                  <input
+                    id="admin-totp-code"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    value={totpCode}
+                    onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="000000"
+                    className="w-full px-3 py-2 text-base font-mono-code tracking-widest rounded-md border border-[var(--accent)]/60 bg-[var(--card)] text-[var(--ink)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
                   />
                 </div>
               )}

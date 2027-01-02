@@ -16,6 +16,14 @@ import { BookDetailDrawer } from './BookDetailDrawer';
 import { BookshelfCard, BookshelfSkeletonCard } from './BookshelfCard';
 import { IconsaxIcon } from './IconsaxIcon';
 import { SlidingTabs } from './SlidingTabs';
+import { computeNovelMetrics } from '../utils/novelMetrics';
+import {
+  clearReadingHistory,
+  formatReadingDuration,
+  getFollowedNovelIds,
+  getReadingHistory,
+  getReadingTimeSummary,
+} from '../utils/readerActivity';
 
 const STORAGE_LIBRARY_LAYOUT_KEY = 'vanmaccac_library_layout_v1';
 const STORAGE_LIBRARY_STATUS_KEY = 'vanmaccac_library_status_v1';
@@ -24,7 +32,7 @@ const INITIAL_SHELF_LIMIT = 25;
 const SHELF_EXPAND_STEP = 25;
 
 type ShelfLayoutMode = 'shelf' | 'list';
-type ReadFilter = 'all' | 'reading' | 'unread' | 'completed';
+type ReadFilter = 'all' | 'followed' | 'reading' | 'unread' | 'completed';
 type ProgressFilter = 'all' | 'done' | 'in_progress' | 'none';
 type SortMode = 'updated' | 'recent_read' | 'title' | 'chapters';
 
@@ -46,6 +54,9 @@ export interface LibraryViewProps {
   isChaptersLoading?: boolean;
   loadingTocNovelId?: string | null;
   onEnsureNovelToc?: (novelId: string) => Promise<Chapter[]>;
+  externalOpenNovelId?: string | null;
+  onClearExternalOpenNovel?: () => void;
+  onNovelDetailChange?: (novel: Novel | null) => void;
   activeNovelId: string;
   activeChapterId: string;
   glossaryCount: number;
@@ -93,20 +104,8 @@ function normalizeViText(value: string): string {
 }
 
 function getTier1Metrics(novel: Novel) {
-  const hasChapters = novel.chapters.length > 0;
-  const total = hasChapters ? novel.chapters.length : novel.chapterCount ?? 0;
-  if (!hasChapters) {
-    const translated = Math.min(total, novel.translatedCount ?? 0);
-    const raw = Math.min(total, novel.rawCount ?? total);
-    return { total, translated, raw };
-  }
-  let translated = 0;
-  let raw = 0;
-  for (const ch of novel.chapters) {
-    if (Boolean(ch.hasTranslated) || ch.translatedText.trim().length > 0) translated++;
-    if (Boolean(ch.hasRaw) || ch.rawText.trim().length > 0) raw++;
-  }
-  return { total, translated, raw };
+  const m = computeNovelMetrics(novel);
+  return { total: m.totalChapters, translated: m.totalTranslated, raw: m.totalRaw };
 }
 
 function readProgressMap(): Record<string, NovelReadingProgress> {
@@ -169,7 +168,11 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
   novels,
   catalogNovels,
   isLibraryLoading = false,
+  loadingTocNovelId = null,
   onEnsureNovelToc,
+  externalOpenNovelId = null,
+  onClearExternalOpenNovel,
+  onNovelDetailChange,
   onNavigateView,
   onSelectChapter,
   onOpenBatchNovel,
@@ -209,10 +212,23 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
   const [sortMode, setSortMode] = useState<SortMode>('updated');
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_SHELF_LIMIT);
   const [selectedNovelId, setSelectedNovelId] = useState<string | null>(null);
+  const [activityRevision, setActivityRevision] = useState(0);
+  const [showHistoryPanel, setShowHistoryPanel] = useState(false);
   const [adminMenuOpen, setAdminMenuOpen] = useState(false);
 
   const adminMenuRef = useRef<HTMLDivElement>(null);
   const prefetchedRef = useRef<Set<string>>(new Set());
+
+  // Open detail drawer when triggered by clean URL /truyen/:slug or notification click
+  useEffect(() => {
+    if (externalOpenNovelId) {
+      setSelectedNovelId(externalOpenNovelId);
+      if (onEnsureNovelToc) {
+        void onEnsureNovelToc(externalOpenNovelId).catch(() => {});
+      }
+      onClearExternalOpenNovel?.();
+    }
+  }, [externalOpenNovelId, onClearExternalOpenNovel, onEnsureNovelToc]);
 
   // Light debounce for instant yet butter-smooth search typing
   useEffect(() => {
@@ -257,6 +273,24 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
     () => readStatusMap(),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [progressRevision, isActive]
+  );
+
+  const followedIdsSet = useMemo(
+    () => new Set(getFollowedNovelIds()),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activityRevision, isActive, progressRevision]
+  );
+
+  const readingHistory = useMemo(
+    () => getReadingHistory(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activityRevision, isActive, progressRevision]
+  );
+
+  const readingTime = useMemo(
+    () => getReadingTimeSummary(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activityRevision, isActive, progressRevision]
   );
 
   const enrichedNovels = useMemo(() => {
@@ -317,6 +351,146 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
       .slice(0, 4);
   }, [enrichedNovels]);
 
+  const newlyTranslatedItems = useMemo(() => {
+    return enrichedNovels
+      .filter((item) => item.translated > 0)
+      .sort((a, b) => b.novel.updatedAt - a.novel.updatedAt)
+      .slice(0, 5);
+  }, [enrichedNovels]);
+
+  // 3.2 Discovery: Genre-based recommendations from real reading history
+  const discoveryData = useMemo(() => {
+    const genreWeights = new Map<string, number>();
+    const novelMap = new Map<string, (typeof enrichedNovels)[number]>();
+    for (const item of enrichedNovels) {
+      novelMap.set(item.novel.id, item);
+    }
+
+    for (const h of readingHistory.slice(0, 25)) {
+      const entry = novelMap.get(h.novelId);
+      if (!entry) continue;
+      const g = (entry.novel.realmTag || '').trim();
+      if (g) genreWeights.set(g, (genreWeights.get(g) || 0) + 2);
+    }
+    for (const item of continueReadingItems) {
+      const g = (item.novel.realmTag || '').trim();
+      if (g) genreWeights.set(g, (genreWeights.get(g) || 0) + 3);
+    }
+
+    const topGenre = Array.from(genreWeights.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+    const activeIds = new Set(continueReadingItems.map((i) => i.novel.id));
+    const recommended = topGenre
+      ? enrichedNovels
+          .filter(
+            (item) =>
+              (item.novel.realmTag || '').trim() === topGenre &&
+              !activeIds.has(item.novel.id) &&
+              item.readingStatus !== 'completed'
+          )
+          .sort((a, b) => b.translated - a.translated || b.novel.updatedAt - a.novel.updatedAt)
+          .slice(0, 4)
+      : [];
+
+    const mostRead = Object.entries(readingTime.byNovel || {})
+      .filter(([novelId, sec]) => sec >= 30 && novelMap.has(novelId))
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4)
+      .map(([novelId, sec]) => ({
+        item: novelMap.get(novelId)!,
+        minutes: Math.max(1, Math.round(sec / 60)),
+      }));
+
+    // Curated thematic collections strictly computed from real catalog
+    const completedCount = enrichedNovels.filter((i) => i.total > 0 && i.translated >= i.total).length;
+    const realmNames = Array.from(
+      new Set(enrichedNovels.map((i) => (i.novel.realmTag || '').trim()).filter(Boolean))
+    );
+    const xianxiaTag =
+      realmNames.find((r) => /tiên|tu chân|huyền/i.test(normalizeViText(r))) ||
+      realmNames.find((r) => /tien|tu chan|huyen/i.test(normalizeViText(r))) ||
+      '';
+    const wuxiaTag =
+      realmNames.find((r) => /kiem|vo|giang ho/i.test(normalizeViText(r))) || '';
+
+    const collections: Array<{
+      id: string;
+      title: string;
+      subtitle: string;
+      count: number;
+      apply: () => void;
+    }> = [];
+
+    if (completedCount > 0) {
+      collections.push({
+        id: 'done',
+        title: 'Trọn bộ đã dịch',
+        subtitle: 'Đọc liền mạch không chờ chương',
+        count: completedCount,
+        apply: () => {
+          setRealmFilter('all');
+          setReadFilter('all');
+          setProgressFilter('done');
+          setSortMode('chapters');
+          setVisibleLimit(INITIAL_SHELF_LIMIT);
+        },
+      });
+    }
+    if (xianxiaTag) {
+      const c = enrichedNovels.filter((i) => (i.novel.realmTag || '').trim() === xianxiaTag).length;
+      if (c > 0) {
+        collections.push({
+          id: 'xianxia',
+          title: xianxiaTag,
+          subtitle: 'Hành trình cầu đạo & trường sinh',
+          count: c,
+          apply: () => {
+            setRealmFilter(xianxiaTag);
+            setProgressFilter('all');
+            setReadFilter('all');
+            setVisibleLimit(INITIAL_SHELF_LIMIT);
+          },
+        });
+      }
+    }
+    if (wuxiaTag && wuxiaTag !== xianxiaTag) {
+      const c = enrichedNovels.filter((i) => (i.novel.realmTag || '').trim() === wuxiaTag).length;
+      if (c > 0) {
+        collections.push({
+          id: 'wuxia',
+          title: wuxiaTag,
+          subtitle: 'Đao quang kiếm ảnh & ân oán',
+          count: c,
+          apply: () => {
+            setRealmFilter(wuxiaTag);
+            setProgressFilter('all');
+            setReadFilter('all');
+            setVisibleLimit(INITIAL_SHELF_LIMIT);
+          },
+        });
+      }
+    }
+    const ongoingTranslated = enrichedNovels.filter(
+      (i) => i.translated > 0 && i.translated < i.total
+    ).length;
+    if (ongoingTranslated > 0) {
+      collections.push({
+        id: 'ongoing',
+        title: 'Đang dịch cập nhật',
+        subtitle: 'Các bộ đang lên chương đều đặn',
+        count: ongoingTranslated,
+        apply: () => {
+          setRealmFilter('all');
+          setReadFilter('all');
+          setProgressFilter('in_progress');
+          setSortMode('updated');
+          setVisibleLimit(INITIAL_SHELF_LIMIT);
+        },
+      });
+    }
+
+    return { topGenre, recommended, mostRead, collections };
+  }, [enrichedNovels, readingHistory, continueReadingItems, readingTime.byNovel]);
+
   const applyFilters = useCallback(
     (opts: {
       query: string;
@@ -331,7 +505,8 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
           const r = (item.novel.realmTag || 'Khác').trim() || 'Khác';
           if (r !== opts.realm) return false;
         }
-        if (opts.read !== 'all' && item.readingStatus !== opts.read) return false;
+        if (opts.read === 'followed' && !followedIdsSet.has(item.novel.id)) return false;
+        if (opts.read !== 'all' && opts.read !== 'followed' && item.readingStatus !== opts.read) return false;
         if (opts.progress === 'done' && !(item.total > 0 && item.translated >= item.total)) {
           return false;
         }
@@ -345,7 +520,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
         return true;
       });
     },
-    [enrichedNovels]
+    [enrichedNovels, followedIdsSet]
   );
 
   const filteredItems = useMemo(() => {
@@ -501,6 +676,31 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
     () => (selectedNovelId ? enrichedNovels.find((e) => e.novel.id === selectedNovelId) || null : null),
     [selectedNovelId, enrichedNovels]
   );
+
+  const relatedNovels = useMemo(() => {
+    if (!selectedEntry) return [];
+    const targetTag = (selectedEntry.novel.realmTag || '').trim().toLowerCase();
+    return enrichedNovels
+      .filter((e) => e.novel.id !== selectedEntry.novel.id)
+      .filter((e) => (e.novel.realmTag || '').trim().toLowerCase() === targetTag)
+      .sort((a, b) => b.novel.updatedAt - a.novel.updatedAt)
+      .slice(0, 4)
+      .map((e) => e.novel);
+  }, [selectedEntry, enrichedNovels]);
+
+  const openNovelDetail = useCallback(
+    (novel: Novel) => {
+      prefetchNovelToc(novel.id);
+      setSelectedNovelId(novel.id);
+      onNovelDetailChange?.(novel);
+    },
+    [prefetchNovelToc, onNovelDetailChange]
+  );
+
+  const closeNovelDetail = useCallback(() => {
+    setSelectedNovelId(null);
+    onNovelDetailChange?.(null);
+  }, [onNovelDetailChange]);
 
   const handleStartReading = useCallback(
     (novel: Novel, chapterId?: string) => {
@@ -685,16 +885,36 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
         </div>
       )}
 
-      {/* Tier 2: Compact Continue Reading Shelf */}
+      {/* Tier 2: Compact Continue Reading Shelf + History / Time */}
       {continueReadingItems.length > 0 && (
         <section className="space-y-3.5">
-          <div className="flex items-baseline justify-between gap-2">
-            <h2 className="font-display text-2xl font-semibold text-[var(--ink)]">
-              Tiếp tục đọc
-            </h2>
-            <span className="text-xs text-[var(--muted)] tabular-nums">
-              {continueReadingItems.length} cuốn gần đây
-            </span>
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <h2 className="font-display text-2xl font-semibold text-[var(--ink)]">
+                Tiếp tục đọc
+              </h2>
+              {readingTime.totalMinutes > 0 && (
+                <span className="text-xs text-[var(--muted)] tabular-nums">
+                  Hôm nay {formatReadingDuration(readingTime.todayMinutes)}
+                  <span className="mx-1.5 opacity-60" aria-hidden="true">·</span>
+                  Tổng {formatReadingDuration(readingTime.totalMinutes)}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-3 text-xs">
+              {readingHistory.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowHistoryPanel((v) => !v)}
+                  className="font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
+                >
+                  {showHistoryPanel ? 'Ẩn lịch sử đọc' : `Lịch sử đọc (${readingHistory.length})`}
+                </button>
+              )}
+              <span className="text-[var(--muted)] tabular-nums">
+                {continueReadingItems.length} cuốn gần đây
+              </span>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
@@ -753,11 +973,253 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
               </button>
             ))}
           </div>
+
+          {showHistoryPanel && readingHistory.length > 0 && (
+            <div className="tendly-card p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-[var(--muted)]">
+                  Dòng thời gian đọc gần đây
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearReadingHistory();
+                    setActivityRevision((r) => r + 1);
+                    setShowHistoryPanel(false);
+                  }}
+                  className="text-[11px] font-medium text-[var(--bad)] hover:underline cursor-pointer"
+                >
+                  Xóa lịch sử
+                </button>
+              </div>
+              <div className="divide-y divide-[var(--line)] max-h-56 overflow-y-auto pr-1">
+                {readingHistory.slice(0, 20).map((entry) => (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    onClick={() => onSelectChapter(entry.novelId, entry.chapterId, 'reader')}
+                    className="w-full py-2 flex items-center justify-between gap-3 text-left hover:bg-[var(--card-2)]/60 rounded-md px-2 cursor-pointer transition-colors"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-[var(--ink)] truncate">
+                        {entry.novelTitle}
+                      </p>
+                      <p className="text-[11px] text-[var(--muted)] truncate">
+                        Ch.{entry.chapterNumber} · {entry.chapterTitle}
+                      </p>
+                    </div>
+                    <span className="text-[10.5px] text-[var(--muted)] tabular-nums shrink-0">
+                      {new Date(entry.visitedAt).toLocaleString('vi-VN', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        day: '2-digit',
+                        month: '2-digit',
+                      })}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </section>
       )}
 
+      {/* Tier 2.5: Newly Translated Shelf (answers "hôm nay đọc gì mới") */}
+      {!hasActiveFilters && newlyTranslatedItems.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-baseline justify-between gap-2">
+            <h2 className="font-display text-2xl font-semibold text-[var(--ink)]">
+              Mới dịch gần đây
+            </h2>
+            <span className="text-xs text-[var(--muted)] tabular-nums">
+              {newlyTranslatedItems.length} bộ vừa cập nhật
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            {newlyTranslatedItems.map((item) => (
+              <button
+                key={`new-${item.novel.id}`}
+                type="button"
+                onClick={() => openNovelDetail(item.novel)}
+                className="tendly-card p-2.5 flex items-center gap-3 text-left hover:border-[var(--accent)]/50 transition-colors cursor-pointer min-w-0 group"
+              >
+                <div className="w-10 aspect-[2/3] rounded-[3px_5px_5px_3px] overflow-hidden bg-[var(--side)] shrink-0">
+                  {item.novel.coverImage ? (
+                    <img
+                      src={item.novel.coverImage}
+                      alt={item.novel.title}
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-[#f2ead9]/80 text-[10px]">
+                      墨
+                    </div>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <p className="text-xs font-semibold text-[var(--ink)] truncate group-hover:text-[var(--accent-text)]">
+                    {item.novel.title}
+                  </p>
+                  <p className="text-[11px] text-[var(--muted)] truncate tabular-nums">
+                    {item.translated}/{item.total} ch đã dịch
+                  </p>
+                  <p className="text-[10.5px] text-[var(--muted)] opacity-80 truncate">
+                    {item.novel.realmTag || 'Tiên Hiệp'}
+                  </p>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Tier 2.6: Discovery — Recommendations, Most Read on Device, Curated Collections (3.2) */}
+      {!hasActiveFilters &&
+        (discoveryData.recommended.length > 0 ||
+          discoveryData.mostRead.length > 0 ||
+          discoveryData.collections.length > 0) && (
+          <section className="space-y-5">
+            {discoveryData.collections.length > 0 && (
+              <div className="space-y-3">
+                <div className="flex items-baseline justify-between gap-2">
+                  <h2 className="font-display text-2xl font-semibold text-[var(--ink)]">
+                    Khám phá theo bộ sưu tập
+                  </h2>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {discoveryData.collections.map((col) => (
+                    <button
+                      key={col.id}
+                      type="button"
+                      onClick={() => {
+                        col.apply();
+                        document
+                          .getElementById('library-shelf-toolbar')
+                          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }}
+                      className="tendly-card px-4 py-3.5 text-left hover:border-[var(--accent)]/55 transition-colors cursor-pointer group flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="text-sm font-semibold text-[var(--ink)] group-hover:text-[var(--accent-text)] truncate">
+                          {col.title}
+                        </p>
+                        <p className="text-[11px] text-[var(--muted)] truncate">{col.subtitle}</p>
+                      </div>
+                      <span className="font-mono-code text-xs font-semibold text-[var(--accent-text)] tabular-nums shrink-0">
+                        {col.count}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {(discoveryData.recommended.length > 0 || discoveryData.mostRead.length > 0) && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {discoveryData.recommended.length > 0 && (
+                  <div className="tendly-card p-4 space-y-3">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-[var(--ink)]">
+                        Gợi ý hợp gu ({discoveryData.topGenre})
+                      </h3>
+                      <span className="text-[11px] text-[var(--muted)]">Dựa trên lịch sử đọc</span>
+                    </div>
+                    <div className="divide-y divide-[var(--line)]">
+                      {discoveryData.recommended.map((item) => (
+                        <button
+                          key={`rec-${item.novel.id}`}
+                          type="button"
+                          onClick={() => openNovelDetail(item.novel)}
+                          className="w-full py-2.5 flex items-center gap-3 text-left hover:bg-[var(--card-2)]/60 rounded-lg px-1.5 -mx-1.5 transition-colors cursor-pointer group"
+                        >
+                          <div className="w-9 aspect-[2/3] rounded-[3px_5px_5px_3px] overflow-hidden bg-[var(--side)] shrink-0">
+                            {item.novel.coverImage ? (
+                              <img
+                                src={item.novel.coverImage}
+                                alt={item.novel.title}
+                                loading="lazy"
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-[#f2ead9]/80 text-[10px]">
+                                墨
+                              </div>
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-semibold text-[var(--ink)] truncate group-hover:text-[var(--accent-text)]">
+                              {item.novel.title}
+                            </p>
+                            <p className="text-[11px] text-[var(--muted)] truncate tabular-nums">
+                              {item.novel.author || 'Khuyết danh'} · {item.translated}/{item.total} ch
+                            </p>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {discoveryData.mostRead.length > 0 && (
+                  <div className="tendly-card p-4 space-y-3">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-[var(--ink)]">
+                        Đang đọc nhiều trên máy
+                      </h3>
+                      <span className="text-[11px] text-[var(--muted)]">Theo thời gian đọc thực</span>
+                    </div>
+                    <div className="divide-y divide-[var(--line)]">
+                      {discoveryData.mostRead.map(({ item, minutes }, idx) => (
+                        <button
+                          key={`hot-${item.novel.id}`}
+                          type="button"
+                          onClick={() => openNovelDetail(item.novel)}
+                          className="w-full py-2.5 flex items-center gap-3 text-left hover:bg-[var(--card-2)]/60 rounded-lg px-1.5 -mx-1.5 transition-colors cursor-pointer group"
+                        >
+                          <span className="w-5 text-center font-mono-code text-xs font-semibold text-[var(--muted)] tabular-nums shrink-0">
+                            {idx + 1}
+                          </span>
+                          <div className="w-9 aspect-[2/3] rounded-[3px_5px_5px_3px] overflow-hidden bg-[var(--side)] shrink-0">
+                            {item.novel.coverImage ? (
+                              <img
+                                src={item.novel.coverImage}
+                                alt={item.novel.title}
+                                loading="lazy"
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-[#f2ead9]/80 text-[10px]">
+                                墨
+                              </div>
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-semibold text-[var(--ink)] truncate group-hover:text-[var(--accent-text)]">
+                              {item.novel.title}
+                            </p>
+                            <p className="text-[11px] text-[var(--muted)] truncate">
+                              {item.novel.realmTag || 'Khác'}
+                            </p>
+                          </div>
+                          <span className="text-[11px] font-medium text-[var(--accent-text)] tabular-nums shrink-0">
+                            {formatReadingDuration(minutes)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
       {/* Tier 3: Search, Genre Tabs & Filter Toolbar */}
-      <section className="space-y-3.5">
+      <section id="library-shelf-toolbar" className="space-y-3.5 scroll-mt-20">
         <div className="flex flex-col lg:flex-row lg:items-center gap-3 justify-between">
           {/* Instant Vietnamese Search (Name / Chinese Title / Author) */}
           <div className="relative flex-1 max-w-md">
@@ -803,6 +1265,9 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
               className="h-9 px-3 text-xs font-medium rounded-lg border border-[var(--line-2)] bg-[var(--card)] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)] focus-visible:ring-2 focus-visible:ring-[var(--accent)]/25 cursor-pointer transition-colors"
             >
               <option value="all" className="bg-[var(--card)] text-[var(--ink)]">Mọi trạng thái đọc</option>
+              <option value="followed" className="bg-[var(--card)] text-[var(--ink)]">
+                Đang theo dõi ({followedIdsSet.size})
+              </option>
               <option value="reading" className="bg-[var(--card)] text-[var(--ink)]">Đang đọc</option>
               <option value="unread" className="bg-[var(--card)] text-[var(--ink)]">Chưa đọc</option>
               <option value="completed" className="bg-[var(--card)] text-[var(--ink)]">Đã hoàn thành</option>
@@ -896,7 +1361,16 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
       {/* Tier 4: Bookshelf Gallery / Compact List / Skeleton / Smart Empty State */}
       <section className="min-h-[320px]">
         {isLibraryLoading && sourceNovels.length === 0 ? (
-          <div className="space-y-10">
+          <div className="space-y-6">
+            <div className="tendly-card px-5 py-3.5 flex items-center gap-3 text-sm text-[var(--ink-2)]">
+              <span className="w-4 h-4 rounded-full border-2 border-[var(--line-2)] border-t-[var(--accent)] animate-spin shrink-0" />
+              <div>
+                <p className="font-medium text-[var(--ink)]">Đang tải thư viện &amp; metadata chương…</p>
+                <p className="text-xs text-[var(--muted)]">
+                  Hệ thống chỉ tải mục lục nhẹ trước để mở sách nhanh hơn; nội dung chương tải theo yêu cầu.
+                </p>
+              </div>
+            </div>
             <div className="vmc-shelf-tier">
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-x-5 gap-y-6 pb-3 px-2">
                 {Array.from({ length: shelfCols * 2 }).map((_, i) => (
@@ -1013,10 +1487,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                             readChapterCount={item.readChapterCount}
                             newRawCount={item.newRawCount}
                             isSelected={selectedNovelId === item.novel.id}
-                            onOpen={(n) => {
-                              prefetchNovelToc(n.id);
-                              setSelectedNovelId(n.id);
-                            }}
+                            onOpen={(n) => openNovelDetail(n)}
                             onPrefetchToc={prefetchNovelToc}
                           />
                         ))}
@@ -1038,10 +1509,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                 <button
                   key={item.novel.id}
                   type="button"
-                  onClick={() => {
-                    prefetchNovelToc(item.novel.id);
-                    setSelectedNovelId(item.novel.id);
-                  }}
+                  onClick={() => openNovelDetail(item.novel)}
                   onMouseEnter={() => prefetchNovelToc(item.novel.id)}
                   className="w-full px-4 sm:px-5 py-3.5 flex items-center gap-4 text-left hover:bg-[var(--card-2)]/70 focus-visible:outline-none focus-visible:bg-[var(--card-2)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)] transition-colors cursor-pointer group"
                 >
@@ -1147,7 +1615,12 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
         pullingRaw={Boolean(selectedEntry && pullingRawNovelId === selectedEntry.novel.id)}
         isAdmin={isAdmin}
         canTranslate={hasTranslatePerm}
-        onClose={() => setSelectedNovelId(null)}
+        relatedNovels={relatedNovels}
+        loadingToc={Boolean(selectedEntry && loadingTocNovelId === selectedEntry.novel.id)}
+        onEnsureToc={onEnsureNovelToc}
+        onSelectRelatedNovel={(rel) => openNovelDetail(rel)}
+        onFollowChanged={() => setActivityRevision((r) => r + 1)}
+        onClose={closeNovelDetail}
         onStartReading={handleStartReading}
         onOpenBatch={onOpenBatchNovel}
         onOpenAddChapter={isAdmin ? (nId) => onOpenNewModal(nId, { tab: 'bulk' }) : undefined}

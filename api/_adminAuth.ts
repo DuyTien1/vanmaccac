@@ -5,6 +5,27 @@ import path from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { Pool } from 'pg';
+import {
+  buildOtpAuthUri,
+  checkLoginLockout,
+  clearLoginFailures,
+  disableUserTotp,
+  extractRequestIp,
+  extractUserAgent,
+  generateTotpSecret,
+  getUserTotpPendingSecret,
+  getUserTotpSecretIfEnabled,
+  getUserTotpStatus,
+  isAdminSessionRevoked,
+  listAdminAuditLogs,
+  listAdminSessions,
+  recordAdminAuditLog,
+  recordLoginFailure,
+  registerAdminSession,
+  revokeAdminSession,
+  saveUserTotpRecord,
+  verifyTotpCode,
+} from './_adminSecurity.ts';
 
 export type AdminPermission = 'editor' | 'translator' | 'api';
 export const ALL_ADMIN_PERMISSIONS: readonly AdminPermission[] = [
@@ -67,6 +88,7 @@ export interface VerifiedAdminSession {
   isOwner: boolean;
   permissions: AdminPermission[];
   tokenVersion: number;
+  sid?: string;
 }
 
 interface CachedDbUserState {
@@ -416,10 +438,12 @@ function issueAdminToken(
     isOwner: boolean;
     permissions: AdminPermission[];
     tokenVersion?: number;
+    sid?: string;
   }
-): { token: string; expiresAt: number } {
+): { token: string; expiresAt: number; sid: string } {
   const now = Date.now();
   const expiresAt = now + SESSION_TTL_MS;
+  const sid = meta.sid || `sid_${crypto.randomBytes(12).toString('hex')}`;
   const effectivePermissions = meta.isOwner
     ? [...ALL_ADMIN_PERMISSIONS]
     : sanitizePermissions(meta.permissions);
@@ -431,6 +455,7 @@ function issueAdminToken(
     own: meta.isOwner,
     perms: effectivePermissions,
     tv: meta.tokenVersion ?? 1,
+    sid,
     iat: now,
     exp: expiresAt,
   };
@@ -439,6 +464,7 @@ function issueAdminToken(
   return {
     token: `${encodedPayload}.${sig}`,
     expiresAt,
+    sid,
   };
 }
 
@@ -790,6 +816,7 @@ export function verifyAdminToken(req: AuthRequestLike): VerifiedAdminSession | n
       own?: unknown;
       perms?: unknown;
       tv?: unknown;
+      sid?: unknown;
       exp?: unknown;
     };
     if (
@@ -819,6 +846,7 @@ export function verifyAdminToken(req: AuthRequestLike): VerifiedAdminSession | n
         username: parsed.sub,
         expiresAt: parsed.exp,
         ...(typeof parsed.uid === 'string' ? { uid: parsed.uid } : {}),
+        ...(typeof parsed.sid === 'string' ? { sid: parsed.sid } : {}),
         ...(source ? { source } : {}),
         isOwner,
         permissions,
@@ -842,6 +870,10 @@ export async function verifyAdminSessionFresh(
 ): Promise<{ session: VerifiedAdminSession | null; code?: 'PERMISSION_CHANGED' }> {
   const tokenSession = verifyAdminToken(req);
   if (!tokenSession) return { session: null };
+
+  if (tokenSession.sid && (await isAdminSessionRevoked(tokenSession.sid))) {
+    return { session: null };
+  }
 
   if (
     tokenSession.source === 'env' ||
@@ -1033,8 +1065,8 @@ export async function handleAdminSetupRequest(
     res.status(400).json({ error: 'Tên tài khoản Admin phải từ 3 đến 64 ký tự.' });
     return;
   }
-  if (password.length < 6 || password.length > 128) {
-    res.status(400).json({ error: 'Mật khẩu Admin phải từ 6 đến 128 ký tự.' });
+  if (password.length < 12 || password.length > 128) {
+    res.status(400).json({ error: 'Mật khẩu Admin phải từ 12 đến 128 ký tự.' });
     return;
   }
 
@@ -1106,14 +1138,82 @@ export async function handleAdminLoginRequest(
     return;
   }
 
-  const body = parseJsonBody<{ username?: string; password?: string }>(req);
+  const body = parseJsonBody<{ username?: string; password?: string; totpCode?: string }>(req);
   const username = typeof body.username === 'string' ? body.username.trim() : '';
   const password = typeof body.password === 'string' ? body.password : '';
+  const totpCode = typeof body.totpCode === 'string' ? body.totpCode.trim() : '';
+  const reqIp = extractRequestIp(req as unknown as Parameters<typeof extractRequestIp>[0]);
+  const reqUa = extractUserAgent(req as unknown as Parameters<typeof extractUserAgent>[0]);
 
   if (!username || !password) {
     res.status(400).json({ error: 'Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.' });
     return;
   }
+
+  const lockout = await checkLoginLockout(username, reqIp);
+  if (lockout.locked) {
+    const mins = Math.max(1, Math.ceil(lockout.retryAfterSec / 60));
+    res.status(429).json({
+      error: `Tài khoản tạm bị khóa do đăng nhập sai nhiều lần. Vui lòng thử lại sau ${mins} phút.`,
+      code: 'LOGIN_LOCKED',
+      retryAfterSec: lockout.retryAfterSec,
+    });
+    return;
+  }
+
+  const checkTotpAndFinalize = async (
+    targetUsername: string,
+    meta: {
+      uid?: string;
+      source: 'env' | 'db' | 'claimed';
+      isOwner: boolean;
+      permissions: AdminPermission[];
+      tokenVersion: number;
+    }
+  ): Promise<boolean> => {
+    const secret = await getUserTotpSecretIfEnabled(targetUsername);
+    if (secret) {
+      if (!totpCode) {
+        res.status(401).json({
+          requires2fa: true,
+          error: 'Tài khoản đã bật 2FA. Vui lòng nhập mã xác thực 6 số.',
+        });
+        return false;
+      }
+      if (!verifyTotpCode(secret, totpCode)) {
+        const fail = await recordLoginFailure(username, reqIp);
+        void recordAdminAuditLog({
+          actor: targetUsername,
+          action: 'login_2fa_failed',
+          detail: `Sai mã 2FA (lần ${fail.fails})`,
+          ip: reqIp,
+        });
+        res.status(401).json({
+          requires2fa: true,
+          error: 'Mã xác thực 2FA không chính xác hoặc đã hết hạn.',
+        });
+        return false;
+      }
+    }
+    await clearLoginFailures(username, reqIp);
+    const { token, expiresAt, sid } = issueAdminToken(targetUsername, meta);
+    await registerAdminSession({ sid, username: targetUsername, userAgent: reqUa, ip: reqIp });
+    void recordAdminAuditLog({
+      actor: targetUsername,
+      action: 'login_success',
+      detail: `Đăng nhập thành công (${meta.source}${secret ? ', 2FA' : ''})`,
+      ip: reqIp,
+    });
+    res.status(200).json({
+      token,
+      username: targetUsername,
+      isOwner: meta.isOwner,
+      permissions: meta.permissions,
+      expiresAt,
+      sid,
+    });
+    return true;
+  };
 
   // 1. Master env account always holds immutable full owner permissions
   const envCreds = getEnvAdminCredentials();
@@ -1121,18 +1221,11 @@ export async function handleAdminLoginRequest(
     const userOk = timingSafeStringEqual(username, envCreds.username);
     const passOk = timingSafeStringEqual(password, envCreds.password);
     if (userOk && passOk) {
-      const { token, expiresAt } = issueAdminToken(envCreds.username, {
+      await checkTotpAndFinalize(envCreds.username, {
         source: 'env',
         isOwner: true,
         permissions: [...ALL_ADMIN_PERMISSIONS],
         tokenVersion: 1,
-      });
-      res.status(200).json({
-        token,
-        username: envCreds.username,
-        isOwner: true,
-        permissions: [...ALL_ADMIN_PERMISSIONS],
-        expiresAt,
       });
       return;
     }
@@ -1149,7 +1242,18 @@ export async function handleAdminLoginRequest(
         }
         const passOk = verifyPasswordScrypt(password, dbUser.password_salt, dbUser.password_hash);
         if (!passOk) {
-          res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu không chính xác.' });
+          const fail = await recordLoginFailure(username, reqIp);
+          void recordAdminAuditLog({
+            actor: username,
+            action: 'login_failed',
+            detail: `Sai mật khẩu (lần ${fail.fails})`,
+            ip: reqIp,
+          });
+          res.status(401).json({
+            error: fail.locked
+              ? 'Đăng nhập sai 5 lần liên tiếp. Tài khoản tạm khóa 15 phút.'
+              : 'Tên đăng nhập hoặc mật khẩu không chính xác.',
+          });
           return;
         }
         const fallbackOwner = rbacColumnsSupportedInSupabase === false && !envCreds;
@@ -1162,23 +1266,18 @@ export async function handleAdminLoginRequest(
           tokenVersion: norm.tokenVersion,
           checkedAt: Date.now(),
         });
-        const { token, expiresAt } = issueAdminToken(dbUser.username, {
+        await checkTotpAndFinalize(dbUser.username, {
           uid: dbUser.id,
           source: 'db',
           isOwner: norm.isOwner,
           permissions: norm.permissions,
           tokenVersion: norm.tokenVersion,
         });
-        res.status(200).json({
-          token,
-          username: dbUser.username,
-          isOwner: norm.isOwner,
-          permissions: norm.permissions,
-          expiresAt,
-        });
         return;
       }
       if (envCreds || (await hasAnyDbAdminUsers())) {
+        await recordLoginFailure(username, reqIp);
+        void recordAdminAuditLog({ actor: username, action: 'login_failed', detail: 'Không tồn tại tài khoản', ip: reqIp });
         res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu không chính xác.' });
         return;
       }
@@ -1193,6 +1292,8 @@ export async function handleAdminLoginRequest(
   }
 
   if (envCreds) {
+    await recordLoginFailure(username, reqIp);
+    void recordAdminAuditLog({ actor: username, action: 'login_failed', detail: 'Sai tài khoản master', ip: reqIp });
     res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu không chính xác.' });
     return;
   }
@@ -1210,22 +1311,16 @@ export async function handleAdminLoginRequest(
   const userOk = timingSafeStringEqual(username, claimed.username);
   const passOk = verifyPasswordScrypt(password, claimed.salt, claimed.hashHex);
   if (!userOk || !passOk) {
+    await recordLoginFailure(username, reqIp);
     res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu không chính xác.' });
     return;
   }
 
-  const { token, expiresAt } = issueAdminToken(claimed.username, {
+  await checkTotpAndFinalize(claimed.username, {
     source: 'claimed',
     isOwner: true,
     permissions: [...ALL_ADMIN_PERMISSIONS],
     tokenVersion: 1,
-  });
-  res.status(200).json({
-    token,
-    username: claimed.username,
-    isOwner: true,
-    permissions: [...ALL_ADMIN_PERMISSIONS],
-    expiresAt,
   });
 }
 
@@ -1299,8 +1394,8 @@ export async function handleAdminUsersRequest(
         });
         return;
       }
-      if (password.length < 6 || password.length > 128) {
-        res.status(400).json({ error: 'Mật khẩu phải từ 6 đến 128 ký tự.' });
+      if (password.length < 12 || password.length > 128) {
+        res.status(400).json({ error: 'Mật khẩu phải từ 12 đến 128 ký tự.' });
         return;
       }
 
@@ -1407,8 +1502,8 @@ export async function handleAdminUsersRequest(
 
     if (action === 'reset_password') {
       const password = typeof body.password === 'string' ? body.password : '';
-      if (password.length < 6 || password.length > 128) {
-        res.status(400).json({ error: 'Mật khẩu mới phải từ 6 đến 128 ký tự.' });
+      if (password.length < 12 || password.length > 128) {
+        res.status(400).json({ error: 'Mật khẩu mới phải từ 12 đến 128 ký tự.' });
         return;
       }
       const { salt, hashHex } = hashPasswordScrypt(password);
@@ -1558,3 +1653,133 @@ export async function handleAdminUsersRequest(
     });
   }
 }
+
+export async function handleAdminSecurityRequest(
+  req: AuthRequestLike,
+  res: AuthResponseLike
+): Promise<void> {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Method Not Allowed' });
+    return;
+  }
+  const session = await requireAdminSessionFresh(req, res);
+  if (!session) return;
+
+  const body = parseJsonBody<{
+    action?:
+      | 'audit_logs'
+      | 'sessions'
+      | 'revoke_session'
+      | 'totp_status'
+      | 'totp_setup'
+      | 'totp_enable'
+      | 'totp_disable';
+    sid?: string;
+    code?: string;
+    limit?: number;
+  }>(req);
+  const action = body.action || 'audit_logs';
+  const reqIp = extractRequestIp(req as unknown as Parameters<typeof extractRequestIp>[0]);
+
+  if (action === 'totp_status') {
+    const status = await getUserTotpStatus(session.username);
+    res.status(200).json({ ok: true, username: session.username, ...status });
+    return;
+  }
+
+  if (action === 'totp_setup') {
+    const secret = generateTotpSecret();
+    await saveUserTotpRecord(session.username, secret, false);
+    const otpauthUri = buildOtpAuthUri(session.username, secret);
+    void recordAdminAuditLog({
+      actor: session.username,
+      action: 'totp_setup_initiated',
+      ip: reqIp,
+    });
+    res.status(200).json({ ok: true, secret, otpauthUri });
+    return;
+  }
+
+  if (action === 'totp_enable') {
+    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    const secret = await getUserTotpPendingSecret(session.username);
+    if (!secret) {
+      res.status(400).json({ error: 'Chưa khởi tạo mã 2FA. Hãy nhấn tạo mã mới trước.' });
+      return;
+    }
+    if (!verifyTotpCode(secret, code)) {
+      res.status(400).json({ error: 'Mã 6 số không đúng. Hãy kiểm tra đồng hồ thiết bị.' });
+      return;
+    }
+    await saveUserTotpRecord(session.username, secret, true);
+    void recordAdminAuditLog({
+      actor: session.username,
+      action: 'totp_enabled',
+      detail: 'Đã bật xác thực 2 bước TOTP',
+      ip: reqIp,
+    });
+    res.status(200).json({ ok: true, enabled: true });
+    return;
+  }
+
+  if (action === 'totp_disable') {
+    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    const secret = await getUserTotpSecretIfEnabled(session.username);
+    if (secret && !verifyTotpCode(secret, code)) {
+      res.status(400).json({ error: 'Vui lòng nhập mã 6 số hiện tại để tắt 2FA.' });
+      return;
+    }
+    await disableUserTotp(session.username);
+    void recordAdminAuditLog({
+      actor: session.username,
+      action: 'totp_disabled',
+      detail: 'Đã tắt xác thực 2 bước TOTP',
+      ip: reqIp,
+    });
+    res.status(200).json({ ok: true, enabled: false });
+    return;
+  }
+
+  if (action === 'audit_logs') {
+    if (!session.isOwner) {
+      res.status(403).json({ error: 'Chỉ Admin tối cao mới xem được nhật ký hệ thống.' });
+      return;
+    }
+    const logs = await listAdminAuditLogs(Number(body.limit) || 60);
+    res.status(200).json({ ok: true, logs });
+    return;
+  }
+
+  if (action === 'sessions') {
+    const sessions = await listAdminSessions(session.isOwner ? undefined : session.username);
+    res.status(200).json({ ok: true, currentSid: session.sid ?? null, sessions });
+    return;
+  }
+
+  if (action === 'revoke_session') {
+    const sid = typeof body.sid === 'string' ? body.sid.trim() : '';
+    if (!sid) {
+      res.status(400).json({ error: 'Thiếu mã phiên (sid).' });
+      return;
+    }
+    if (!session.isOwner) {
+      const ownSessions = await listAdminSessions(session.username);
+      if (!ownSessions.some((s) => s.sid === sid)) {
+        res.status(403).json({ error: 'Không có quyền thu hồi phiên này.' });
+        return;
+      }
+    }
+    await revokeAdminSession(sid);
+    void recordAdminAuditLog({
+      actor: session.username,
+      action: 'session_revoked',
+      target: sid,
+      ip: reqIp,
+    });
+    res.status(200).json({ ok: true, revoked: true, sid });
+    return;
+  }
+
+  res.status(400).json({ error: 'Action bảo mật không hợp lệ.' });
+}
+
